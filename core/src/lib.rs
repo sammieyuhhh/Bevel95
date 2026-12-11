@@ -102,6 +102,7 @@ pub mod volume;
 pub mod web;
 pub mod welcome;
 pub mod win31;
+pub mod desktop_band;
 pub mod window;
 pub mod window_icons;
 pub mod luna;
