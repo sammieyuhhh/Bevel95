@@ -6,7 +6,7 @@
 #   programs/*/        the other programs, one exe each
 [workspace]
 resolver = "3"
-members = ["art", "core", "platform/winkit", "platform/win", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman"]
+members = ["art", "core", "platform/winkit", "platform/win", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman", "programs/titlebars"]
 
 [workspace.package]
 version = "0.1.14"
