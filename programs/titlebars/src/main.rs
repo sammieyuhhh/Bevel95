@@ -22,6 +22,8 @@ struct State {
     target: HWND,
     fb: Option<Framebuffer>,
     scale: i32,
+    /// The size asked for on the command line; `scale` is what fits the window in front.
+    base: i32,
     pressed: Option<TitleButton>,
     /// The buttons this window has, left to right, and whether each works.
     shown: Vec<(TitleButton, bool)>,
@@ -29,11 +31,11 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { target: null_mut(), fb: None, scale: 2, pressed: None, shown: Vec::new(), sizable: true }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { target: null_mut(), fb: None, scale: 2, base: 2, pressed: None, shown: Vec::new(), sizable: true }) };
 }
 
 /// The visible bounds of a window we can skin, or None.
-fn bounds(hwnd: HWND) -> Option<RECT> {
+fn bounds(hwnd: HWND) -> Option<(RECT, i32)> {
     // SAFETY: plain queries with valid out-pointers; a dead handle makes them fail.
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -47,7 +49,7 @@ fn bounds(hwnd: HWND) -> Option<RECT> {
         if hr != 0 || ClientToScreen(hwnd, &mut client) == 0 || client.y - r.top < 20 {
             return None;
         }
-        Some(r)
+        Some((r, client.y - r.top))
     }
 }
 
@@ -132,7 +134,7 @@ fn follow(overlay: HWND, state: &mut State) {
             state.target = front;
         }
         let ex = GetWindowLongW(state.target, GWL_EXSTYLE) as u32;
-        let Some(r) = bounds(state.target).filter(|_| ex & EX_TOOLWINDOW == 0) else {
+        let Some((r, real)) = bounds(state.target).filter(|_| ex & EX_TOOLWINDOW == 0) else {
             ShowWindow(overlay, SW_HIDE);
             return;
         };
@@ -141,10 +143,13 @@ fn follow(overlay: HWND, state: &mut State) {
         let sizable = style & THICKFRAME != 0;
         state.sizable = sizable;
         state.shown = buttons_for(style, ex);
-        let s = state.scale;
-        let width = (r.right - r.left + s - 1) / s;
         let frame = if sizable { window::sizable_border(maximized) } else { FRAME };
-        let height = frame + CAPTION_H;
+        // Cover exactly the window's own title bar: the biggest size that fits inside it, and
+        // plain face color below the classic bar when that is shorter.
+        let s = state.base.min((real / (frame + CAPTION_H)).max(1));
+        state.scale = s;
+        let width = (r.right - r.left + s - 1) / s;
+        let height = ((real + s - 1) / s).max(frame + CAPTION_H);
         let mut text = [0u16; 256];
         let n = GetWindowTextW(state.target, text.as_mut_ptr(), 256).max(0) as usize;
         let title = String::from_utf16_lossy(&text[..n]);
@@ -238,13 +243,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
-        0
-    }
+     0
+  }
 }
-
 fn main() {
     if let Some(n) = std::env::args().nth(1).and_then(|a| a.parse::<i32>().ok()) {
-        STATE.with(|s| s.borrow_mut().scale = n.clamp(1, 4));
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.base = n.clamp(1, 4);
+            s.scale = s.base;
+        });
     }
     let name: Vec<u16> = "Bevel95Titlebar\0".encode_utf16().collect();
     // SAFETY: the strings and structures outlive the calls that read them.
