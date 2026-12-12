@@ -399,6 +399,9 @@ enum Hover {
     Pinned(usize),
     ShowDesktop,
     TrayArrow,
+    /// Under Windows 7 Basic only (`aero_only::tooltip`, an accepted exception): a running
+    /// program's button (its group), its window's title.
+    Task(usize),
 }
 
 /// The bar window, for the panic hook (which must not touch the app state).
@@ -735,11 +738,13 @@ impl App {
         if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
     }
 
-    /// The bar is drawn over Aero's glass: the 7 style's Aero look.
-    /// shortcut: at sizes Windows 7 never had (the bar enlarged) it shows as Basic; upgrade by
-    /// blurring at the screen's size.
+    /// The bar is drawn over Aero's glass: the 7 style's Aero look, at every size (2026-12-12). Where
+    /// the bar is enlarged (above size 2) its glass is the 100% glass enlarged: the screen behind it
+    /// reduced to the bar's 1x pixels, blurred and coloured there (`glass::glass_enlarged`).
+    /// shortcut: enlarged glass is blurrier and blockier than Windows 7's; upgrade by blurring at
+    /// the screen's own size.
     pub fn aero_glass(&self) -> bool {
-        self.bar_style == bevel_core::theme::BarStyle::Seven && self.seven_aero && self.bar_scale().quarters() == 4
+        aero_glass_of(self.bar_style, self.seven_aero)
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -2600,13 +2605,15 @@ pub fn set_quick_launch(on: bool) {
 /// What a point in the bar window is on, for tooltips: a notification icon or the clock.
 fn hover_at(x: i32, y: i32) -> Option<Hover> {
     use crate::aero_only::SevenTip;
-    // Windows 7's own bar tooltips: under Aero only (Basic has main's).
-    if aero_now() {
-        match crate::aero_only::tooltip(true, pointer_part_at(x, y)) {
+    // Windows 7's own bar tooltips: under Aero; under Basic only the running button's title (the
+    // accepted exception), main's tooltips for the rest.
+    if let Some(aero) = with_app(|app| (app.bar_style == theme::BarStyle::Seven).then(|| app.aero_glass())).flatten() {
+        match crate::aero_only::tooltip(aero, pointer_part_at(x, y)) {
             Some(SevenTip::Start) => return Some(Hover::Start),
             Some(SevenTip::Pinned(k)) => return Some(Hover::Pinned(k)),
             Some(SevenTip::ShowDesktop) => return Some(Hover::ShowDesktop),
             Some(SevenTip::TrayArrow) => return Some(Hover::TrayArrow),
+            Some(SevenTip::Running(t)) => return Some(Hover::Task(t)),
             None => {}
         }
     }
@@ -2713,6 +2720,7 @@ fn show_tip(bar: HWND) {
             Hover::Pinned(k) => *layout.pinned.get(k)?,
             Hover::ShowDesktop => layout.show_desktop?,
             Hover::TrayArrow => layout.tray_arrow?,
+            Hover::Task(t) => *layout.tasks.get(t.checked_sub(layout.first_task)?)?,
         };
         let r = app.bar_scale().rect(r);
         Some((target, Rect::new(app.placed.left + r.x, app.placed.top + r.y, r.w, r.h)))
@@ -2740,12 +2748,15 @@ fn show_tip(bar: HWND) {
         .flatten(),
         Hover::ShowDesktop => Some("Show desktop".to_string()),
         Hover::TrayArrow => Some("Show hidden icons".to_string()),
+        // The button's label: its window's title (Windows 7 Basic). shortcut: unmeasured under
+        // Basic, a stack's label included; upgrade from Basic captures.
+        Hover::Task(t) => with_app(|app| app.groups.get(t).map(|g| g.label.clone())).flatten(),
     };
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return;
     };
-    if matches!(target, Hover::Start | Hover::Pinned(_) | Hover::ShowDesktop | Hover::TrayArrow) {
-        tip::show_seven(bar, &text, cursor(), tool, matches!(target, Hover::Pinned(_)));
+    if matches!(target, Hover::Start | Hover::Pinned(_) | Hover::ShowDesktop | Hover::TrayArrow | Hover::Task(_)) {
+        tip::show_seven(bar, &text, cursor(), tool, matches!(target, Hover::Pinned(_) | Hover::Task(_)));
     } else if matches!(target, Hover::Quick(_)) {
         tip::show_quick_launch(bar, &text, cursor(), tool);
     } else {
@@ -4859,7 +4870,7 @@ fn paint_bar(bar: HWND) {
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
         }
         state.seven_glass = if app.aero_glass() {
-            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency)
+            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, app.bar_scale())
         } else {
             crate::glass::unwatch();
             None
@@ -5499,9 +5510,15 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
 }
 
 /// Whether Aero is on now: the one meaning everywhere (`App::aero_glass`: the 7 style, Aero ticked,
-/// the bar at 100%). Not to be called inside `with_app`.
+/// at every size). Not to be called inside `with_app`.
 pub(crate) fn aero_now() -> bool {
     with_app(|app| app.aero_glass()).unwrap_or(false)
+}
+
+/// `App::aero_glass` from its two facts: the bar style and Aero ticked; never the size (since
+/// 2026-12-12 an enlarged bar has glass too).
+pub(crate) fn aero_glass_of(style: theme::BarStyle, aero_ticked: bool) -> bool {
+    style == theme::BarStyle::Seven && aero_ticked
 }
 
 /// Aero was on at the last `aero_check`.
