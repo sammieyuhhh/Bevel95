@@ -1,6 +1,6 @@
 //! Prototype: draws Bevel95's classic title bar over the foreground window's own one.
 //! No injection: it is a separate no-activate window that follows the target.
-//! Usage: titlebars.exe [scale]   (whole number, default 2). Exit from Task Manager.
+//! Usage: titlebars.exe [scale]   (whole number; without one, Bevel95's own size). Exit from Task Manager.
 #![windows_subsystem = "windows"]
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -31,7 +31,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { target: null_mut(), fb: None, scale: 2, base: 2, pressed: None, shown: Vec::new(), sizable: true }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { target: null_mut(), fb: None, scale: 2, base: 0, pressed: None, shown: Vec::new(), sizable: true }) };
 }
 
 /// The visible bounds of a window we can skin, or None.
@@ -146,7 +146,9 @@ fn follow(overlay: HWND, state: &mut State) {
         let frame = if sizable { window::sizable_border(maximized) } else { FRAME };
         // Cover exactly the window's own title bar: the biggest size that fits inside it, and
         // plain face color below the classic bar when that is shorter.
-        let s = state.base.min((real / (frame + CAPTION_H)).max(1));
+        // Without a size on the command line, Bevel95's own (Settings > Theme > Size).
+        let base = if state.base > 0 { state.base } else { look.scale.ceil() };
+        let s = base.min((real / (frame + CAPTION_H)).max(1));
         state.scale = s;
         let width = (r.right - r.left + s - 1) / s;
         let height = ((real + s - 1) / s).max(frame + CAPTION_H);
@@ -243,15 +245,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
-     0
-  }
+        0
+    }
 }
+
 fn main() {
     if let Some(n) = std::env::args().nth(1).and_then(|a| a.parse::<i32>().ok()) {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.base = n.clamp(1, 4);
-            s.scale = s.base;
         });
     }
     let name: Vec<u16> = "Bevel95Titlebar\0".encode_utf16().collect();
