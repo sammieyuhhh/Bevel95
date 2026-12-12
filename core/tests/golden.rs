@@ -562,6 +562,9 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -610,6 +613,9 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -645,6 +651,9 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -841,6 +850,9 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -1752,6 +1764,17 @@ fn welcome_scene_listing(theme: &Theme, era: Era, fonts: &Fonts, style: bevel_co
     fb
 }
 
+/// "Before you start" (2026-12-11), as a fresh portable copy shows it before anything else.
+fn before_note_scene(theme: &Theme, fonts: &Fonts) -> Framebuffer {
+    use bevel_core::kit::Form;
+    let mut w = bevel_core::before_note::NoteWindow::new(bevel_core::welcome::START_ERA);
+    w.layout(fonts);
+    let (width, height) = w.size();
+    let mut fb = Framebuffer::new(width, height, 0);
+    w.paint(&mut fb, theme, fonts);
+    fb
+}
+
 /// Setup's window about the copy's open programs (2026-12-03): the question before an Update with
 /// two programs open, the wait for one, and the question whether to end the one that did not close.
 fn setup_close_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuffer {
@@ -2356,7 +2379,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey, the Windows 7 group's thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero off (Basic), Transparency grey, the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
@@ -2562,6 +2585,7 @@ fn scenes() -> Vec<Scene> {
         }
         if era == Era::Win98 {
             add("welcome-two-sizes", "The first-launch welcome on a 1080p screen (2026-12-05): only the sizes at which it fits (1x and 2x), and the note that larger sizes can be chosen later in Bevel95 Settings", welcome_scene_listing(theme, era, &fonts, bevel_core::theme::BarStyle::Classic, 2));
+            add("before-you-start", "Before you start (2026-12-11): the note a fresh portable copy shows before anything else, in the welcome's look at 100%; Continue the default, Cancel changes nothing", before_note_scene(theme, &fonts));
         }
         add("setup-update", "Bevel95 Setup over an installed Bevel95 (drawn in its look): update, just run this copy, or remove", setup_scene(theme, era, &fonts, "update"));
         add("setup-update-one-file", "Bevel95 Setup over an installed Bevel95, started from the one file: update or remove (its programs are only inside the file, so it cannot just run)", setup_scene(theme, era, &fonts, "update-one-file"));
@@ -3299,7 +3323,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     let width = 1024 * dpi.quarters() / 4;
     let letters = dpi.letters(false);
     let space = seven::clock_space_for(letters, "3:45 PM", "11/25/2026");
-    let l = seven::layout_with(dpi, width, 0, 2, space, true);
+    let l = seven::layout_with(dpi, width, 0, 2, space, true, 0);
     let side = dpi.tray_icon();
     let pic = |a: &[&str; 16]| icon(a, 2).downscaled(side);
     let bar = seven::SevenBar {
@@ -3310,7 +3334,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
         clock_space: space,
         ..seven::SevenBar::default()
     };
-    let b = overflow::layout(dpi, 3);
+    let b = overflow::layout(dpi, 3, false);
     let gap = 20 * dpi.quarters() / 4;
     let mut screen = Framebuffer::new(width, gap + b.height + l.height, rgb(0x3A6EA5));
     let mut fb = Framebuffer::new(width, l.height, 0);
@@ -3319,7 +3343,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen.blit(&fb, 0, bar_top);
     let (x, y) = overflow::place(seven::overflow_centre(dpi, l.zone), bar_top, b.width, b.height, Rect::new(0, 0, width, screen.height));
     let mut boxed = Framebuffer::new(b.width, b.height, 0);
-    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))]);
+    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))], &[]);
     screen.blit(&boxed, x, y);
     screen
 }

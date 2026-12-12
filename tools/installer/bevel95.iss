@@ -74,6 +74,12 @@ UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
+; The first page (2026-12-11, the person's decision): "Before you install", a short honest note about the
+; internet, antivirus programs and the licence. Its words are core/src/before_note.rs's (a test compares
+; this file with them). With the welcome page off it is the first page; an update over an installed copy
+; skips it (ShouldSkipPage), and its Cancel ends Setup at once, without Inno's "Exit Setup?" question
+; (CancelButtonClick). Silent installs show no page at all, this one included.
+InfoBeforeFile={#SourcePath}before-you-install.txt
 DisableReadyPage=no
 DisableFinishedPage=no
 ; Inno's own uninstaller (unins000.exe and unins000.dat in {app}), but no entry of Inno's own (it would be
@@ -151,6 +157,11 @@ Filename: "{code:StartFile}"; Parameters: "{code:StartParams}"; WorkingDir: "{ap
 ; settings are not in the list), and every program left old still finds its own pictures
 ; (bevel95.old.<fingerprint>.dat); running the installer again repairs it.
 SetupAborted=Bevel95 was not installed completely.%n%nRun this installer again to repair it. Your settings are kept.
+; The first page's title (core/src/before_note.rs: INSTALL_TITLE).
+WizardInfoBefore=Before you install
+; Its two lines above the note, as plain as possible (the person, 2026-12-11).
+InfoBeforeLabel=A few things to know first.
+InfoBeforeClickLabel=
 
 [Code]
 const
@@ -361,6 +372,41 @@ begin
     Log('another install or removal of Bevel95 is running; this installer ends');
     if not BevelSilent then
       MsgBox(BusyWords, mbInformation, MB_OK);
+  end;
+end;
+
+{ "Before you install" has no "click Next" line (InfoBeforeClickLabel is empty): the note's box takes
+  the line's place, so no empty band stands between the page's heading and the note. }
+procedure InitializeWizard;
+var
+  Gap: Integer;
+begin
+  Gap := WizardForm.InfoBeforeMemo.Top - WizardForm.InfoBeforeClickLabel.Top;
+  if Gap > 0 then
+  begin
+    WizardForm.InfoBeforeClickLabel.Visible := False;
+    WizardForm.InfoBeforeMemo.Top := WizardForm.InfoBeforeClickLabel.Top;
+    WizardForm.InfoBeforeMemo.Height := WizardForm.InfoBeforeMemo.Height + Gap;
+  end;
+end;
+
+{ "Before you install" (the first page, InfoBeforeFile) is for a first install only: over an
+  installed copy (its bevel95.exe in the folder, as PrepareToInstall tells an update) the person has
+  read it already. (WizardDirValue: the folder, /DIR included; the app constant is not known yet
+  here.) }
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpInfoBefore) and FileExists(AddBackslash(WizardDirValue) + 'bevel95.exe');
+end;
+
+{ Cancel on "Before you install" ends Setup at once: nothing has been done yet, so Inno's own
+  "Exit Setup?" question is left out there (it stays on the later pages). }
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if CurPageID = wpInfoBefore then
+  begin
+    Log('the person chose Cancel on "Before you install": nothing was installed');
+    Confirm := False;
   end;
 end;
 

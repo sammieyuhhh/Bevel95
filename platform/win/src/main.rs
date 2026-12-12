@@ -21,11 +21,13 @@
 
 mod about_window;
 mod add_shortcut;
+mod aero_only;
 mod appbar;
 mod apps;
 mod appwiz_window;
 mod audio;
 mod autostart;
+mod before_note;
 mod confirm_window;
 mod copy_check;
 mod bar;
@@ -40,28 +42,44 @@ mod failsafe;
 mod file_ops;
 mod find_window;
 mod fullscreen;
+mod frame;
+mod glass;
 mod install;
 mod installed;
+mod jump_list;
+mod key_dialog;
 mod keys;
 mod kit;
 mod layered;
+mod window_anim;
 mod monitor_lines;
 mod notify_group;
 mod notify_window;
 mod often;
 mod own_icon;
 mod own_icons_window;
+mod peek;
 // The picture reader, shared with Paint since 2026-12-01 (decisions.md, "Paint").
 use bevel_winkit::picture_file;
 mod pictures;
 mod pointers;
+mod language;
+mod progress;
+mod tray_drag;
+mod destinations;
+mod start_search;
 mod popup;
 mod portable_links;
+mod preview;
 mod properties_window;
 mod orb_cap;
 mod quick_launch;
 mod remove_window;
 mod setup_close;
+mod account_picture;
+mod seven_network;
+mod seven_volume;
+mod wifi;
 mod seven_store;
 mod start_failure;
 mod start_menu;
@@ -110,6 +128,8 @@ fn main() {
     // bar's own starts carry `--portable-copy`; the bar's internal jobs without it are an
     // installed (or not-portable) bar's; only a start by the person reads the mark.
     let internal = args.iter().find(|a| *a != log::PORTABLE_FLAG).is_some_and(|a| matches!(a.as_str(), "--after" | "--watcher-launch"));
+    // A start by a program of a portable copy itself (it has run before: no note before it).
+    let flagged = args.iter().any(|a| a == log::PORTABLE_FLAG);
     let unflagged = if internal { log::Told::Installed } else { log::Told::Ask };
     // `--restore` gives Windows' taskbar back whatever else is true (the fifth safety review of
     // 2026-11-18, A1: when the settings.txt beside a copy was held, it showed a message and only
@@ -130,6 +150,10 @@ fn main() {
         // them has taken it: the bar has not started.
         return;
     }
+    // A fresh portable copy's note "Before you start" (`before_note`): its facts read now (nothing
+    // written), the log held from here when it will show, the note itself just before the bar starts.
+    let note = before_note::facts(flagged, &args);
+    before_note::hold_log_if_shown(&note);
     // A copy started from inside a zip, or missing what it needs, says so and ends here, before the
     // art file, Setup or anything of Windows' taskbar (`copy_check`). Only the person's starts of
     // the bar ask: `--restore`, `--uninstall`, the watchdog and the installer's steps never do.
@@ -177,6 +201,12 @@ fn main() {
             // The bar draws with the art file: without it, one plain message, nothing written, and
             // Windows' taskbar untouched (the bar has not started).
             if !art_ready(art) {
+                return;
+            }
+            // A fresh portable copy's first start: "Before you start", before anything else (Windows'
+            // taskbar, the bar, the desktop, the watcher, the keyboard hook, any companion, any file
+            // written). Cancel ends here having changed nothing.
+            if !before_note::at_start(&note) {
                 return;
             }
             install_panic_hook();

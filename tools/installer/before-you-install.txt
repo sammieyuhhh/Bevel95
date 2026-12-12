@@ -1,0 +1,9 @@
+Bevel95 is free and open source. Anyone can read its code.
+
+Internet: Bevel95 checks github.com once a day for a new version. You can switch this off in the Welcome window when Bevel95 first starts, before it has connected at all, or later in Bevel95 Settings. It also loads web pages when you use its classic Internet Explorer. A firewall program may alert you about either. Bevel95 sends nothing about you or your PC.
+
+Antivirus: some antivirus programs wrongly flag Bevel95, because it is new and it replaces the taskbar. You may have to allow it in your antivirus program yourself.
+
+No warranty: Bevel95 comes as it is, without warranty, under the GPL licence.
+
+If you would rather not, click Cancel and nothing is installed.

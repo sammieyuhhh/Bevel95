@@ -109,6 +109,14 @@ pub trait Hosted: Sized + 'static {
     fn timer(&mut self, _id: usize) -> bool {
         false
     }
+    /// The window was made and is about to be shown for the first time (its picture can be had:
+    /// `picture`).
+    fn created(_hwnd: HWND) {}
+    /// The window may show a secret (a Wi-Fi key, its characters shown): every picture painted of
+    /// it is overwritten once it is on the screen, and none is kept (`scrub`).
+    fn holds_secret() -> bool {
+        false
+    }
     /// The window is about to go (it still exists: a program notes where it was).
     fn closing(&mut self, _hwnd: HWND) {}
     /// The window is gone (and with it anything it showed besides).
@@ -212,6 +220,16 @@ struct Host<H: Hosted> {
     kept: RefCell<Option<Framebuffer>>,
     parts: RefCell<Vec<bevel_core::fb::Rect>>,
     uses_parts: Cell<bool>,
+}
+
+/// Overwrites a picture's pixels with zeros in a way the compiler keeps (a window that showed a
+/// secret: `Hosted::holds_secret`).
+fn scrub(fb: &mut Framebuffer) {
+    for p in fb.pixels.iter_mut() {
+        // SAFETY: a valid, exclusive reference to the pixel.
+        unsafe { std::ptr::write_volatile(p, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
@@ -457,7 +475,13 @@ impl<H: Hosted> Host<H> {
         let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
         if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
             let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
-            crate::util::blit_at(hdc, &s.enlarge_part(&fb, r), r.x, r.y);
+            let mut part = s.enlarge_part(&fb, r);
+            crate::util::blit_at(hdc, &part, r.x, r.y);
+            if H::holds_secret() {
+                scrub(&mut part);
+                scrub(&mut fb);
+                return;
+            }
             let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty();
             *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
             return;
@@ -473,6 +497,13 @@ impl<H: Hosted> Host<H> {
             bevel_core::luna::lay_icons(&mut big, &frame_icons, whole, (ox, oy));
         }
         blit(hdc, &big, big.width);
+        // A window that shows a secret (a Wi-Fi key, shown): its pictures are overwritten once on
+        // the screen, and none is kept.
+        if H::holds_secret() {
+            scrub(&mut big);
+            scrub(&mut fb);
+            return;
+        }
         // A window that paints in parts keeps its 1x picture for the next part.
         let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty() && icons.is_empty();
         *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
@@ -606,10 +637,10 @@ impl<H: Hosted> Host<H> {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = at(lparam);
-                // The kit's Luna skin: a control under the pointer shows its hot state; the window
+                // The kit's Luna and Aero skins: a control under the pointer shows its hot state; the window
                 // is painted again only when the part under the pointer changes.
                 let mut hot_changed = false;
-                if self.look.theme.colors.luna {
+                if self.look.theme.colors.luna || self.look.theme.colors.aero {
                     self.hot_at = Some((x, y));
                     let part = form.hit(x, y);
                     let area = form.hot_area(x, y);
@@ -734,7 +765,8 @@ impl<H: Hosted> Host<H> {
                 }
                 // A form that names the parts its timer changed (Paint's Airbrush, held still)
                 // gets only those painted again, as after an event; every other form as before.
-                if let Some(parts) = self.hosted.form_mut().take_dirty()
+                let dirty = self.hosted.form_mut().take_dirty();
+                if let Some(parts) = dirty.clone()
                     && self.uses_parts.get()
                     && self.kept.borrow().is_some()
                     && self.plain()
@@ -747,6 +779,12 @@ impl<H: Hosted> Host<H> {
                         }
                     }
                     return (Some(0), later);
+                }
+                // A form that is not kept and names its parts (the 7 style's sheets, a pulsing
+                // button): only those screen pixels are painted again. Under Windows 7's dialog
+                // look only: every other form (Notepad's, Paint's) as before.
+                if let Some(parts) = dirty.filter(|_| !self.uses_parts.get() && self.look.theme.colors.aero) {
+                    return (Some(0), self.repaint_parts(&parts));
                 }
                 self.relayout();
                 return (Some(0), vec![Later::Repaint]);
@@ -1043,7 +1081,12 @@ fn reshape<H: Hosted>(hwnd: HWND) {
 /// Shapes the window by a region: to the form and its open list while a list reaches past the
 /// form, and under XP's frame (XP folder windows) to the frame's cut top corners (`luna::CORNER`) unless
 /// maximized; none otherwise.
+fn hosted_cuts<H: Hosted>() -> Vec<(i32, i32, i32)> {
+    lift::<H, _>(|host| host.hosted.form().cut_rows()).unwrap_or_default()
+}
+
 fn shape<H: Hosted>(hwnd: HWND) {
+    let cuts = hosted_cuts::<H>();
     let Some((s, (ox, oy), (w, h), dy, drop, past)) = lift::<H, _>(|host| {
         let (w, h) = host.hosted.form().size();
         let dy = host.dy();
@@ -1057,7 +1100,7 @@ fn shape<H: Hosted>(hwnd: HWND) {
     unsafe {
         let corners = dy > 0 && IsZoomed(hwnd) == 0;
         let drop = drop.filter(|_| past);
-        let region = if !corners && !past {
+        let region = if !corners && !past && cuts.is_empty() {
             null_mut()
         } else {
             let top = oy - dy;
@@ -1078,6 +1121,24 @@ fn shape<H: Hosted>(hwnd: HWND) {
                     DeleteObject(line);
                 }
                 rest
+            } else if !cuts.is_empty() {
+                // Windows 7's round corners: the whole form, each cut row narrowed.
+                let rest = CreateRectRgn(0, 0, 0, 0);
+                let mut row = 0;
+                for &(v, x0, x1) in cuts.iter().chain([(h, 0, w)].iter()) {
+                    if v > row {
+                        let band = CreateRectRgn(s.at(ox), s.at(oy + row), s.at(ox + w), s.at(oy + v));
+                        CombineRgn(rest, rest, band, RGN_OR);
+                        DeleteObject(band);
+                    }
+                    if v < h {
+                        let line = CreateRectRgn(s.at(ox + x0), s.at(oy + v), s.at(ox + x1), s.at(oy + v + 1));
+                        CombineRgn(rest, rest, line, RGN_OR);
+                        DeleteObject(line);
+                    }
+                    row = v + 1;
+                }
+                rest
             } else {
                 CreateRectRgn(s.at(ox), s.at(top), s.at(ox + w), s.at(oy + h))
             };
@@ -1096,6 +1157,25 @@ fn shape<H: Hosted>(hwnd: HWND) {
         }
         InvalidateRect(hwnd, null(), 0);
     }
+}
+
+/// The open window of kind `H`'s whole picture as it would be painted now, in screen pixels, the
+/// pointer not on it (its alpha the form's: a window opening or closing is drawn from it). Not for
+/// windows under XP's frame.
+pub fn picture<H: Hosted>() -> Option<bevel_core::fb::Framebuffer> {
+    lift::<H, _>(|host| {
+        let form = host.hosted.form();
+        let (w, h) = form.size();
+        let mut fb = bevel_core::fb::Framebuffer::new(w, h, 0xFF00_0000);
+        bevel_core::luna_controls::with_hot(None, || form.paint(&mut fb, host.look.theme, &host.look.fonts()));
+        // Its shape (`Form::cut_rows`): what is cut off is see-through.
+        for (v, x0, x1) in form.cut_rows() {
+            for x in (0..x0).chain(x1..w) {
+                fb.set(x, v, 0);
+            }
+        }
+        host.look.scale.enlarge(&fb)
+    })
 }
 
 /// The open window of kind `H`.
@@ -1277,8 +1357,11 @@ pub fn open_another<H: Hosted>(
     let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
     if dy > 0 {
         note_taller(hwnd, scale.len(dy));
+    }
+    if dy > 0 || !hosted_cuts::<H>().is_empty() {
         shape::<H>(hwnd);
     }
+    H::created(hwnd);
     // SAFETY: our own window and timers; a dialog's owner waits for it.
     unsafe {
         for &(id, ms) in H::timers() {
