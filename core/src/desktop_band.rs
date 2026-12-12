@@ -23,6 +23,15 @@ pub fn available(look: BandLook) -> bool {
     matches!(look, BandLook::Classic(Era::Win98 | Era::Win2000))
 }
 
+/// How wide the band is with `count` icons all showing (0 when this look has none).
+pub fn natural_width(look: BandLook, fonts: &Fonts, count: usize, title: bool) -> i32 {
+    if !available(look) {
+        return 0;
+    }
+    let first = if title { TITLE_X + fonts.regular.measure(TITLE) + 7 } else { 9 };
+    first + count as i32 * BUTTON_W + 3
+}
+
 pub struct Layout {
     /// Where each icon that fits is drawn.
     pub icons: Vec<Rect>,
