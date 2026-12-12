@@ -291,7 +291,7 @@ const LEGACY_FILES: &str = include_str!("../../../tools/legacy-files.txt");
 /// The files Bevel95 and its programs write into the data folder, which Remove deletes (and
 /// with them gone, the folder itself goes; files the owner put there stay, and so does it).
 /// docs/files.md lists the same.
-const DATA_FILES: [&str; 30] = [
+const DATA_FILES: [&str; 31] = [
     "settings.txt",
     // Program Manager's groups and window (the Windows 3.1 look, `bevel_core::progman::state`).
     "progman.txt",
@@ -302,6 +302,7 @@ const DATA_FILES: [&str; 30] = [
     "folders.txt",
     "undo.txt",
     "task-order.txt",
+    "seven-order.txt",
     "often.txt",
     "style-failed.txt",
     "quick-launch.txt",
@@ -939,7 +940,7 @@ fn refused_for(shell: ShellUser) -> bool {
 ///
 /// # Safety
 /// `process` must be a valid process handle.
-unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+pub(crate) unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::OpenProcessToken;

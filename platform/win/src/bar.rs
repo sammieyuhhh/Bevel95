@@ -162,6 +162,12 @@ mod idle {
                 KillTimer(bar, super::TICK);
             }
         }
+        // The glass rests too; the paint that follows sets it reading again.
+        if runs {
+            super::repaint();
+        } else {
+            crate::glass::unwatch();
+        }
         log(if runs { "the bar's tick runs again (the screen is on and the session unlocked)" } else { "the bar's tick rests (the screen is off or the session locked)" });
         true
     }
@@ -361,19 +367,38 @@ const HIDDEN_ROWS: i32 = 2;
 /// Timers that show a tooltip once the pointer has rested, and take it away again.
 const TIP_SHOW: usize = 3;
 const TIP_HIDE: usize = 4;
-/// The timer that repaints the task buttons while one is dragged or they slide (and only
-/// then), and its step: 15 ms, about one frame of a 60 Hz screen (Windows rounds it up to its
-/// timer's pace, 15.6 ms unless a program asked for finer). The pointer's moves are painted
-/// as they come besides (`tasks::Motion`; "Task buttons: grouping and dragging" in decisions.md).
+/// The frame clock's step that repaints the task buttons while one is dragged or they slide (and
+/// only then: `frame`). The pointer's moves are painted as they come besides (`tasks::Motion`;
+/// "Task buttons: grouping and dragging" in decisions.md).
 const MOTION: usize = 5;
+/// The classic dialogs' gray fade's timer step (`dialogs`): about one frame of a 60 Hz screen.
 pub(crate) const MOTION_MS: u32 = 15;
+/// The frame clock's step of Aero Peek's fade (`peek::fade_step`).
+pub(crate) const PEEK_FADE: usize = 9;
+/// The frame clock's step of a program's marquee and flash on its button (`progress::moving`):
+/// the marquee crosses the button in 1.5 s, 8 px a step on the tick.
+const PROGRESS: usize = 10;
+/// The timer that moves the 7 style's parts lighting up or going out under the pointer
+/// (`seven_bar::step_glow`), at the motion timer's pace, and only while one moves.
+const GLOW: usize = 7;
+/// The timer that paints Windows 7's launch feedback on a pinned slot (`seven::launch_look`) while
+/// it shows.
+const LAUNCH: usize = 8;
 /// What the pointer rests on, for tooltips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     Tray(tray::Key),
     Clock,
+    /// Windows 7's language button (its tooltip: the language's name).
+    Language,
     /// A Quick Launch icon (its place on the band).
     Quick(usize),
+    /// Under Aero (`aero_only::tooltip`): Windows 7's Start button, a pinned program that is not
+    /// running, Show desktop, the hidden icons' arrow (a running program's button shows its previews).
+    Start,
+    Pinned(usize),
+    ShowDesktop,
+    TrayArrow,
 }
 
 /// The bar window, for the panic hook (which must not touch the app state).
@@ -464,6 +489,20 @@ pub struct App {
     drag_from: Option<usize>,
     /// The pointer across the bar (screen pixels) at the last move of a drag.
     drag_x: i32,
+    /// Windows 7's slots, each known by who it is (a pinned shortcut's file, or the program file of
+    /// a running program not pinned): the order the person dragged them into (kept in
+    /// `seven-order.txt`), the order of every slot at the last paint, and a slot held down with the
+    /// left button (`seven_drag_move`).
+    seven_order: Vec<String>,
+    seven_ids: Vec<String>,
+    /// The pinned shortcut just started from its slot, and when (Windows 7's launch feedback).
+    seven_launch: Option<(String, Instant)>,
+    /// Windows 7's slots as the last paint laid them out (`seven_row`): where those left slide from
+    /// when a pinned one goes.
+    seven_drawn: Vec<(Rect, String)>,
+    /// Each running program and its slot's id at the last paint (`seven_bar::keep_places`).
+    seven_pairs: Vec<(String, String)>,
+    seven_drag: Option<SevenDrag>,
     /// Where the task buttons are drawn while one is dragged or they slide (`tasks::Motion`),
     /// and since when the MOTION timer runs, with how many frames were painted and how many
     /// times the timer came (`None`: at rest).
@@ -498,11 +537,19 @@ pub struct App {
     pub quick_search: QuickSearch,
     /// The battery's percentage stands beside its icon (Bevel95 Settings, Taskbar page).
     pub battery_percent: bool,
+    /// Resting on 7's Show desktop peeks at the desktop under Aero (its menu's Peek at desktop).
+    pub seven_peek: bool,
     /// Properties on the desktop's menu opens Windows' own display settings (Bevel95 Settings,
     /// Desktop page), not Display Properties.
     pub windows_display_settings: bool,
     /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (`seven_thick_lines`).
     pub seven_thick_lines: bool,
+    /// The 7 style's Aero look (`seven_aero`), its colour (`seven_color`) and Enable transparency
+    /// (`seven_transparency`).
+    pub seven_aero: bool,
+    pub seven_color: bevel_core::seven::glass::Colorization,
+    pub seven_transparency: bool,
+    /// Aero's glass behind the bar, as last made.
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
     pub xp_upscaled: bool,
     /// Quick Launch: whether it shows, its icons, the one under the pointer and the one held down.
@@ -517,6 +564,8 @@ pub struct App {
     clock_widest: String,
     /// The notification icons shown at the last paint, left to right.
     tray_keys: Vec<tray::Key>,
+    /// The pictures of Bevel95's own icons and Windows' volume icon, as last painted.
+    own_pictures: Vec<(tray::Key, Icon)>,
     /// Under the 7 style, the icons in the box the arrow opens, in their order (brief 125:
     /// `seven::overflow::split`); empty under the other styles.
     tray_hidden: Vec<tray::Key>,
@@ -543,6 +592,11 @@ pub struct App {
     /// the left button is held on it (their buttons have states under the pointer and pressed).
     pointer: Option<bevel_core::paint::PointerPart>,
     pointer_down: bool,
+    /// The pointer's last column over the bar, in the layout's pixels (7's light stands there).
+    pointer_x: i32,
+    /// Under 7's style: the parts lighting up or going out (`Bar::glow`), and when they last moved.
+    glow: Vec<(bevel_core::paint::PointerPart, f32, i32)>,
+    glow_at: Instant,
     /// The notification icon a mouse button went down on (its release goes to it too).
     tray_pressed: Option<(tray::Key, tray::Button)>,
     /// MS Sans Serif, the old dialog font, which the volume control uses in every look.
@@ -655,6 +709,11 @@ impl App {
         if self.bar_style == bevel_core::theme::BarStyle::Seven { bevel_core::seven::enlarged(self.scale.quarters()).1 } else { Scale::ONE }
     }
 
+    /// A 7 task button is being dragged (held and moved past the drag threshold).
+    pub fn seven_dragging(&self) -> bool {
+        self.seven_drag.as_ref().is_some_and(|d| d.grab.is_some())
+    }
+
     /// The bar window's own scale: 1 while Windows 7's bar is drawn at the screen's pixels
     /// (`seven_native`), the factor its measured picture is enlarged by under 7 above 2 (2026-12-08:
     /// at 2.75 and 3.25 the 100% bar, so the factor is the whole size over 1), else the size in force
@@ -674,6 +733,13 @@ impl App {
     /// whole picture one consistent enlargement), so 1.
     pub fn final_scale(&self) -> Scale {
         if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
+    }
+
+    /// The bar is drawn over Aero's glass: the 7 style's Aero look.
+    /// shortcut: at sizes Windows 7 never had (the bar enlarged) it shows as Basic; upgrade by
+    /// blurring at the screen's size.
+    pub fn aero_glass(&self) -> bool {
+        self.bar_style == bevel_core::theme::BarStyle::Seven && self.seven_aero && self.bar_scale().quarters() == 4
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -756,6 +822,16 @@ impl App {
             Some(kind) => Some(self.classic_picture(kind, 16)),
             None => self.icons.get(&id).cloned().flatten(),
         }
+    }
+
+    /// The bar's top on the screen, as last placed.
+    pub fn bar_top(&self) -> i32 {
+        self.placed.top
+    }
+
+    /// The classic picture Bevel95 shows for window `id`, `n` square, if it has one for it.
+    pub fn classic_window_picture(&self, id: u64, n: i32) -> Option<Icon> {
+        self.classic_of(id).map(|kind| self.classic_picture(kind, n))
     }
 
     /// The picture Bevel95 shows for a window of `kind`, `n` square: the look's classic one, or
@@ -1024,6 +1100,10 @@ pub fn run() -> u32 {
         other(register_class(instance, tip::TIP_CLASS, Some(tip::tip_proc)));
         other(register_class(instance, volume_popup::VOLUME_CLASS, Some(volume_popup::volume_proc)));
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
+        other(register_class(instance, crate::seven_volume::SEVEN_VOLUME_CLASS, Some(crate::seven_volume::seven_volume_proc)));
+        other(register_class(instance, crate::seven_network::SEVEN_NETWORK_CLASS, Some(crate::seven_network::seven_network_proc)));
+        other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
+        other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
         other(register_class(instance, desktop::KEYS_CLASS, Some(desktop::keys_proc)));
         let class = wide(BAR_CLASS);
@@ -1080,6 +1160,7 @@ pub fn run() -> u32 {
     }
     steps.ok("window");
     BAR_HWND.store(bar as usize, Ordering::SeqCst);
+    crate::peek::keep(bar);
 
     // The watcher (restore-taskbar.exe beside the bar, 2026-12-08): it brings Windows' taskbar back
     // should this process end without doing so itself. Started once, never again: a second start of
@@ -1145,6 +1226,12 @@ pub fn run() -> u32 {
             press: None,
             drag_from: None,
             drag_x: 0,
+            seven_order: load_seven_order(),
+            seven_ids: Vec::new(),
+            seven_launch: None,
+            seven_drawn: Vec::new(),
+            seven_pairs: Vec::new(),
+            seven_drag: None,
             motion: Motion::default(),
             motion_on: None,
             epoch: Instant::now(),
@@ -1162,8 +1249,12 @@ pub fn run() -> u32 {
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
+            seven_peek: settings.seven_peek,
             windows_display_settings: settings.windows_display_settings,
             seven_thick_lines: settings.seven_thick_lines,
+            seven_aero: settings.seven_aero,
+            seven_color: settings.seven_color,
+            seven_transparency: settings.seven_transparency,
             xp_upscaled: settings.xp_upscaled,
             ql: quick_launch::State::new(settings.quick_launch),
             shown_px: 0,
@@ -1171,6 +1262,7 @@ pub fn run() -> u32 {
             away_ticks: 0,
             clock_widest,
             tray_keys: Vec::new(),
+            own_pictures: Vec::new(),
             tray_hidden: Vec::new(),
             tray_hidden_count: 0,
             tray_hidden_by_rule: Vec::new(),
@@ -1183,6 +1275,9 @@ pub fn run() -> u32 {
             tip_showing: false,
             pointer: None,
             pointer_down: false,
+            pointer_x: 0,
+            glow: Vec::new(),
+            glow_at: Instant::now(),
             tray_pressed: None,
             shell_font,
             volume_muted,
@@ -1211,6 +1306,12 @@ pub fn run() -> u32 {
     bevel_winkit::on_top::set(crate::monitor_lines::raise);
     let scale = settings.scale_of(settings.bar_style).map_or_else(|| "auto".to_string(), |s| s.label());
     log(&format!("started: {} look in {}, scale setting {scale}, {:?}", theme.slug, settings.colors.title(), settings.options));
+    // The account's picture read in the background now, for the Start menu's first opening: only
+    // under the XP and 7 styles, whose Start menus show it (reading it loads GDI+, its thread and
+    // window, which the other looks never had).
+    if matches!(settings.bar_style, theme::BarStyle::Xp | theme::BarStyle::Seven) {
+        crate::account_picture::get();
+    }
 
     let shell_hook = wide("SHELLHOOK");
     // SAFETY: plain Win32 calls on our own window.
@@ -1292,6 +1393,9 @@ pub fn run() -> u32 {
     // SAFETY: the standard message loop.
     unsafe {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER {
+                crate::frame::took(msg.hwnd, msg.wParam);
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1917,6 +2021,10 @@ fn refresh(bar: HWND) {
     })
     .unwrap_or((false, false, None));
     let (changed, press_gone, drag_at) = changed;
+    // A window of the button whose previews show closed or opened: they close up or open out.
+    if changed {
+        crate::preview::windows_changed();
+    }
     if press_gone {
         log("task buttons: the pressed button's window closed; the press ends");
         end_press(bar, false);
@@ -1993,6 +2101,19 @@ fn pointer_part_at(x: i32, y: i32) -> Option<bevel_core::paint::PointerPart> {
         if layout.scroll.is_some_and(|s| s.up.contains(x, y) || s.down.contains(x, y)) {
             return Some(PointerPart::Pages);
         }
+        // The boxes over the notification icons, the clock and the language button light under
+        // Aero only: Windows 7 Basic stays as before Aero came.
+        if app.aero_glass() {
+            if let Some(i) = layout.tray_icon_at(app.theme, x, y) {
+                return Some(PointerPart::TrayIcon(i));
+            }
+            if layout.clock.w > 0 && layout.clock.contains(x, y) {
+                return Some(PointerPart::Clock);
+            }
+            if layout.language.is_some_and(|r| r.contains(x, y)) {
+                return Some(PointerPart::Language);
+            }
+        }
         layout.tray_arrow.filter(|r| r.contains(x, y)).map(|_| PointerPart::TrayArrow)
     })
     .flatten()
@@ -2010,6 +2131,74 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
     })
     .unwrap_or(false);
     if changed {
+        glow_step(bar, true);
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+        crate::preview::pointer_on(match now {
+            Some(bevel_core::paint::PointerPart::Task(t)) => Some(t),
+            _ => None,
+        });
+        if matches!(now, Some(bevel_core::paint::PointerPart::ShowDesktop)) && with_app(|app| app.aero_glass() && app.seven_peek).unwrap_or(false) {
+            crate::peek::rest(crate::peek::Target::Desktop);
+        } else {
+            crate::peek::leave(true);
+        }
+    }
+}
+
+/// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
+/// the button is held or dragged, or a menu or a Jump List is open (Windows 7 shows none then).
+pub fn resting_task() -> Option<usize> {
+    with_app(|app| match app.pointer {
+        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
+        _ => None,
+    })
+    .flatten()
+    .filter(|_| !crate::jump_list::is_open())
+}
+
+/// The 7 style's parts lighting up or going out one step on (`started`: the pointer moved to
+/// another part, the step starts from now); the timer runs while one moves.
+fn glow_step(bar: HWND, started: bool) {
+    let moving = with_app(|app| {
+        let ms = if started { 0.0 } else { app.glow_at.elapsed().as_secs_f32() * 1000.0 };
+        app.glow_at = Instant::now();
+        // Aero's only: under Windows 7 Basic a part lights at once, as before Aero came (no frame
+        // clock runs for it).
+        let aero = app.aero_glass();
+        let pointer = app.pointer.filter(|_| aero).map(|p| (p, app.pointer_x));
+        if !aero {
+            app.glow.clear();
+            return false;
+        }
+        bevel_core::seven_bar::step_glow(&mut app.glow, pointer, ms)
+    })
+    .unwrap_or(false);
+    // SAFETY: our own window and timer (setting it again only restarts its count).
+    unsafe {
+        if moving {
+            crate::frame::start(bar, GLOW);
+        } else {
+            crate::frame::stop(bar, GLOW);
+        }
+        if !started {
+            InvalidateRect(bar, null(), 0);
+        }
+    }
+}
+
+/// The pointer moved over a running program's button under the 7 style: its light follows it
+/// (`Bar::glow`).
+fn follow_light(bar: HWND) {
+    let moved = with_app(|app| {
+        let x = app.pointer_x;
+        let under = app.pointer;
+        let g = app.glow.iter_mut().find(|g| Some(g.0) == under && matches!(g.0, bevel_core::paint::PointerPart::Task(_)))?;
+        (g.2 != x).then(|| g.2 = x)
+    })
+    .flatten()
+    .is_some();
+    if moved {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -2063,6 +2252,48 @@ fn seven_extra_at(x: i32, y: i32) -> Option<SevenExtra> {
     .flatten()
 }
 
+/// Whether Shift is held now.
+fn shift_held() -> bool {
+    // SAFETY: a plain query.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)) < 0 }
+}
+
+/// The program of Windows 7's slot under a point in the bar window, for its Jump List: a running
+/// program (pinned or not) or a pinned one that is not running.
+fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
+    let link_name = |link: &str| {
+        let file = std::path::Path::new(link).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        bevel_core::quick_launch::shortcut_tooltip(&file).to_string()
+    };
+    let links = with_app(|app| app.ql.shortcuts.iter().map(|s| s.path.display().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(index) = task_at(x, y) {
+        let (key, label, windows, slot, icon) = with_app(|app| {
+            let g = app.groups.get(index)?;
+            let icon = app.group_style_picture(g, 32).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
+            Some((g.key.clone(), g.label.clone(), g.windows.clone(), app.button_rect(index)?, icon))
+        })
+        .flatten()?;
+        let pinned = links.into_iter().find(|l| crate::seven_store::program_of(l).is_some_and(|p| p.eq_ignore_ascii_case(&key)));
+        // Read off the bar's thread: whether it is a file, its description (`jump_list::described`).
+        let file = std::path::Path::new(&key).is_absolute().then(|| key.clone());
+        let name = match &pinned {
+            Some(link) => link_name(link),
+            None => label,
+        };
+        let start = pinned.clone().or_else(|| file.clone()).unwrap_or_default();
+        return Some(crate::jump_list::Program { name, icon, start, file, pinned, windows, slot });
+    }
+    let (link, slot) = with_app(|app| {
+        let layout = app.layout.as_ref()?;
+        let (x, y) = (app.bar_scale().old(x), app.bar_scale().old(y));
+        let k = layout.pinned.iter().position(|r| r.w > 0 && r.contains(x, y))?;
+        Some((links.get(k)?.clone(), app.on_screen(layout.pinned[k])))
+    })
+    .flatten()?;
+    let icon = crate::seven_store::picture_or_default(&link);
+    Some(crate::jump_list::Program { name: link_name(&link), icon, start: link.clone(), file: None, pinned: Some(link), windows: Vec::new(), slot })
+}
+
 /// The scroll arrow under a point in the bar window, if the arrows are showing.
 fn scroll_arrow_at(x: i32, y: i32) -> Option<ScrollArrow> {
     with_app(|app| {
@@ -2114,6 +2345,17 @@ fn on_tray_arrow(x: i32, y: i32) -> bool {
         app.layout.as_ref().and_then(|l| l.tray_arrow).is_some_and(|r| r.contains(x, y))
     })
     .unwrap_or(false)
+}
+
+/// Whether a point in the bar window is on the notification area (its icons, arrow and clock).
+fn on_well(x: i32, y: i32) -> bool {
+    with_app(|app| app.layout.as_ref().is_some_and(|l| l.well.contains(app.bar_scale().old(x), app.bar_scale().old(y)))).unwrap_or(false)
+}
+
+/// Whether a point in the bar window is on Windows 7's language button.
+fn on_language(x: i32, y: i32) -> bool {
+    with_app(|app| app.layout.as_ref().and_then(|l| l.language).is_some_and(|r| r.contains(app.bar_scale().old(x), app.bar_scale().old(y))))
+        .unwrap_or(false)
 }
 
 /// Whether a point in the bar window is on the clock.
@@ -2357,6 +2599,17 @@ pub fn set_quick_launch(on: bool) {
 
 /// What a point in the bar window is on, for tooltips: a notification icon or the clock.
 fn hover_at(x: i32, y: i32) -> Option<Hover> {
+    use crate::aero_only::SevenTip;
+    // Windows 7's own bar tooltips: under Aero only (Basic has main's).
+    if aero_now() {
+        match crate::aero_only::tooltip(true, pointer_part_at(x, y)) {
+            Some(SevenTip::Start) => return Some(Hover::Start),
+            Some(SevenTip::Pinned(k)) => return Some(Hover::Pinned(k)),
+            Some(SevenTip::ShowDesktop) => return Some(Hover::ShowDesktop),
+            Some(SevenTip::TrayArrow) => return Some(Hover::TrayArrow),
+            None => {}
+        }
+    }
     if let Some(key) = tray_icon_at(x, y) {
         return Some(Hover::Tray(key));
     }
@@ -2365,7 +2618,11 @@ fn hover_at(x: i32, y: i32) -> Option<Hover> {
     }
     with_app(|app| {
         let layout = app.layout.as_ref()?;
-        (layout.clock.w > 0 && layout.clock.contains(app.bar_scale().old(x), app.bar_scale().old(y))).then_some(Hover::Clock)
+        let (x, y) = (app.bar_scale().old(x), app.bar_scale().old(y));
+        if layout.language.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hover::Language);
+        }
+        (layout.clock.w > 0 && layout.clock.contains(x, y)).then_some(Hover::Clock)
     })
     .flatten()
 }
@@ -2408,7 +2665,8 @@ fn set_hover(bar: HWND, now: Option<Hover>) {
     if now.is_some() {
         // SAFETY: a plain query and a timer on our own window.
         unsafe {
-            let pause = GetDoubleClickTime();
+            // A pinned program's waits about three times longer (the Windows 7 VM: 1.5 s, Start 0.5 s).
+            let pause = GetDoubleClickTime() * if matches!(now, Some(Hover::Pinned(_))) { 3 } else { 1 };
             SetTimer(bar, TIP_SHOW, if showing { pause / 5 } else { pause }, None);
         }
     }
@@ -2444,8 +2702,17 @@ fn show_tip(bar: HWND) {
             Hover::Tray(key) => layout.tray[app.tray_keys.iter().position(|k| *k == key)?],
             // Windows 98's clock tooltip sits 2 rows below the well's top (the reference PC).
             Hover::Clock => Rect::new(layout.clock.x, layout.well.y + 2, layout.clock.w, layout.well.h - 4),
+            Hover::Language => layout.language?,
             // An icon cut at the band's edge (98): the part that shows.
             Hover::Quick(i) => layout.quick.as_ref()?.visible_button(i)?,
+            // Windows 7's Start button stands 7 rows above the bar (at 100%): its tooltip ends above it.
+            Hover::Start => {
+                let up = 7 * app.seven_menu_dpi().map_or(4, |d| d.quarters()) / 4;
+                Rect::new(layout.start.x, layout.start.y - up, layout.start.w, layout.start.h + up)
+            }
+            Hover::Pinned(k) => *layout.pinned.get(k)?,
+            Hover::ShowDesktop => layout.show_desktop?,
+            Hover::TrayArrow => layout.tray_arrow?,
         };
         let r = app.bar_scale().rect(r);
         Some((target, Rect::new(app.placed.left + r.x, app.placed.top + r.y, r.w, r.h)))
@@ -2462,12 +2729,24 @@ fn show_tip(bar: HWND) {
         Hover::Tray(POWER_KEY) => with_app(|app| bevel_core::status::power_tooltip(app.era, &app.power)),
         Hover::Tray(key) => tray::tooltip_of(key),
         Hover::Clock => Some(long_date(with_app(|app| app.clock_offset).unwrap_or(0))),
+        // "French (France)", as Windows 7 shows it.
+        Hover::Language => Some(crate::language::long_name(crate::language::current())),
         Hover::Quick(i) => with_app(|app| app.ql.tooltip(app.band_look(), i)).flatten(),
+        Hover::Start => Some("Start".to_string()),
+        Hover::Pinned(k) => with_app(|app| {
+            let link = app.ql.shortcuts.get(k)?.path.file_name()?.to_string_lossy().into_owned();
+            Some(bevel_core::quick_launch::shortcut_tooltip(&link).to_string())
+        })
+        .flatten(),
+        Hover::ShowDesktop => Some("Show desktop".to_string()),
+        Hover::TrayArrow => Some("Show hidden icons".to_string()),
     };
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return;
     };
-    if matches!(target, Hover::Quick(_)) {
+    if matches!(target, Hover::Start | Hover::Pinned(_) | Hover::ShowDesktop | Hover::TrayArrow) {
+        tip::show_seven(bar, &text, cursor(), tool, matches!(target, Hover::Pinned(_)));
+    } else if matches!(target, Hover::Quick(_)) {
         tip::show_quick_launch(bar, &text, cursor(), tool);
     } else {
         tip::show(bar, &text, cursor(), tool);
@@ -2483,7 +2762,17 @@ fn show_tip(bar: HWND) {
 fn press_tray(bar: HWND, key: tray::Key, button: tray::Button) {
     hide_tip(bar);
     with_app(|app| app.tray_pressed = Some((key, button)));
-    if !tray::is_volume(key) {
+    // Under Aero another program's icon held with the left button may be dragged (`tray_drag`,
+    // GitHub issue 13); its program hears of the press only at the release. Under Basic, as main:
+    // at the press.
+    let mut held = false;
+    if crate::aero_only::press_heard(aero_now(), button == tray::Button::Left) == crate::aero_only::PressHeard::AtRelease
+        && let Some(icon) = tray_on_screen().and_then(|(_, _, row)| row.into_iter().find(|(k, _)| *k == key))
+    {
+        crate::tray_drag::press(bar, key, bevel_core::seven::tray_drag::Place::Bar, cursor(), icon.1);
+        held = true;
+    }
+    if !tray::is_volume(key) && !held {
         tray::mouse_down(key, button, cursor());
     }
 }
@@ -2501,11 +2790,12 @@ fn release_tray(bar: HWND, button: tray::Button, x: i32, y: i32) -> bool {
     let Some((key, _)) = with_app(|app| app.tray_pressed.take_if(|p| p.1 == button)).flatten() else {
         return false;
     };
-    // Under the 7 style, another program's icon dragged from the bar onto the arrow goes into the
-    // box (GitHub issue 13, Windows 7's own way): kept as unticking it in 7's list keeps it (the
-    // look's rule, so not hidden in the other looks); its program hears no release.
-    let seven = with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false);
-    if seven && button == tray::Button::Left && key != NETWORK_KEY && key != POWER_KEY && on_tray_arrow(x, y) {
+    // Windows 7 Basic, as before Aero came: another program's icon dragged from the bar onto the
+    // arrow goes into the box (GitHub issue 13, Windows 7's own way): kept as unticking it in 7's
+    // list keeps it (the look's rule, so not hidden in the other looks); its program hears no
+    // release. (Under Aero `tray_drag` has the drag.)
+    let basic = with_app(|app| app.bar_style == theme::BarStyle::Seven && !app.aero_glass()).unwrap_or(false);
+    if basic && button == tray::Button::Left && key != NETWORK_KEY && key != POWER_KEY && on_tray_arrow(x, y) {
         if crate::tray_choice::set_for_key(key, bevel_core::tray_choice::Rule::Seven.choice_for(false)) {
             log("notification area: an icon was dragged into the box");
         }
@@ -2517,6 +2807,9 @@ fn release_tray(bar: HWND, button: tray::Button, x: i32, y: i32) -> bool {
         } else if key == NETWORK_KEY || key == POWER_KEY {
             status_click(bar, key, button);
         } else {
+            if crate::tray_drag::take_held(key) {
+                tray::mouse_down(key, button, cursor());
+            }
             tray::mouse_up(key, button, cursor());
         }
     }
@@ -2533,6 +2826,7 @@ fn speaker_click(bar: HWND, button: tray::Button) {
         tray::Button::Left => {
             if speaker_double_click() {
                 volume_popup::close(false);
+                crate::seven_network::close(false);
                 volume_popup::open_mixer();
             } else {
                 with_app(|app| app.speaker_clicked = Some(press_time()));
@@ -2548,7 +2842,8 @@ fn speaker_click(bar: HWND, button: tray::Button) {
 }
 
 /// Bevel95's own network or battery icon, clicked. Network: a click opens Windows 11's own list
-/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up), a
+/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up; under the 7
+/// style Windows 7's flyout instead, and Windows' list on Shift+click), a
 /// double-click its network status (Status, as in 95 to 2000). Battery: a double-click opens
 /// Windows' battery settings (the Power Meter's place). A right-click gives each its menu.
 fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
@@ -2566,7 +2861,14 @@ fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
             })
             .unwrap_or(false);
             match (key == NETWORK_KEY, double) {
-                (true, false) => window_list::launch(status::WIFI_LIST),
+                // Under Aero, Windows 7's network flyout; Shift+click always Windows' own list.
+                // Windows 7 Basic and the other looks as main: Windows' own list.
+                (true, false) => {
+                    let flyout = crate::aero_only::network_click(aero_now(), shift_held()) == crate::aero_only::NetworkClick::SevenFlyout;
+                    if !flyout || !crate::seven_network::open(bar) {
+                        window_list::launch(status::WIFI_LIST);
+                    }
+                }
                 (true, true) => window_list::launch(status::NETWORK_STATUS),
                 (false, true) => window_list::launch(status::POWER_METER),
                 (false, false) => {}
@@ -2883,7 +3185,12 @@ fn click_task(bar: HWND, index: usize) {
             window_list::activate(id as HWND);
             with_app(|app| app.activated = Some((id, Instant::now())));
         }
-        Click::OpenList => popup::open_window_list(bar, index),
+        // Aero shows the stack's previews (`preview.rs`), Windows 7 Basic and the classic looks the list.
+        Click::OpenList => {
+            if !crate::preview::show(index) {
+                popup::open_window_list(bar, index);
+            }
+        }
     }
 }
 
@@ -2937,8 +3244,11 @@ fn drag_threshold(scale: Scale) -> i32 {
 /// shown, and takes the place its middle is over (`tasks::drag_step`); the neighbours slide out
 /// of its way as the bar paints (`tasks::Motion`, on the MOTION timer).
 fn drag_move(bar: HWND, x: i32) {
-    // No dragging of Windows 7's slots in this version (brief 114).
+    // Windows 7's slots: dragged under Aero only (Basic, as before Aero came: no dragging of them).
     if with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false) {
+        if crate::aero_only::slots_dragged(aero_now()) {
+            seven_drag_move(bar, x);
+        }
         return;
     }
     let Some(started) = with_app(|app| {
@@ -2952,6 +3262,7 @@ fn drag_move(bar: HWND, x: i32) {
         app.drag_x = x;
         if started {
             app.drag_from = app.pressed;
+            app.motion.slide_ms = tasks::SLIDE_MS;
             // From now on Esc is the drag's (an atomic switch: nothing waits here).
             keys::set_dragging(true);
         }
@@ -2980,6 +3291,134 @@ fn drag_move(bar: HWND, x: i32) {
     invalidate_tasks(bar);
 }
 
+/// A slot of Windows 7's bar held down with the left button (`App::seven_drag`).
+struct SevenDrag {
+    /// Who the slot is (`App::seven_ids`).
+    id: String,
+    /// Where the press was (bar window pixels).
+    start_x: i32,
+    /// Once dragged: the point of the slot under the pointer, from its left (bar pixels).
+    grab: Option<i32>,
+    /// The order when the press began (Esc, the mouse lost).
+    saved: Vec<String>,
+}
+
+/// How far the pointer goes sideways before a held slot of Windows 7's bar is dragged, at 100%
+/// (more than it: measured 12 pixels at 150% on Windows 7, 2026-12-08; scaled like the bar).
+const SEVEN_DRAG_THRESHOLD: i32 = 8;
+
+/// Windows 7's slots shown in `l`, left to right: each one's place and who it is (a pinned
+/// shortcut's file, else the program file of a running program not pinned).
+fn seven_row(app: &App, l: &BarLayout) -> Vec<(Rect, String)> {
+    let mut row: Vec<(Rect, String)> = l.pinned.iter().zip(&app.ql.shortcuts).map(|(r, s)| (*r, s.path.display().to_string())).collect();
+    let running: Vec<(Rect, String)> =
+        l.tasks.iter().zip(&app.groups).filter(|(r, _)| !row.iter().any(|(p, _)| p == *r)).map(|(r, g)| (*r, g.key.clone())).collect();
+    row.extend(running);
+    row.retain(|(r, _)| r.w > 0);
+    row.sort_by_key(|(r, _)| r.x);
+    row
+}
+
+/// How far right a dragged slot of Windows 7's bar goes (its right edge, bar pixels): to the
+/// band's end, where a last slot of a full band would end, past the slots there are (measured
+/// on Windows 7 at 150%, 2026-12-10). The pointer further right, or off the bar, it stays there.
+fn seven_drag_end(l: &BarLayout) -> i32 {
+    let band_end = l.scroll.as_ref().map(|s| s.up.x).or(l.language.map(|r| r.x)).unwrap_or(l.well.x);
+    band_end - 1 - bevel_core::seven::SLOT_GAP
+}
+
+/// The pointer moved to `x` (bar window pixels) with a slot of Windows 7's bar held: past Windows
+/// 7's threshold the slot follows the pointer from where it is (it does not jump to keep the
+/// pressed point under the pointer), and takes the place its middle is over
+/// (`tasks::drag_step`): a pinned program and a running one alike, anywhere among the others. The
+/// others slide out of its way (`tasks::Motion`, in Windows 7's time). Measured on Windows 7 at
+/// 150%, 2026-12-08.
+fn seven_drag_move(bar: HWND, x: i32) {
+    let started = with_app(|app| {
+        app.seven_drag.as_ref()?;
+        let row = seven_row(app, app.layout.as_ref()?);
+        let end = seven_drag_end(app.layout.as_ref()?);
+        let threshold = app.scale.len(SEVEN_DRAG_THRESHOLD);
+        let ox = app.bar_scale().old(x);
+        let d = app.seven_drag.as_mut()?;
+        let at = row.iter().position(|(_, id)| *id == d.id)?;
+        let started = d.grab.is_none();
+        if started {
+            if (x - d.start_x).abs() <= threshold {
+                return None;
+            }
+            d.grab = Some(ox - row[at].0.x);
+            // From now on Esc is the drag's.
+            keys::set_dragging(true);
+            app.motion.slide_ms = tasks::SEVEN_SLIDE_MS;
+        }
+        app.drag_x = x;
+        let places: Vec<(i32, i32)> = row.iter().map(|(r, _)| (r.x, r.w)).collect();
+        let (to, _) = tasks::drag_step_to(&places, at, d.grab?, ox, end)?;
+        if to != at {
+            let ids = &mut app.seven_ids;
+            let (from, target) = (ids.iter().position(|i| *i == d.id)?, ids.iter().position(|i| *i == row[to].1)?);
+            let id = ids.remove(from);
+            ids.insert(target, id);
+            app.seven_order = app.seven_ids.clone();
+        }
+        Some(started)
+    })
+    .flatten();
+    let Some(started) = started else {
+        return;
+    };
+    if started {
+        start_motion(bar);
+    }
+    // SAFETY: our own window.
+    unsafe { InvalidateRect(bar, null(), 0) };
+}
+
+/// A drag of Windows 7's slots ends without a drop (Esc, the mouse lost): the slots go back where
+/// they were. Returns whether a slot was dragged.
+fn end_seven_drag(bar: HWND) -> bool {
+    let dragged = with_app(|app| match app.seven_drag.take() {
+        Some(d) if d.grab.is_some() => {
+            app.seven_order = d.saved.clone();
+            app.seven_ids = d.saved;
+            true
+        }
+        _ => false,
+    })
+    .unwrap_or(false);
+    if dragged {
+        keys::set_dragging(false);
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
+    dragged
+}
+
+/// The file that keeps the order of Windows 7's slots the person dragged them into
+/// (`App::seven_order`), one a line (the log never names them).
+fn seven_order_file() -> std::path::PathBuf {
+    data_dir().join("seven-order.txt")
+}
+
+fn save_seven_order() {
+    let Some(order) = with_app(|app| app.seven_order.clone()) else {
+        return;
+    };
+    let text: String = order.iter().map(|id| format!("{id}
+")).collect();
+    if let Err(e) = state_file::save(&seven_order_file(), &text)
+        && !state_file::is_read_only(&e)
+    {
+        log(&format!("could not save the order of Windows 7's slots: {e}"));
+    }
+}
+
+fn load_seven_order() -> Vec<String> {
+    let text = state_file::load(&seven_order_file()).text();
+    text.map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
 /// Starts the MOTION timer (a drag began), unless it runs already.
 fn start_motion(bar: HWND) {
     let begins = with_app(|app| {
@@ -2990,10 +3429,7 @@ fn start_motion(bar: HWND) {
         begins
     });
     if begins.unwrap_or(false) {
-        // SAFETY: our own window.
-        if unsafe { SetTimer(bar, MOTION, MOTION_MS, None) } == 0 {
-            log_win32("SetTimer (task buttons' motion)");
-        }
+        crate::frame::start(bar, MOTION);
     }
 }
 
@@ -3002,7 +3438,7 @@ fn start_motion(bar: HWND) {
 /// buttons' places.
 fn motion_step(bar: HWND) {
     let at_rest = with_app(|app| {
-        let dragging = app.press.as_ref().is_some_and(|p| p.dragging);
+        let dragging = app.press.as_ref().is_some_and(|p| p.dragging) || app.seven_dragging();
         let now = app.epoch.elapsed().as_millis() as u64;
         if let Some((_, _, steps)) = app.motion_on.as_mut() {
             *steps += 1;
@@ -3015,8 +3451,7 @@ fn motion_step(bar: HWND) {
     })
     .flatten();
     if let Some((since, frames, steps)) = at_rest {
-        // SAFETY: our own window.
-        unsafe { KillTimer(bar, MOTION) };
+        crate::frame::stop(bar, MOTION);
         log(&format!(
             "task buttons: a drag and its slides painted {frames} frames in {} ms ({steps} timer steps)",
             since.elapsed().as_millis()
@@ -3029,6 +3464,10 @@ fn motion_step(bar: HWND) {
 /// screen; the bar's picture is made whole at 1x, which is quick).
 fn invalidate_tasks(bar: HWND) {
     let area = with_app(|app| {
+        // Windows 7's slots: the pinned ones slide too, which `tasks` does not hold.
+        if app.bar_style == theme::BarStyle::Seven {
+            return None;
+        }
         let layout = app.layout.as_ref()?;
         let (first, last) = (layout.tasks.first()?, layout.tasks.last()?);
         let d = app.bar_scale().dirty(Rect::new(first.x, 0, last.right() - first.x, app.bar_rows()));
@@ -3124,8 +3563,16 @@ fn launch_task(index: usize) {
 /// notification area's window goes too, and programs are asked to send their icons to Windows'
 /// taskbar again (it has them already: everything was passed on to it).
 fn show_windows_taskbar(bar: HWND) {
+    // Nothing of the bar's stays over Windows' taskbar: Aero's peek cover (opaque, topmost) and the
+    // previews first, then the menus, flyouts, the box of hidden icons, a Jump List and a held icon.
+    crate::peek::end_now();
+    crate::preview::close();
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
+    crate::tray_box::close(false);
+    crate::jump_list::close();
+    crate::tray_drag::cancel();
     hide_tip(bar);
     with_app(|app| {
         app.ours = false;
@@ -3139,6 +3586,7 @@ fn show_windows_taskbar(bar: HWND) {
     // A stretch of the 3.1 style ends here: the way back starts Program Manager again (finding 2).
     crate::win31::stretch_ended();
     keys::set_active(false);
+    crate::glass::unwatch();
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
@@ -3382,6 +3830,12 @@ fn bring_up(bar: HWND) {
     }
 }
 
+/// Whether a program's progress or flash moves on the bar: only the 7 style draws progress, and
+/// only Aero a flash's fades (Basic and the other looks flash as before, with no frame clock).
+fn progress_moves() -> bool {
+    with_app(|app| crate::aero_only::progress_drawn(app.aero_glass()) && crate::progress::moving(true)).unwrap_or(false)
+}
+
 /// Auto hide: the bar comes up while the pointer is on it (or one of its menus is open, or a
 /// button is held), and slides away half a second after the pointer leaves.
 fn auto_hide_tick(bar: HWND) {
@@ -3551,6 +4005,35 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         log(&format!("thicker lines at larger sizes: {}", if thick { "on" } else { "off" }));
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+    }
+    // The 7 style's Aero look, its colour and transparency (2026-12-08): the bar is painted anew.
+    let (aero, color, clear) = (values.seven_aero, values.seven_color, values.seven_transparency);
+    let was = with_app(|app| {
+        let was = (app.seven_aero, app.seven_color, app.seven_transparency);
+        (app.seven_aero, app.seven_color, app.seven_transparency) = (aero, color, clear);
+        was
+    });
+    if let Some((was_aero, was_color, was_clear)) = was
+        && (was_aero, was_color, was_clear) != (aero, color, clear)
+    {
+        if was_aero != aero {
+            save_setting("seven_aero", if aero { "yes" } else { "no" });
+        }
+        if was_color != color {
+            save_setting("seven_color", &color.name().unwrap_or("sky").to_ascii_lowercase());
+        }
+        if was_clear != clear {
+            save_setting("seven_transparency", if clear { "yes" } else { "no" });
+        }
+        log(&format!("Windows 7: {}", if aero { "Aero" } else { "Basic" }));
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+        if was_aero != aero {
+            // Out of Aero: its glass, hooks, peek and previews stop at once.
+            aero_check(true);
+            // The open sheets take Windows 7's frame and look, or leave them.
+            properties_window::look_changed();
+        }
     }
     if with_app(|app| app.clock_offset != values.clock_offset).unwrap_or(false) {
         set_clock_offset(values.clock_offset);
@@ -3797,7 +4280,9 @@ fn tick(bar: HWND) {
     } else if ticks == SIGHT_TICKS + SIGHT_AGAIN_TICKS && SIGHT_RETRIED.load(Ordering::SeqCst) {
         look_after_start(bar, true);
     }
-    if clock_changed {
+    // The clock, or under the 7 style the language of the window in front (Alt+Shift, another
+    // window, a language added) changed.
+    if clock_changed || (with_app(|app| app.aero_glass()).unwrap_or(false) && crate::language::changed()) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -3865,6 +4350,15 @@ fn tick(bar: HWND) {
     if options.auto_hide && !fullscreen {
         auto_hide_tick(bar);
     }
+    // A program's marquee (indeterminate progress) or flash moves.
+    if progress_moves() {
+        crate::frame::start(bar, PROGRESS);
+    }
+    // Aero's glass is read only while the whole bar shows in front: not hidden, auto-hidden or
+    // behind a fullscreen program.
+    let whole = with_app(|app| app.shown_px >= app.bar_scale().len(app.bar_rows())).unwrap_or(false);
+    // SAFETY: a plain query of our own window.
+    crate::glass::may_read(whole && !fullscreen && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(bar) } != 0);
     // The screen's work area against the bar's strip: half a second after every change of the
     // bar's place, else every 3 s (`bevel_core::bar_place`).
     if with_app(|app| app.place_watch.due()).unwrap_or(false) {
@@ -3872,6 +4366,48 @@ fn tick(bar: HWND) {
     }
     // A window come above the Monitor Lines goes back under them (`monitor_lines::keep_on_top`).
     crate::monitor_lines::keep_on_top();
+}
+
+/// Maximized windows left above an older work area's bottom grow to the one in force
+/// (`bevel_core::bar_place::stale_maximized`: never shrunk, never while something is fullscreen),
+/// each once for a work area: a program that keeps its own size is not fought.
+fn fit_maximized(work: RECT, fullscreen: bool) {
+    static FITTED: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOOWNERZORDER, SWP_NOZORDER};
+    static TIMES: AtomicU32 = AtomicU32::new(0);
+    let edges = |r: RECT| bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    for h in window_list::taskbar_windows() {
+        let (mut rect, mut frame) = (RECT::default(), RECT::default());
+        // SAFETY: plain queries of a window with valid out-pointers of the sizes given.
+        let read = unsafe {
+            IsZoomed(h) != 0
+                && GetWindowRect(h, &mut rect) != 0
+                && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32) == 0
+        };
+        let Some(rows) = read.then(|| bevel_core::bar_place::stale_maximized(edges(frame), edges(work), fullscreen)).flatten() else {
+            continue;
+        };
+        {
+            let mut fitted = FITTED.lock().unwrap_or_else(|e| e.into_inner());
+            fitted.retain(|&(_, bottom)| bottom == work.bottom);
+            if fitted.contains(&(h as usize, work.bottom)) {
+                continue;
+            }
+            fitted.push((h as usize, work.bottom));
+        }
+        let n = TIMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 5 || n.is_multiple_of(100) {
+            log(&format!("a maximized window ended at row {} of a work area to row {}: fitted again (time {n})", frame.bottom, work.bottom));
+        }
+        // SAFETY: another program's window, moved without waiting for it (it may be busy).
+        let moved = unsafe {
+            SetWindowPos(h, null_mut(), rect.left, rect.top, rect_w(&rect), rect_h(&rect) + rows, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        };
+        if moved == 0 && (n <= 5 || n.is_multiple_of(100)) {
+            crate::log::log_win32("SetWindowPos(a maximized window fitted again)");
+        }
+    }
 }
 
 /// One look at the main screen's work area against the bar's window (2026-12-08: maximized
@@ -3930,6 +4466,11 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
         if answers && needs_state(&facts) {
             facts.windows_autohide = explorer::autohide_now();
         }
+    }
+    // The work area agrees with the reserving bar: maximized windows still at an older one fit it
+    // again. Not with auto-hide, where programs leave rows free for the hidden bar on purpose.
+    if visible && !options.auto_hide && info.rcWork.bottom == window.top {
+        fit_maximized(info.rcWork, fullscreen);
     }
     let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
         return;
@@ -4035,12 +4576,16 @@ fn paint_bar(bar: HWND) {
         if app.power.battery {
             own.push((POWER_KEY, power));
         }
+        // For the box of hidden icons and a drag: Bevel95's own pictures and the speaker drawn
+        // for Windows' volume icon.
+        app.own_pictures = own.clone();
+        app.own_pictures.extend(icons.iter().filter(|i| i.is_volume()).map(|i| (i.key(), speaker.clone())));
         let width = rect_w(&app.monitor);
         let width_1x = app.bar_scale().old_cover(width).max(1);
         let mut fb = Framebuffer::new(width_1x, app.bar_rows(), 0);
         // A dragged button keeps the look it had before the press (raised, or sunken for the
         // window in front); only a press that is not (yet) a drag looks pushed in.
-        let dragging = app.press.as_ref().is_some_and(|p| p.dragging);
+        let dragging = app.press.as_ref().is_some_and(|p| p.dragging) || app.seven_dragging();
         let tasks = app
             .groups
             .iter()
@@ -4084,6 +4629,9 @@ fn paint_bar(bar: HWND) {
         // opens the area out to show them all, and it closes again `XP_OPEN_FOR_MS` after the
         // pointer was last over it, or at a second click.
         let seven = app.bar_style == theme::BarStyle::Seven;
+        // Icons dragged Windows 7's own way (their order, Bevel95's own and the volume icon in the
+        // box): under Aero only; Windows 7 Basic as before Aero came.
+        let dragged_way = seven && crate::aero_only::icons_dragged(app.aero_glass());
         // (Vista hides behind its arrow as XP does, 2026-12-09)
         let xp_style = matches!(app.bar_style, theme::BarStyle::Xp | theme::BarStyle::Vista);
         let rule = app.tray_rule();
@@ -4092,8 +4640,15 @@ fn paint_bar(bar: HWND) {
         let mut wake: Option<Instant> = None;
         let hides: Vec<bool> = (0..all_keys.len())
             .map(|i| {
-                let Some(icon) = i.checked_sub(own.len()).map(|k| &icons[k]) else { return false };
-                let Some(rule) = rule.filter(|_| !icon.is_volume()) else { return false };
+                // Under Aero Bevel95's own icons and Windows' volume icon go into the box only when
+                // dragged there (Windows 7's system icons: shown by default); elsewhere they always show.
+                let Some(icon) = i.checked_sub(own.len()).map(|k| &icons[k]) else {
+                    return dragged_way && crate::tray_choice::own_choice(all_keys[i]).0 == bevel_core::tray_choice::Choice::Hide;
+                };
+                if icon.is_volume() {
+                    return dragged_way && crate::tray_choice::choice_of(icon) == Some(bevel_core::tray_choice::Choice::Hide);
+                }
+                let Some(rule) = rule else { return false };
                 // An icon that cannot be chosen (Windows does not say whose it is) always shows.
                 let Some(choice) = crate::tray_choice::choice_of(icon) else { return false };
                 let goes = tray::active_since(icon.key()) + inactive_after;
@@ -4105,7 +4660,20 @@ fn paint_bar(bar: HWND) {
                 hides
             })
             .collect();
-        let (mut on_bar, hidden): (Vec<usize>, Vec<usize>) = (0..all_keys.len()).partition(|&i| !hides[i]);
+        let (mut on_bar, mut hidden): (Vec<usize>, Vec<usize>) = (0..all_keys.len()).partition(|&i| !hides[i]);
+        // Under Aero the icons stand in the order they were dragged into
+        // (`tray_choice::order_of`; the others after, as they came, Bevel95's own first).
+        if dragged_way {
+            let place = |i: &usize| {
+                let at = match i.checked_sub(own.len()) {
+                    Some(k) => crate::tray_choice::order_of(&icons[k]),
+                    None => crate::tray_choice::own_choice(all_keys[*i]).1,
+                };
+                at.unwrap_or(usize::MAX)
+            };
+            on_bar.sort_by_key(place);
+            hidden.sort_by_key(place);
+        }
         app.tray_hidden_by_rule.clear();
         app.tray_hidden_by_rule.extend(hidden.iter().map(|&i| all_keys[i]));
         if hidden.len() != app.tray_hidden_count {
@@ -4144,6 +4712,7 @@ fn paint_bar(bar: HWND) {
             // Both XP and 7 draw hot/pressed artwork from the tracked pointer state (issue 25).
             pointer: app.pointer,
             pointer_down: app.pointer_down,
+            glow: app.glow.clone(),
             tasks,
             tray: on_bar.iter().map(|&i| all_pictures[i].clone()).collect(),
             tray_all_shown: hidden.is_empty(),
@@ -4184,6 +4753,30 @@ fn paint_bar(bar: HWND) {
             crate::seven_store::want(crate::seven_store::Asker::Bar, &[links.clone(), programs.clone(), default].concat());
             let targets: Vec<Option<String>> = links.iter().map(|l| crate::seven_store::program_of(l)).collect();
             let tasks_of = bevel_core::seven_bar::pin_tasks(&targets, &programs);
+            // Windows 7's launch feedback, until the program's window takes its slot or its time is up.
+            let launch = app.seven_launch.as_ref().and_then(|(link, at)| {
+                let k = links.iter().position(|l| l == link).filter(|&k| tasks_of[k].is_none())?;
+                let ms = at.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                (ms < bevel_core::seven::LAUNCH_END_MS).then(|| (k, bevel_core::seven::launch_look(ms)))
+            });
+            if launch.is_none() {
+                app.seven_launch = None;
+            }
+            state.seven_launch = launch;
+            // Each running program and its slot's id (its shortcut if pinned): pinned or unpinned
+            // while it runs, it keeps its place.
+            // Under Aero only: Windows 7 Basic keeps no order of its slots, as before Aero came (the
+            // order dragged under Aero stays as it was for Aero's next paint).
+            let ordered = crate::aero_only::slots_dragged(app.aero_glass());
+            if ordered {
+                let pairs: Vec<(String, String)> = programs
+                    .iter()
+                    .enumerate()
+                    .map(|(t, p)| (p.clone(), links.iter().zip(&tasks_of).find(|(_, k)| **k == Some(t)).map_or_else(|| p.clone(), |(l, _)| l.clone())))
+                    .collect();
+                bevel_core::seven_bar::keep_places(&mut app.seven_order, &app.seven_ids, &app.seven_pairs, &pairs);
+                app.seven_pairs = pairs;
+            }
             // A pinned shortcut the shell gives no picture for shows the default program's (brief
             // 123: never a blank slot).
             state.pinned = links
@@ -4207,17 +4800,86 @@ fn paint_bar(bar: HWND) {
             state.date = if app.options.show_clock { short_date(app.clock_offset) } else { String::new() };
             // Brief 116: each program's windows (a stack).
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
+            // A program's progress on its button: its first window that shows some. Under Aero only
+            // (Windows 7 Basic as before Aero came: none drawn, flashes as before).
+            if crate::aero_only::progress_drawn(app.aero_glass()) {
+                state.task_progress = app.groups.iter().map(|g| g.windows.iter().find_map(|&w| crate::progress::of(w))).collect();
+                state.task_flash = app.groups.iter().map(|g| g.windows.iter().find_map(|&w| crate::progress::flash_of(w))).collect();
+            }
             // Step 5: at 1.25, 1.5 and 2 the bar as Windows 7 drew those scales, not enlarged.
             state.seven_dpi = app.seven_native().unwrap_or_default();
             state.seven_thick = app.seven_thick_lines;
+            // Windows 7's language button, while Windows has several input languages (under Aero
+            // only: Windows 7 Basic's bar stays as before Aero came).
+            state.language = if app.aero_glass() { crate::language::label() } else { None };
+            // The order the person dragged the slots into, of the slots there are now: a program
+            // closed since, or a shortcut no longer pinned, loses its place (back, it comes last,
+            // as in Windows 7).
+            use bevel_core::seven_bar::SlotOf;
+            let slot_of = |id: &String| {
+                links.iter().position(|l| l == id).map(|k| SlotOf::Pinned(k, None)).or_else(|| programs.iter().position(|p| p == id).map(SlotOf::Task))
+            };
+            if ordered {
+                state.seven_order = app.seven_order.iter().filter_map(slot_of).collect();
+            }
+            let order = bevel_core::seven_bar::slots(&state);
+            let id_of = |s: &SlotOf| match *s {
+                SlotOf::Pinned(k, _) => links[k].clone(),
+                SlotOf::Task(t) => programs[t].clone(),
+            };
+            app.seven_ids = order.iter().map(id_of).collect();
+            // A pinned slot gone (unpinned): the others slide to their new places, as Windows 7's
+            // (under Aero; Basic's slots take their places at once, as before Aero came).
+            if ordered && app.seven_drag.is_none() && app.seven_drawn.iter().any(|(_, id)| std::path::Path::new(id).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && !app.seven_ids.contains(id)) {
+                let row: Vec<(i32, i32)> = app.seven_drawn.iter().map(|(r, _)| (r.x, r.w)).collect();
+                let keys: Vec<&str> = app.seven_drawn.iter().map(|(_, id)| id.as_str()).collect();
+                app.motion.seed(&keys, &row);
+                app.motion.slide_ms = tasks::SEVEN_SLIDE_MS;
+                if app.motion_on.is_none() {
+                    app.motion_on = Some((Instant::now(), 0, 0));
+                    crate::frame::start(bar, MOTION);
+                }
+            }
+            if ordered {
+                let ids = &app.seven_ids;
+                app.seven_order.retain(|id| ids.contains(id));
+            }
+            // The dragged slot looks held wherever the pointer is (the places under it are others').
+            if let Some(d) = app.seven_drag.as_ref().filter(|d| d.grab.is_some())
+                && let Some(s) = app.seven_ids.iter().position(|id| *id == d.id).map(|i| order[i])
+            {
+                state.pointer = Some(match s {
+                    SlotOf::Pinned(k, None) => bevel_core::paint::PointerPart::Pinned(k),
+                    SlotOf::Pinned(_, Some(t)) | SlotOf::Task(t) => bevel_core::paint::PointerPart::Task(t),
+                });
+            }
         }
         // Vista's grouped button shows its count and its arrow (2026-12-09).
         if app.bar_style == theme::BarStyle::Vista {
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
         }
+        state.seven_glass = if app.aero_glass() {
+            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency)
+        } else {
+            crate::glass::unwatch();
+            None
+        };
         if let Some((_, frames, _)) = app.motion_on.as_mut() {
             *frames += 1;
             let layout = paint::bar_layout(app.theme, &app.fonts(), width_1x, &state);
+            let now = app.epoch.elapsed().as_millis() as u64;
+            // Windows 7's slots shown, the held one where the pointer puts it.
+            if app.bar_style == theme::BarStyle::Seven {
+                let shown = seven_row(app, &layout);
+                let row: Vec<(i32, i32)> = shown.iter().map(|(r, _)| (r.x, r.w)).collect();
+                let keys: Vec<&str> = shown.iter().map(|(_, id)| id.as_str()).collect();
+                let dragged = app.seven_drag.as_ref().and_then(|d| {
+                    let at = shown.iter().position(|(_, id)| *id == d.id)?;
+                    tasks::drag_step_to(&row, at, d.grab?, app.bar_scale().old(app.drag_x), seven_drag_end(&layout)).map(|(_, left)| (at, left))
+                });
+                state.task_x = app.motion.frame(&keys, &row, dragged, now);
+                state.task_on_top = dragged.map(|(at, _)| at);
+            }
             let row: Vec<(i32, i32)> = layout.tasks.iter().map(|r| (r.x, r.w)).collect();
             let first = layout.first_task;
             // The dragged button: where the pointer puts it in the row shown.
@@ -4230,9 +4892,10 @@ fn paint_bar(bar: HWND) {
                     tasks::drag_step(&row, at, p.grab, app.bar_scale().old(app.drag_x)).map(|(_, left)| (at, left))
                 });
             let keys: Vec<&str> = app.groups.iter().skip(first).take(row.len()).map(|g| g.key.as_str()).collect();
-            let now = app.epoch.elapsed().as_millis() as u64;
-            state.task_x = app.motion.frame(&keys, &row, dragged, now);
-            state.task_on_top = dragged.map(|(at, _)| at);
+            if app.bar_style != theme::BarStyle::Seven {
+                state.task_x = app.motion.frame(&keys, &row, dragged, now);
+                state.task_on_top = dragged.map(|(at, _)| at);
+            }
         }
         let finals = final_pictures(app, &mut state, width_1x);
         let bar_scale = app.bar_scale();
@@ -4283,6 +4946,7 @@ fn paint_bar(bar: HWND) {
         // 2000's band grown by icons arriving (`quick_launch::State::shown`).
         let look = app.band_look();
         app.ql.shown(look, layout.quick.as_ref());
+        app.seven_drawn = if app.bar_style == theme::BarStyle::Seven { seven_row(app, &layout) } else { Vec::new() };
         app.layout = Some(layout);
         (rects, well, moved.then_some(app.placed))
     });
@@ -4300,8 +4964,13 @@ fn paint_bar(bar: HWND) {
         if let Some(placed) = moved {
             tray::place(placed, well);
         }
+        // Aero just turned off another way (the screen's DPI changed the size): everything of it stops.
+        aero_check(false);
         // An open box of hidden icons follows what is hidden now (brief 125).
         crate::tray_box::follow();
+        // An open Aero flyout takes its glass once it is read.
+        crate::seven_volume::follow();
+        crate::seven_network::follow();
         // The first paint in the XP or 7 style: the Start menu's large pictures are asked for
         // before it first opens (brief 125).
         static ASKED: AtomicBool = AtomicBool::new(false);
@@ -4348,6 +5017,60 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key
     .flatten()
 }
 
+/// Under the 7 style, where the flyout of Bevel95's speaker (`volume`) or network icon stands: the
+/// scale, the picture's enlargement (as `tray_box_anchor`), the icon's middle column on the screen,
+/// the bar's top and the monitor.
+pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scale, i32, i32, Rect)> {
+    with_app(|app| {
+        let dpi = app.seven_menu_dpi()?;
+        if app.bar_style != theme::BarStyle::Seven {
+            return None;
+        }
+        let i = app.tray_keys.iter().position(|&k| if volume { tray::is_volume(k) } else { k == NETWORK_KEY })?;
+        let r = *app.layout.as_ref()?.tray.get(i)?;
+        let centre = app.placed.left + app.bar_scale().at(r.x + (r.w - 1) / 2);
+        let m = app.monitor;
+        Some((dpi, app.seven_factor(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+    })
+    .flatten()
+}
+
+/// The well, the arrow and the bar's icons on the screen (`tray_on_screen`).
+pub type TrayOnScreen = (Rect, Option<Rect>, Vec<(tray::Key, Rect)>);
+
+/// Under the 7 style, the notification area on the screen, for a drag of its icons (GitHub issue
+/// 13): the well, the hidden icons' arrow (while there is one), and the icons on the bar, left to
+/// right, each its picture's place.
+pub fn tray_on_screen() -> Option<TrayOnScreen> {
+    with_app(|app| {
+        let l = app.layout.as_ref().filter(|_| app.bar_style == theme::BarStyle::Seven)?;
+        let (s, x0, y0) = (app.bar_scale(), app.placed.left, app.placed.top);
+        let on_screen = |r: Rect| Rect::new(x0 + s.at(r.x), y0 + s.at(r.y), s.at(r.right()) - s.at(r.x), s.at(r.bottom()) - s.at(r.y));
+        Some((on_screen(l.well), l.tray_arrow.map(on_screen), app.tray_keys.iter().zip(&l.tray).map(|(k, r)| (*k, on_screen(*r))).collect()))
+    })
+    .flatten()
+}
+
+/// The picture the bar draws for Bevel95's own icon or Windows' volume icon `key` (`None` for
+/// another program's: its own picture).
+pub fn own_picture(key: tray::Key) -> Option<Icon> {
+    with_app(|app| app.own_pictures.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone())).flatten()
+}
+
+/// A click on Bevel95's own icon or Windows' volume icon `key`, from the bar or the box: its
+/// flyout or menu. False for another program's icon.
+pub fn own_click(key: tray::Key, button: tray::Button) -> bool {
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    if tray::is_volume(key) {
+        speaker_click(bar, button);
+    } else if key == NETWORK_KEY || key == POWER_KEY {
+        status_click(bar, key, button);
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Paints the bar again (a choice of notification icons changed: GitHub issue 13).
 pub fn repaint() {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
@@ -4355,6 +5078,11 @@ pub fn repaint() {
         // SAFETY: our own window; only queues a repaint.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
+}
+
+/// Whether Bevel95's bar hides itself (its own auto-hide setting).
+pub fn auto_hides() -> bool {
+    with_app(|app| app.options.auto_hide).unwrap_or(false)
 }
 
 /// Whether a new tooltip of the icon with `key` changes what the bar draws: only under the XP style,
@@ -4501,6 +5229,31 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
             None => log("Quick Search: My Documents has no folder"),
         },
         BarCommand::AddRemovePrograms => crate::appwiz_window::open(),
+        BarCommand::Cascade | BarCommand::ShowStacked | BarCommand::ShowSideBySide => {
+            let how = match command {
+                BarCommand::Cascade => bevel_core::bar_menu::Arrange::Cascade,
+                BarCommand::ShowStacked => bevel_core::bar_menu::Arrange::Stacked,
+                _ => bevel_core::bar_menu::Arrange::SideBySide,
+            };
+            let windows: Vec<u64> = with_app(|app| app.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default();
+            window_list::arrange(&windows, how);
+        }
+        BarCommand::UndoArrange => window_list::undo_arrange(),
+        BarCommand::ShowDesktop => quick_launch::show_desktop(),
+        BarCommand::PeekAtDesktop => {
+            let on = !with_app(|app| app.seven_peek).unwrap_or(true);
+            with_app(|app| app.seven_peek = on);
+            save_setting("seven_peek", if on { "yes" } else { "no" });
+        }
+        BarCommand::TaskManager => window_list::launch(&bevel_winkit::shell::system_program("Taskmgr.exe")),
+        // As the 7 box's "Customize..." line.
+        BarCommand::CustomizeIcons => {
+            properties_window::open_settings_on(bevel_core::properties::Page::OwnTaskbar);
+            crate::notify_window::open::<true>();
+        }
+        // (Windows 7's opened its Libraries)
+        BarCommand::OpenWindowsExplorer => window_list::launch("shell:Libraries"),
+        BarCommand::StartMenuProperties => properties_window::open_on(bevel_core::properties::Page::StartMenuPrograms),
         BarCommand::DesktopOn => set_desktop(true),
         BarCommand::DesktopOff => set_desktop(false),
         BarCommand::About => {
@@ -4538,6 +5291,7 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
 fn open_find() {
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
     find_window::open();
 }
 
@@ -4725,6 +5479,9 @@ fn set_scaling(bar: HWND, way: bevel_core::scale::Way) {
 fn size_changed(bar: HWND) {
     reposition_anew(bar);
     refresh(bar);
+    // Aero is drawn at 100% only: the new size may have turned it off (the sheets follow in
+    // `look_changed` below).
+    aero_check(true);
     // Bevel95's other programs take the new size too: they read settings.txt again.
     kit::tell_programs_look_changed();
     // So do Taskbar Properties and Bevel95 Settings, if they are open.
@@ -4739,6 +5496,42 @@ fn size_changed(bar: HWND) {
 /// it in settings.txt.
 fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
     set_era_saving(bar, era, style, true);
+}
+
+/// Whether Aero is on now: the one meaning everywhere (`App::aero_glass`: the 7 style, Aero ticked,
+/// the bar at 100%). Not to be called inside `with_app`.
+pub(crate) fn aero_now() -> bool {
+    with_app(|app| app.aero_glass()).unwrap_or(false)
+}
+
+/// Aero was on at the last `aero_check`.
+static AERO_WAS: AtomicBool = AtomicBool::new(false);
+
+/// After anything that can turn Aero off (Aero unticked, a change of size or style; each paint, for
+/// what else may change the size, such as the screen's DPI): when it is off, everything of it stops
+/// (`leave_aero`): after a paint only when it has just turned off, else (`always`) whenever it is
+/// off. Not to be called inside `with_app`.
+fn aero_check(always: bool) {
+    let Some(on) = with_app(|app| app.aero_glass()) else {
+        return;
+    };
+    let was = AERO_WAS.swap(on, Ordering::SeqCst);
+    // Programs' taskbar-list calls come to the bar under Aero only (changed only when it differs).
+    tray::set_taskband(crate::aero_only::progress_drawn(on));
+    if !on && (was || always) {
+        if was {
+            log("Aero is off now: its glass, peek and previews stop");
+        }
+        leave_aero();
+    }
+}
+
+/// Everything of Aero's stops: the glass's reads and window-event hooks (`glass::unwatch`), a
+/// peek, the previews. Nothing of it runs again until Aero's glass is drawn again.
+pub(crate) fn leave_aero() {
+    crate::glass::unwatch();
+    crate::peek::end_now();
+    crate::preview::close();
 }
 
 /// `set_era`; `save` false: for this run only, settings.txt untouched (the 3.1 style's fallback:
@@ -4775,6 +5568,9 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
         log("size: the question about a size was left unanswered by a change of style; nothing saved");
     }
     crate::failsafe::style_now(style);
+    // Out of Aero (into any other look, 3.1's included, whose hidden bar is never painted): its
+    // glass is no longer read nor its windows heard, and a peek or the previews end.
+    aero_check(true);
     // Back to a classic look: the picture store forgets everything and sleeps (brief 115).
     crate::seven_store::set_xp(style == theme::BarStyle::Xp);
     crate::seven_store::set_later(style.is_later());
@@ -5072,12 +5868,14 @@ fn on_destroy(bar: HWND) {
     crate::pointers::give_back("the bar ends");
     popup::close(false);
     volume_popup::close(false);
+    crate::seven_network::close(false);
     dialogs::close();
     properties_window::close();
     about_window::close();
     // A question of Quick Launch's goes too, doing nothing (with a file job still running the
     // process outlives this window, and the question would stay as a window that does not answer).
     bevel_winkit::confirm::close_asked();
+    crate::peek::end_now();
     desktop::hide();
     quick_launch::stop();
     tip::destroy();
@@ -5088,7 +5886,7 @@ fn on_destroy(bar: HWND) {
         KillTimer(bar, SLIDE);
         KillTimer(bar, TIP_SHOW);
         KillTimer(bar, TIP_HIDE);
-        KillTimer(bar, MOTION);
+        crate::frame::stop(bar, MOTION);
         UnregisterHotKey(bar, HOTKEY_TOGGLE);
         if DESKTOP_KEY.swap(false, Ordering::SeqCst) {
             UnregisterHotKey(bar, HOTKEY_DESKTOP);
@@ -5106,6 +5904,10 @@ fn on_destroy(bar: HWND) {
     let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);
     tray::broadcast_taskbar_created();
+    // Connect to a Network goes, a connection under way undone now (its profile made with the
+    // key deleted on this thread, 2 s at most): the process may end right after. Windows'
+    // taskbar is back first.
+    crate::key_dialog::end_now();
     BAR_HWND.store(0, Ordering::SeqCst);
     // The exit code tells the watcher whether this bar gave Windows' taskbar back itself
     // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
@@ -5131,7 +5933,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
+            static PAINTS: std::sync::Mutex<crate::frame::Times> = std::sync::Mutex::new(crate::frame::Times::new("the bar's paints"));
+            let began = Instant::now();
             paint_bar(bar);
+            PAINTS.lock().unwrap_or_else(|e| e.into_inner()).add(began.elapsed());
             return 0;
         }
         WM_REPAINT => {
@@ -5152,6 +5957,35 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let window = task_at(wparam as i32, lparam as i32)
                 .and_then(|i| with_app(|app| app.groups.get(i).and_then(|g| g.windows.first().copied())).flatten());
             return window.unwrap_or(0) as LRESULT;
+        }
+        WM_TIMER if wparam == LAUNCH => {
+            // The feedback is over once the paint found its slot taken by a window, or its time up.
+            if with_app(|app| app.seven_launch.is_none()).unwrap_or(true) {
+                crate::frame::stop(bar, LAUNCH);
+            }
+            // SAFETY: our own window.
+            unsafe { InvalidateRect(bar, null(), 0) };
+            return 0;
+        }
+        WM_TIMER if wparam == GLOW => {
+            glow_step(bar, false);
+            return 0;
+        }
+        WM_TIMER if wparam == PROGRESS => {
+            if progress_moves() {
+                repaint();
+            } else {
+                crate::frame::stop(bar, PROGRESS);
+            }
+            return 0;
+        }
+        WM_TIMER if wparam == PEEK_FADE => {
+            crate::peek::fade_step();
+            return 0;
+        }
+        m if m == crate::peek::WM_PEEK_READ.id() => {
+            crate::peek::arrived();
+            return 0;
         }
         WM_TIMER if wparam == MOTION => {
             motion_step(bar);
@@ -5216,7 +6050,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             // Read after the menus closed: the program in front now is the one the person left.
             let front = window_list::active_window() as u64;
             with_app(|app| app.left_for_desktop = (front != 0).then_some(front));
@@ -5248,6 +6084,8 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
+            crate::tray_drag::cancel();
             crate::tray_box::forget_drag();
             set_pointer_down(bar, true);
             // The window in front at the press, read before anything closes (closing Quick
@@ -5259,6 +6097,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // is not opened again by the press that closed it).
             let closed_flyout = close_flyout(bar);
             let was_open = popup::start_open();
+            let language_was_open = popup::language_open();
             // A button's list closes at this press, as a click outside it would; remember
             // whose it was, so that a click on that same button does not open it again.
             let list_open = popup::window_list_open();
@@ -5270,9 +6109,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // the volume control here. A click on the speaker while it is open just closes it,
             // unless it follows the opening click closely: then the two are a double-click.
             let volume_was_open = volume_popup::close(false);
+            let network_was_open = crate::seven_network::close(false);
             // The box of hidden icons likewise (brief 125); a press on the arrow opens it, and
             // a second press there only closes it (as the Start button's).
             let box_was_open = crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if on_tray_arrow(x, y) {
                 hide_tip(bar);
@@ -5291,6 +6132,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             if let Some(key) = tray_icon_at(x, y) {
                 if !flyout::icon_press_acts(key == NETWORK_KEY, closed_flyout) {
                     hide_tip(bar);
+                } else if network_was_open && key == NETWORK_KEY {
+                    // A press on the icon only closes its flyout; a quick second one (a
+                    // double-click) opens Windows 11's own Wi-Fi list (see seven_network.rs).
+                    let now = press_time();
+                    if with_app(|app| app.status_clicked.is_some_and(|(k, when)| k == key && within_double_click(when, now))).unwrap_or(false) {
+                        window_list::launch(status::WIFI_LIST);
+                    }
                 } else if !(volume_was_open && tray::is_volume(key)) {
                     press_tray(bar, key, tray::Button::Left);
                 } else if speaker_double_click() {
@@ -5299,6 +6147,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return 0;
             }
             hide_tip(bar);
+            // Windows 7's language button: its menu, which a second press only closes.
+            if on_language(x, y) {
+                if !language_was_open {
+                    let at = cursor();
+                    popup::open_language_menu(bar, front_now.unwrap_or(0), at.x, at.y);
+                }
+                return 0;
+            }
             // The band's grip, its arrows, its "»".
             if press_quick_part(bar, x, y, quick_list_was_open) {
                 return 0;
@@ -5343,6 +6199,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 unsafe { SetCapture(bar) };
                 return 0;
             }
+            // A slot of Windows 7's bar held: dragged, it moves (`seven_drag_move`).
+            // Under Aero only: Windows 7 Basic, as before Aero came, drags no slot.
+            with_app(|app| {
+                let (ox, oy) = (app.bar_scale().old(x), app.bar_scale().old(y));
+                let seven = crate::aero_only::slots_dragged(app.aero_glass());
+                let held = app.layout.as_ref().filter(|_| seven).and_then(|l| seven_row(app, l).into_iter().find(|(r, _)| r.contains(ox, oy)));
+                app.seven_drag = held.map(|(_, id)| SevenDrag { id, start_x: x, grab: None, saved: app.seven_ids.clone() });
+            });
             // Windows 7's Show desktop and a pinned program that is not running (brief 114).
             if task_at(x, y).is_none()
                 && let Some(extra) = seven_extra_at(x, y)
@@ -5391,6 +6255,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         WM_MOUSEMOVE => {
+            // A notification icon dragged (the bar has the mouse then): nothing else.
+            if crate::tray_drag::moved(cursor(), wparam & 1 != 0 /* MK_LBUTTON */) {
+                return 0;
+            }
             // The pointer reached an auto-hidden bar's strip: up it comes.
             slide(bar, true);
             let (x, y) = point(lparam);
@@ -5400,7 +6268,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return 0;
             }
             set_hover(bar, hover_at(x, y));
+            with_app(|app| app.pointer_x = app.bar_scale().old(x));
             set_pointer(bar, pointer_part_at(x, y));
+            follow_light(bar);
             // XP's opened notification area stays open while the pointer is over it (GitHub issue 13).
             with_app(|app| {
                 let (ox, oy) = (app.bar_scale().old(x), app.bar_scale().old(y));
@@ -5447,8 +6317,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
             set_pointer_down(bar, false);
-            // Under the 7 style, an icon held in the box and let go over the notification area
-            // comes out of the box onto the bar (GitHub issue 13): kept as "show".
+            // Under the 7 style, a notification icon dragged and let go: where it lands
+            // (`tray_drag`, GitHub issue 13); its program hears no release.
+            if crate::tray_drag::release(cursor()) {
+                forget_tray_press();
+                return 0;
+            }
+            // Windows 7 Basic, as before Aero came: an icon held in the box and let go over the
+            // notification area comes out of the box onto the bar (GitHub issue 13): kept as "show".
             if let Some(key) = crate::tray_box::take_drag() {
                 let over_well = with_app(|app| {
                     let (ox, oy) = (app.bar_scale().old(x), app.bar_scale().old(y));
@@ -5463,6 +6339,25 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return 0;
                 }
             }
+            // A slot of Windows 7's bar let go after a drag: in another place, nothing is clicked
+            // or started; back in its own, the release goes on as a click (as brief 90's buttons).
+            if let Some(d) = with_app(|app| app.seven_drag.take()).flatten().filter(|d| d.grab.is_some()) {
+                keys::set_dragging(false);
+                if with_app(|app| app.seven_ids != d.saved).unwrap_or(false) {
+                    PINNED_PRESS.with(|p| p.borrow_mut().take());
+                    give_back_mouse(bar);
+                    with_app(|app| {
+                        app.pressed = None;
+                        app.press = None;
+                        app.press_front = None;
+                    });
+                    save_seven_order();
+                    log("Windows 7's bar: a slot was dragged to another place");
+                    // SAFETY: our own window.
+                    unsafe { InvalidateRect(bar, null(), 0) };
+                    return 0;
+                }
+            }
             // A pinned program of Windows 7's bar: started only at the release over its own slot,
             // and once for a double click (the review of brief 114, finding 4).
             if let Some(link) = PINNED_PRESS.with(|p| p.borrow_mut().take()) {
@@ -5470,6 +6365,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let over = matches!(seven_extra_at(x, y), Some(SevenExtra::Pinned(l)) if l == link);
                 if over && pinned_start_due(&link, std::time::Instant::now()) {
                     window_list::launch(&link);
+                    // Windows 7's launch feedback on the slot: under Aero (Basic as main, none).
+                    if aero_now() {
+                        with_app(|app| app.seven_launch = Some((link, Instant::now())));
+                        crate::frame::start(bar, LAUNCH);
+                    }
                 }
                 return 0;
             }
@@ -5556,6 +6456,8 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_CAPTURECHANGED => {
             // A press cancelled by another window must not leave XP's or 7's artwork held down.
             set_pointer_down(bar, false);
+            // A dragged notification icon goes back.
+            crate::tray_drag::cancel();
             // A drag of the band's grip that loses the mouse ends where it is; the band keeps
             // that width. An arrow held down pops back up.
             end_quick_drag(bar, "the bar lost the mouse");
@@ -5583,6 +6485,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 keys::set_dragging(false);
                 log("task buttons: a drag lost the mouse; the button went back");
             }
+            if end_seven_drag(bar) {
+                PINNED_PRESS.with(|p| p.borrow_mut().take());
+                log("Windows 7's bar: a drag lost the mouse; the slot went back");
+            }
             if held {
                 // SAFETY: our own window.
                 unsafe { InvalidateRect(bar, null(), 0) };
@@ -5590,6 +6496,17 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         m if m == keys::WM_DRAG_ESC.id() => {
+            // A dragged notification icon goes back.
+            if crate::tray_drag::cancel() {
+                return 0;
+            }
+            // Windows 7's slot goes back; the release that follows does nothing.
+            if end_seven_drag(bar) {
+                PINNED_PRESS.with(|p| p.borrow_mut().take());
+                give_back_mouse(bar);
+                log("Windows 7's bar: Esc ended a drag; the slot went back");
+                return 0;
+            }
             if with_app(|app| app.press.as_ref().is_some_and(|p| p.dragging)).unwrap_or(false) {
                 end_press(bar, true);
                 log("task buttons: Esc ended a drag; the button went back");
@@ -5602,7 +6519,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if let Some(key) = tray_icon_at(x, y) {
                 press_tray(bar, key, tray::Button::Middle);
@@ -5622,11 +6541,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
             crate::find_window::close_for_a_press();
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             match tray_icon_at(x, y) {
                 Some(key) => press_tray(bar, key, tray::Button::Right),
@@ -5648,9 +6570,38 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 popup::open_band_menu(bar, at.x, at.y);
                 return 0;
             }
+            // Under Aero, Windows 7's own menus on its orb and its Show desktop, and its clock's menu
+            // anywhere on the notification area that is not an icon (the arrow, the gaps), as
+            // Windows 7 had it; Windows 7 Basic and the other looks as main (`aero_only::right_click`).
+            let aero = aero_now();
+            let clock = match crate::aero_only::right_click(
+                aero,
+                on_start_button(x, y),
+                matches!(seven_extra_at(x, y), Some(SevenExtra::ShowDesktop)),
+                on_clock(x, y),
+                on_well(x, y),
+            ) {
+                crate::aero_only::RightClick::Orb => {
+                    popup::open_seven_menu(bar, true, at.x, at.y);
+                    return 0;
+                }
+                crate::aero_only::RightClick::ShowDesktop => {
+                    popup::open_seven_menu(bar, false, at.x, at.y);
+                    return 0;
+                }
+                crate::aero_only::RightClick::BarMenu { clock } => clock,
+            };
+            // Aero's Jump List on a program's slot; with Shift its window menu, as Windows 7 (Basic
+            // keeps the window menu).
+            if aero && !shift_held()
+                && let Some(program) = jump_program(x, y)
+            {
+                crate::jump_list::open(bar, program);
+                return 0;
+            }
             match task_at(x, y) {
                 Some(index) => popup::open_task_menu(bar, index, at.x, at.y),
-                None => popup::open(bar, at.x, at.y, on_clock(x, y)),
+                None => popup::open(bar, at.x, at.y, clock),
             }
             return 0;
         }
@@ -5805,6 +6756,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let find_in_front = find_window::in_front();
             popup::close(false);
             volume_popup::close(false);
+            crate::seven_network::close(false);
             if find_in_front {
                 find_window::close();
             } else if ours() {
@@ -5949,18 +6901,46 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_destroy(bar);
             return 0;
         }
+        // Under Aero only, the stand-in tray names the bar as the taskband (`tray::set_taskband`):
+        // a program's progress on its button (ITaskbarList3) comes here, drawn; every other
+        // taskbar-list message is passed on to Explorer's own taskband (`progress::forward`). In
+        // every other case these messages are not the bar's, as before Aero came.
+        _ if crate::progress::is_taskband_message(msg) && crate::tray::taskband_named() => {
+            if crate::progress::message(msg, wparam, lparam) {
+                if crate::aero_only::progress_drawn(aero_now()) {
+                    repaint();
+                }
+                if progress_moves() {
+                    crate::frame::start(bar, PROGRESS);
+                }
+            } else {
+                crate::progress::forward(msg, wparam, lparam);
+            }
+            return 0;
+        }
         _ if msg != 0 && msg == SHELL_HOOK.load(Ordering::SeqCst) => {
             let id = lparam as u64;
             match wparam as u32 {
                 HSHELL_FLASH => {
                     with_app(|app| app.flashing.insert(id));
+                    crate::progress::flash_heard(id, Some(true));
+                    // Aero's flash fades in at once; the other looks flash as they always have.
+                    if progress_moves() {
+                        repaint();
+                        crate::frame::start(bar, PROGRESS);
+                    }
                 }
-                // Its title or icon changed: read the icon again.
+                // Its title or icon changed: read the icon again (a flash's off half too).
                 HSHELL_REDRAW => {
                     with_app(|app| app.icons.remove(&id));
+                    crate::progress::flash_heard(id, Some(false));
+                    if progress_moves() {
+                        crate::frame::start(bar, PROGRESS);
+                    }
                 }
                 HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
                     with_app(|app| app.flashing.remove(&id));
+                    crate::progress::flash_heard(id, None);
                 }
                 HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED => {}
                 // The next tick (within 0.1 s) steps behind it or comes back.
@@ -6106,9 +7086,10 @@ mod tests {
         left.sort();
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
         // (WM_MASK, 2026-12-09: like WM_RELEASE_WIN, the keyboard hook's thread posts it to itself)
+        // (WM_MENU_GLASS: the glass's thread read 7's Start menu's glass; it only paints)
         assert_eq!(
             left,
-            ["WM_FIND_PROGRAMS_READ", "WM_MASK", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+            ["WM_FIND_PROGRAMS_READ", "WM_MASK", "WM_MENU_GLASS", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
         );
     }
 

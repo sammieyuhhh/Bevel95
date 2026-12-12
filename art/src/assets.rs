@@ -47,6 +47,13 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100..200% and its italic
     // (the search hint), drawn by the owner's Windows 7 Reference PC, with their coverage levels;
     // and how Windows 7 lays a level of black, white, 6D6D6D and 575757 over each background value.
+    // Windows 7's dialog letters (its property sheets): Tahoma 8 pt (11 px) with ClearType, regular
+    // and bold, drawn by the contributor's Windows 7 VM (core/tests/seven_sheets.rs `make_tahoma_letters`).
+    file!("letters/tahoma-11px-cleartype", EVERY_LOOK, TrueColor, "fonts/tahoma-11px-cleartype.glyphs"),
+    file!("letters/tahoma-11px-bold-cleartype", EVERY_LOOK, TrueColor, "fonts/tahoma-11px-bold-cleartype.glyphs"),
+    // And the windows' captions: Segoe UI 9 pt as the contributor's VM's GDI draws it (its advances are the
+    // caption's; the Segoe UI 12 below runs shorter), LETTERS=segoe.
+    file!("letters/segoe-ui-12px-gdi-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-12px-gdi-cleartype.glyphs"),
     file!("letters/segoe-ui-12px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-12px-cleartype.glyphs"),
     file!("letters/segoe-ui-15px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-15px-cleartype.glyphs"),
     file!("letters/segoe-ui-18px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-18px-cleartype.glyphs"),
@@ -57,6 +64,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
     file!("letters/segoe-ui-italic-18px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-18px-cleartype.glyphs"),
     file!("letters/segoe-ui-italic-21px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-21px-cleartype.glyphs"),
     file!("letters/segoe-ui-italic-24px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-24px-cleartype.glyphs"),
+    // Its bold (the network flyout's names), drawn by the Windows 7 VM itself, printable ASCII.
+    file!("letters/segoe-ui-bold-12px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-12px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-15px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-15px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-18px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-18px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-21px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-21px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-24px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-24px-cleartype.glyphs"),
     file!("letters/cleartype-blend", EVERY_LOOK, TrueColor, "fonts/cleartype-blend.bin"),    file!("letters/verdana-11px", EVERY_LOOK, TrueColor, "fonts/verdana-11px.glyphs"),
     file!("letters/verdana-11px-bold", EVERY_LOOK, TrueColor, "fonts/verdana-11px-bold.glyphs"),
     file!("letters/verdana-21px-bold", EVERY_LOOK, TrueColor, "fonts/verdana-21px-bold.glyphs"),

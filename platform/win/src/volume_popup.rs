@@ -67,6 +67,11 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
 /// it (`volume::place`).
 pub fn open(owner: HWND, at: POINT) {
     close(false);
+    // Under Aero, Windows 7's flyout instead (Windows 7 Basic keeps this quicker volume control, as
+    // before Aero came).
+    if crate::aero_only::seven_speaker_and_network(crate::bar::aero_now()) && crate::seven_volume::open(owner) {
+        return;
+    }
     let Some(volume) = audio::Volume::open() else {
         return;
     };
@@ -117,6 +122,9 @@ pub fn open(owner: HWND, at: POINT) {
 /// Closes the volume control (if open; returns whether it was). With `give_back_focus`, the
 /// window that had the focus before gets it back (after Esc; not after a click elsewhere).
 pub fn close(give_back_focus: bool) -> bool {
+    if crate::seven_volume::close(give_back_focus) {
+        return true;
+    }
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };
@@ -349,6 +357,13 @@ pub fn open_mixer() {
 /// "Adjust Audio Properties": Windows' Sound settings.
 pub fn open_sound_settings() {
     window_list::launch(&bevel_winkit::shell::system_program("mmsys.cpl"));
+}
+
+/// Windows 7's Playback devices, Recording devices and Sounds: Windows' Sound window on that page
+/// (0, 1, 2).
+pub fn open_sound_page(page: u8) {
+    let sound = bevel_winkit::shell::system_program("mmsys.cpl");
+    window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), &format!("{sound},,{page}"));
 }
 
 pub unsafe extern "system" fn volume_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

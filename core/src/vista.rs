@@ -239,6 +239,8 @@ pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         show_desktop: None,
         tray_arrow: arrow,
         task_pages: Vec::new(),
+        language: None,
+        aero: false,
     }
 }
 

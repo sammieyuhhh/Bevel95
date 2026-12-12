@@ -80,6 +80,11 @@ pub struct Values {
     /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (General page, in the place
     /// of the quarter sizes' box; `seven_thick_lines`; brief 120, step 4).
     pub seven_thick: bool,
+    /// The 7 style's Aero look, its colour and its Enable transparency (`seven_aero`,
+    /// `seven_color`, `seven_transparency`; the Theme page's Aero list and Transparency box).
+    pub seven_aero: bool,
+    pub seven_color: crate::seven::glass::Colorization,
+    pub seven_transparency: bool,
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn = upscaled`; brief 121):
     /// the General page's Drawn as list's last choice under the XP style.
     pub xp_upscaled: bool,
@@ -182,6 +187,9 @@ pub enum Check {
     WindowsDisplay,
     /// Bevel95 Settings, General page, under the 7 style only: thicker lines from size 1.5.
     ThickLines,
+    /// Bevel95 Settings, Theme page, under the 7 style's Aero look: Windows 7's Enable
+    /// transparency.
+    Transparency,
     /// Bevel95 Settings, General page, in a portable copy only: the copy's two desktop shortcuts
     /// (brief 128).
     DesktopShortcuts,
@@ -318,6 +326,9 @@ pub enum Part {
     /// goes (brief 110).
     TabsList,
     TabsCloseList,
+    /// Bevel95 Settings, Theme page, under the 7 style: Basic, or Aero in one of Windows 7's
+    /// sixteen colours (2026-12-08).
+    AeroList,
     /// An entry of the open drop-down list (its index in the list's choices).
     DropRow(usize),
     /// Bevel95 Settings: the option buttons of what the Windows key opens.
@@ -467,6 +478,9 @@ fn check_label(check: Check) -> &'static str {
         // Ours (brief 120, step 4), in the quarter sizes' place under 7: its words say Windows 7 had
         // no such thing.
         Check::ThickLines => "T&hicker lines at larger sizes (not in Windows 7)",
+        // Windows 7's Enable transparency (Window Color and Appearance), shortened to fit beside
+        // the Aero list.
+        Check::Transparency => "&Transparency",
         // Ours (brief 128), under the group's title "Desktop shortcuts", in a portable copy only.
         Check::DesktopShortcuts => "Put shortcuts on the &desktop",
         // Ours (PROVISIONAL), under the group's title "Mouse pointers".
@@ -512,10 +526,13 @@ const WAY_LIST_LABEL: &str = "&Drawn as:";
 /// The Folders page's two lists (brief 110).
 const TABS_LIST_LABEL: &str = "&Tabs:";
 const TABS_CLOSE_LABEL: &str = "Close &button:";
+/// The Aero list's label and its first choice (ours).
+const AERO_LIST_LABEL: &str = "A&ero:";
+const AERO_OFF: &str = "Off (Basic)";
 
 /// Whether `part` is one of the window's drop-down lists.
 fn is_list(part: Part) -> bool {
-    matches!(part, Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList)
+    matches!(part, Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList | Part::AeroList)
 }
 
 /// The sizes the Size list offers: every size the menus offer with "Allow quarter sizes" ticked
@@ -533,6 +550,7 @@ fn list_choices(list: Part, quarters: bool, style: BarStyle) -> Vec<String> {
         Part::WayList => Way::ALL.iter().map(|w| w.title().to_string()).collect(),
         Part::TabsList => crate::folder::tabs::Place::ALL.iter().map(|p| p.label().to_string()).collect(),
         Part::TabsCloseList => crate::folder::tabs::CloseAt::ALL.iter().map(|c| c.label().to_string()).collect(),
+        Part::AeroList => std::iter::once(AERO_OFF).chain(crate::seven::glass::PRESETS.iter().map(|(n, _)| *n)).map(str::to_string).collect(),
         _ => Vec::new(),
     }
 }
@@ -596,6 +614,7 @@ fn label_of(era: Era, part: Part) -> Option<String> {
         Part::XpDrawn(true) => Some("&Upscaled, smooth".to_string()),
         Part::TabsList => Some(TABS_LIST_LABEL.to_string()),
         Part::TabsCloseList => Some(TABS_CLOSE_LABEL.to_string()),
+        Part::AeroList => Some(AERO_LIST_LABEL.to_string()),
         Part::Shown(s) => Some(shown_label(s).to_string()),
         Part::List => Some(LIST_LABEL.to_string()),
         p if p.is_push_button() => Some(button_label(era, p).to_string()),
@@ -747,6 +766,8 @@ impl Properties {
             Part::WayList => Way::ALL.iter().position(|&w| w == self.values.scale.way),
             Part::TabsList => crate::folder::tabs::Place::ALL.iter().position(|&p| p == self.values.folder_tabs),
             Part::TabsCloseList => crate::folder::tabs::CloseAt::ALL.iter().position(|&c| c == self.values.folder_tabs_close),
+            Part::AeroList if !self.values.seven_aero => Some(0),
+            Part::AeroList => crate::seven::glass::PRESETS.iter().position(|(_, c)| *c == self.values.seven_color).map(|i| i + 1),
             _ => None,
         }
     }
@@ -770,6 +791,7 @@ impl Properties {
             Part::WayList => self.values.scale.way.title().to_string(),
             Part::TabsList => self.values.folder_tabs.label().to_string(),
             Part::TabsCloseList => self.values.folder_tabs_close.label().to_string(),
+            Part::AeroList => self.list_chosen(list).and_then(|i| self.choices(list).get(i).cloned()).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -793,6 +815,11 @@ impl Properties {
             },
             Part::TabsCloseList => match crate::folder::tabs::CloseAt::ALL.get(i) {
                 Some(&at) => v.folder_tabs_close = at,
+                None => return false,
+            },
+            Part::AeroList if i == 0 => v.seven_aero = false,
+            Part::AeroList => match crate::seven::glass::PRESETS.get(i - 1) {
+                Some(&(_, color)) => (v.seven_aero, v.seven_color) = (true, color),
                 None => return false,
             },
             _ => return false,
@@ -946,7 +973,8 @@ impl Properties {
             // The XP style's own choice, shown only under it (brief 123).
             Part::XpDrawn(_) => self.xp(),
             Part::Check(Check::QuarterSizes) if self.seven() => false,
-            Part::Check(Check::ThickLines) => self.seven(),
+            Part::Check(Check::ThickLines) | Part::AeroList => self.seven(),
+            Part::Check(Check::Transparency) => self.seven() && self.values.seven_aero,
             // Shown only in a portable copy (brief 128).
             Part::Check(Check::DesktopShortcuts) => self.values.portable,
             // Windows' accessibility pointers are never touched: the box is grey and says why.
@@ -1279,6 +1307,7 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::QuickLaunch => &mut v.quick_launch,
         Check::WindowsDisplay => &mut v.windows_display,
         Check::ThickLines => &mut v.seven_thick,
+        Check::Transparency => &mut v.seven_transparency,
         Check::DesktopShortcuts => &mut v.desktop_shortcuts,
         Check::HideInactive => &mut v.options.hide_inactive,
     }
@@ -1338,7 +1367,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             .into_iter()
             .chain(Depth::ALL.iter().map(|&d| Part::Colors(d)))
             .chain([Part::SizeList, Part::WayList, Part::Check(Check::QuarterSizes)])
-            .chain([Part::XpDrawn(false), Part::XpDrawn(true), Part::Check(Check::ThickLines)])
+            .chain([Part::XpDrawn(false), Part::XpDrawn(true), Part::AeroList, Part::Check(Check::Transparency), Part::Check(Check::ThickLines)])
             .collect(),
         Page::OwnTaskbar => {
             WindowsKey::ALL
@@ -1646,9 +1675,18 @@ fn theme_form(_p: &Properties) -> &'static ThemeForm {
 }
 
 /// The XP style's group under the Size group: its two option buttons on one row, and the plain
-/// line under them (the group 57 high). The 7 style's: its one check box (40 high).
+/// line under them (the group 57 high). The 7 style's: the Aero list, Transparency and Thicker lines
+/// (57 high as XP's, so that it fits under the seven looks).
 const XP_GROUP_H: i32 = 57;
-const SEVEN_GROUP_H: i32 = 40;
+const SEVEN_GROUP_H: i32 = 57;
+/// In the 7 style's group: the Aero list (as the Size group's lists), Transparency beside it,
+/// Thicker lines under them.
+const AERO_FIELD_W: i32 = 108;
+const TRANSPARENCY_X: i32 = 210;
+
+fn aero_field(g: &ThemeForm) -> Rect {
+    Rect::new(LIST_X, g.style_y + 14, AERO_FIELD_W, 21)
+}
 const XP_DRAWN_X: [i32; 2] = [36, 196];
 
 /// Under the Look and Colors groups: what XP and 7 are, in one plain line.
@@ -1664,21 +1702,27 @@ const LIST_X: i32 = 92;
 /// An open list's rows (as Shut Down's in Windows 2000).
 const DROP_ROW_H: i32 = 13;
 
-/// Where drop-down list `list` opens: under its field, at least as wide as the field and as
-/// its widest entry, kept inside the window.
+/// Where drop-down list `list` opens: under its field (the Aero list over it when there is no room
+/// under it), at least as wide as the field and as its widest entry, kept inside
+/// the window.
 fn drop_frame(font: &Font, p: &Properties, list: Part) -> Option<Rect> {
     let field = match list {
         Part::SizeList => theme_form(p).size_field,
         Part::WayList => theme_form(p).way_field,
         Part::TabsList => TABS_FIELD,
         Part::TabsCloseList => TABS_CLOSE_FIELD,
+        Part::AeroList => aero_field(theme_form(p)),
         _ => return None,
     };
     let choices = p.choices(list);
     let widest = choices.iter().map(|c| font.measure(c)).max().unwrap_or(0) + 6;
     let w = field.w.max(widest);
     let x = field.x.min(SIZE.0 - 4 - w);
-    Some(Rect::new(x, field.bottom(), w, choices.len() as i32 * DROP_ROW_H + 2))
+    let h = choices.len() as i32 * DROP_ROW_H + 2;
+    // Only the Aero list, the 7 style's, opens over its field (as Windows' lists do with no room
+    // under them); the classic looks' lists open downward as they always have.
+    let y = if list == Part::AeroList && field.bottom() + h > SIZE.1 - 4 { field.y - h } else { field.bottom() };
+    Some(Rect::new(x, y, w, h))
 }
 
 /// Bevel95 Settings' Taskbar page (ours), in the General page's manner: the Windows key group
@@ -1885,7 +1929,9 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                     parts.push((part, Rect::new(x, g.style_y + 16, 17 + label_w(part) + 1, 16)));
                 }
             } else if p.seven() {
-                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + 17));
+                parts.push((Part::AeroList, aero_field(g)));
+                parts.push(check(Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + 18));
+                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + 36));
             }
         }
         Page::OwnTaskbar => {
@@ -2083,6 +2129,10 @@ pub(crate) fn check_box(fb: &mut Framebuffer, c: &Colors, x: i32, y: i32, checke
         crate::luna_controls::check_box(fb, x, y, checked, pressed, enabled);
         return;
     }
+    if c.aero {
+        crate::aero_controls::check_box(fb, x, y, checked, pressed, enabled);
+        return;
+    }
     fb.frame(Rect::new(x, y, 13, 13), c.shadow, c.highlight);
     fb.frame(Rect::new(x + 1, y + 1, 11, 11), c.dark_shadow, c.light);
     fb.fill(Rect::new(x + 2, y + 2, 9, 9), if pressed || !enabled { c.face } else { rgb(0xFFFFFF) });
@@ -2100,6 +2150,10 @@ pub(crate) fn group_box(fb: &mut Framebuffer, c: &Colors, font: &Font, r: Rect, 
         crate::luna_controls::group_box(fb, font, r, label, keys);
         return;
     }
+    if c.aero {
+        crate::aero_controls::group_box(fb, font, r, label, keys);
+        return;
+    }
     fb.frame(r, c.shadow, c.highlight);
     fb.frame(r.inset(1, 1, 1, 1), c.highlight, c.shadow);
     let text_x = r.x + 9;
@@ -2112,6 +2166,10 @@ pub(crate) fn tab(fb: &mut Framebuffer, c: &Colors, r: Rect) {
     if c.luna {
         // (the tab in front is the one given 2 taller than the row's: `page_frame` draws it after)
         crate::luna_controls::tab(fb, r, false);
+        return;
+    }
+    if c.aero {
+        crate::aero_controls::tab(fb, r, false, r.x <= TAB_X);
         return;
     }
     let (x, y, w, h) = (r.x, r.y, r.w, r.h);
@@ -2131,6 +2189,8 @@ pub(crate) fn tab(fb: &mut Framebuffer, c: &Colors, r: Rect) {
 pub(crate) fn front_tab(fb: &mut Framebuffer, c: &Colors, r: Rect) {
     if c.luna {
         crate::luna_controls::tab(fb, r, true);
+    } else if c.aero {
+        crate::aero_controls::tab(fb, r, true, r.x <= TAB_X);
     } else {
         tab(fb, c, r);
     }
@@ -2141,6 +2201,8 @@ pub(crate) fn front_tab(fb: &mut Framebuffer, c: &Colors, r: Rect) {
 pub(crate) fn page_frame(fb: &mut Framebuffer, c: &Colors, r: Rect) {
     if c.luna {
         crate::luna_controls::page(fb, r);
+    } else if c.aero {
+        crate::aero_controls::page(fb, r);
     } else {
         fb.frame(r, c.highlight, c.dark_shadow);
         fb.frame(r.inset(1, 1, 1, 1), c.light, c.shadow);
@@ -2202,22 +2264,32 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
     let check = |fb: &mut Framebuffer, part: Part, x: i32, y: i32| {
         let Part::Check(ch) = part else { return };
         let enabled = p.enabled(part);
-        check_box(fb, c, x, y, p.is_checked(ch) && enabled, held(part), enabled);
+        let area = l.rect(part).filter(|_| c.aero);
+        crate::aero_controls::lit_by(area, (x, y), || check_box(fb, c, x, y, p.is_checked(ch) && enabled, held(part), enabled));
         let label = check_label(ch);
         let tx = x + CHECK_TEXT_X + dialog::label_dx(c);
         if enabled {
             font.draw_label(fb, (tx, y), label, i32::MAX, c.text, keys);
+        } else if c.aero {
+            font.draw_label(fb, (tx, y), label, i32::MAX, crate::aero_controls::DISABLED_TEXT, keys);
         } else {
             font.draw_label(fb, (tx + 1, y + 1), label, i32::MAX, c.etch, keys);
             font.draw_label(fb, (tx, y), label, i32::MAX, c.shadow, keys);
         }
         if p.focus == part && keys {
             let w = font.measure_label(label);
-            dialog::focus_dots(fb, Rect::new(tx - 1, y - 1, w + 2, font.height + 3), (x, y - 1), c.text);
+            if c.aero {
+                // Windows 7's: 2 taller than the letters (measured), XOR dots.
+                crate::aero_controls::focus(fb, Rect::new(tx - 1, y - 1, w + 2, font.height + 2));
+            } else {
+                dialog::focus_dots(fb, Rect::new(tx - 1, y - 1, w + 2, font.height + 3), (x, y - 1), c.text);
+            }
         }
     };
     let option = |fb: &mut Framebuffer, part: Part, on: bool, x: i32, y: i32| {
-        let rows: &[&str] = if dialog::luna_option(fb, c, x, y + 2, on, held(part), p.enabled(part)) {
+        let area = l.rect(part).filter(|_| c.aero);
+        let drawn = crate::aero_controls::lit_by(area, (x, y + 2), || dialog::luna_option(fb, c, x, y + 2, on, held(part), p.enabled(part)));
+        let rows: &[&str] = if drawn {
             &[]
         } else if on {
             OPTION_ON
@@ -2235,6 +2307,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         let (tx, ty) = (x + 17 + dialog::label_dx(c), y + 2);
         if p.enabled(part) {
             font.draw_label(fb, (tx, ty), &label, i32::MAX, c.text, keys);
+        } else if c.aero {
+            font.draw_label(fb, (tx, ty), &label, i32::MAX, crate::aero_controls::DISABLED_TEXT, keys);
         } else {
             // Greyed (the colors under Windows XP: brief 112's review), etched as the lists' labels.
             font.draw_label(fb, (tx + 1, ty + 1), &label, i32::MAX, c.etch, keys);
@@ -2242,7 +2316,11 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         }
         if p.focus == part && keys {
             let w = font.measure_label(&label);
-            dialog::focus_dots(fb, Rect::new(tx - 1, ty - 1, w + 2, font.height + 3), (x, y), c.text);
+            if c.aero {
+                crate::aero_controls::focus(fb, Rect::new(tx - 1, ty - 1, w + 2, font.height + 2));
+            } else {
+                dialog::focus_dots(fb, Rect::new(tx - 1, ty - 1, w + 2, font.height + 3), (x, y), c.text);
+            }
         }
     };
     let framed = p.default_button();
@@ -2359,7 +2437,12 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                 lines(fb, 36, g.style_y + 37, &[XP_UPSCALED_NOTE]);
             } else if p.seven() {
                 group_box(fb, c, font, Rect::new(24, g.style_y, 296, SEVEN_GROUP_H), "Windows 7", false);
-                check(fb, Part::Check(Check::ThickLines), 36, g.style_y + 17);
+                let field = aero_field(g);
+                let label = label_of(era, Part::AeroList).unwrap_or_default();
+                font.draw_label(fb, (SIZE_LABEL_X, field.y + 4), &label, i32::MAX, c.text, keys);
+                paint_list_field(fb, theme, font, p, Part::AeroList, field, true, keys);
+                check(fb, Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + 18);
+                check(fb, Part::Check(Check::ThickLines), 36, g.style_y + 38);
             }
         }        Page::OwnTaskbar => {
             group_box(fb, c, font, KEY_GROUP, "Windows key", false);
@@ -2427,6 +2510,11 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         && let Some((list, hover)) = p.drop
         && let Some(frame) = drop_frame(font, p, list)
     {
+        if c.aero {
+            let choices = p.choices(list);
+            crate::aero_controls::open_list(fb, font, frame, &choices.iter().map(String::as_str).collect::<Vec<&str>>(), hover);
+            return;
+        }
         fb.fill(frame, rgb(0xFFFFFF));
         fb.frame(frame, c.text, c.text);
         for (i, label) in p.choices(list).iter().enumerate() {
@@ -2448,6 +2536,22 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
 #[allow(clippy::too_many_arguments)]
 fn paint_list_field(fb: &mut Framebuffer, theme: &Theme, font: &Font, p: &Properties, list: Part, r: Rect, enabled: bool, keys: bool) {
     let c = &theme.colors;
+    if c.aero {
+        // Windows 7's drop-down list: the read-only box, the chosen entry black (6D6D6D grayed),
+        // on 3399FF while it has the focus and is closed (PROVISIONAL: as the classic field).
+        let field = crate::aero_controls::drop_list(fb, r, Rect::new(r.right() - 18, r.y + 2, 16, r.h - 4), p.pressed == Some(list), enabled);
+        let item = Rect::new(field.x + 1, field.y + 1, field.w - 2 - 16, field.h - 2);
+        let focused = enabled && p.focus == list && p.drop.is_none();
+        if focused {
+            fb.fill(item, c.menu_highlight);
+        }
+        let color = if !enabled { crate::aero_controls::DISABLED_TEXT } else if focused { c.menu_highlight_text } else { c.text };
+        font.draw(fb, item.x + 1, item.y + 1, &p.list_text(list), color);
+        if focused && keys {
+            dialog::invert_dots(fb, theme, item);
+        }
+        return;
+    }
     if c.luna && !enabled {
         // XP's own grayed drop-down list (as XP's Display Properties' Position field measured): Luna's
         // field EBEBE4 inside its 7F9DB9 line, the words A1A192, the drop button's disabled picture.
@@ -2480,12 +2584,23 @@ fn paint_list_field(fb: &mut Framebuffer, theme: &Theme, font: &Font, p: &Proper
     dialog::drop_down(fb, Rect::new(field.right() - 16, field.y, 16, field.h), c, p.pressed == Some(list));
 }
 
+/// A list's sunken 2-pixel edge; under the 7 style Windows 7's list border (ListView's 828790) with
+/// a white line inside it.
+fn sunken(fb: &mut Framebuffer, c: &Colors, r: Rect) {
+    if c.aero {
+        fb.frame(r, rgb(0x828790), rgb(0x828790));
+        fb.frame(r.inset(1, 1, 1, 1), rgb(0xFFFFFF), rgb(0xFFFFFF));
+    } else {
+        fb.frame(r, c.shadow, c.highlight);
+        fb.frame(r.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+    }
+}
+
 /// Windows 2000's Start Menu Settings: the label, a sunken white list of check box rows, and
 /// its scroll bar. The selected row is highlighted while the list has the focus.
 fn paint_settings_list(fb: &mut Framebuffer, c: &Colors, font: &Font, p: &Properties, keys: bool) {
     font.draw_label(fb, (24, 256), LIST_LABEL, i32::MAX, c.text, keys);
-    fb.frame(LIST, c.shadow, c.highlight);
-    fb.frame(LIST.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+    sunken(fb, c, LIST);
     let inside = list_inside();
     let mut rows = Framebuffer::new(inside.w - 16, inside.h, rgb(0xFFFFFF));
     let focused = p.focus == Part::List;
@@ -2519,8 +2634,7 @@ fn paint_settings_list(fb: &mut Framebuffer, c: &Colors, font: &Font, p: &Proper
 /// The selected row's name is highlighted while the list has the focus.
 fn paint_program_list(fb: &mut Framebuffer, theme: &Theme, font: &Font, p: &Properties) {
     let c = &theme.colors;
-    fb.frame(PROGRAMS_LIST, c.shadow, c.highlight);
-    fb.frame(PROGRAMS_LIST.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+    sunken(fb, c, PROGRAMS_LIST);
     let (inside, list, w) = (programs_inside(), &p.programs, program_rows_width(p));
     let mut rows = Framebuffer::new(w, inside.h, rgb(0xFFFFFF));
     let (style, focused) = (TreeStyle::of(p.era), p.focus == Part::Programs);
@@ -2557,12 +2671,48 @@ fn paint_program_list(fb: &mut Framebuffer, theme: &Theme, font: &Font, p: &Prop
 pub struct PropertiesWindow {
     pub props: Properties,
     pub layout: PropertiesLayout,
+    /// Under the 7 style, set by the window's host with the 7 look (`theme::WIN7_DIALOGS`):
+    /// Windows 7's frame goes round the sheet over this glass (`aero_controls::frame`). The
+    /// classic picture's client then sits `aero_controls::OFFSET` further in; `layout` stays the
+    /// classic one and points are moved in and out of it here.
+    pub seven: Option<crate::aero_controls::Glass>,
+    /// Under the 7 style, its controls' fades (`aero_motion`): the host starts the clock
+    /// (`Motion::started`) and paints again while `animating`.
+    pub motion: std::cell::RefCell<crate::aero_motion::Motion>,
+    /// Windows 7's frame as last painted, and what it was painted for (its glass and the X's
+    /// state): a fade paints the frame again only when one of those changed.
+    frame: std::cell::RefCell<Option<(crate::aero_controls::Glass, i32, Framebuffer)>>,
+    /// The host's pulse step is due: only the default button is painted again (`take_dirty`).
+    pub pulse_due: bool,
 }
 
 impl PropertiesWindow {
     pub fn new(props: Properties, fonts: &Fonts) -> PropertiesWindow {
         let layout = layout(&props, fonts);
-        PropertiesWindow { props, layout }
+        PropertiesWindow { props, layout, seven: None, motion: Default::default(), frame: Default::default(), pulse_due: false }
+    }
+
+    /// Whether a control is fading (the host paints again a frame later).
+    pub fn animating(&self) -> bool {
+        self.seven.is_some() && self.motion.borrow().busy()
+    }
+
+    /// Where the default button pulses (the window in front), in the form's pixels: the host
+    /// paints only that again, a few times a second (`pulse_due`).
+    pub fn pulse_at(&self) -> Option<Rect> {
+        let (dx, dy) = self.shift();
+        self.motion.borrow().pulse_at().filter(|_| self.seven.is_some()).map(|r| Rect::new(r.x + dx, r.y + dy, r.w, r.h))
+    }
+
+    /// How far the classic picture is moved in the window.
+    fn shift(&self) -> (i32, i32) {
+        if self.seven.is_some() { crate::aero_controls::OFFSET } else { (0, 0) }
+    }
+
+    /// A point of the window in the classic picture.
+    fn classic(&self, x: i32, y: i32) -> (i32, i32) {
+        let (dx, dy) = self.shift();
+        (x - dx, y - dy)
     }
 
     /// What of row `i` of the list of programs is at `x` (in the window). Everything right of
@@ -2596,21 +2746,81 @@ impl kit::Form for PropertiesWindow {
         self.layout.title
     }
     fn size(&self) -> (i32, i32) {
-        (self.layout.width, self.layout.height)
+        let classic = (self.layout.width, self.layout.height);
+        if self.seven.is_some() { crate::aero_controls::outer(classic) } else { classic }
+    }
+    fn title_rows(&self) -> std::ops::Range<i32> {
+        if self.seven.is_some() { 0..crate::aero_controls::TOP } else { kit::TITLE_ROWS }
     }
     fn layout(&mut self, fonts: &Fonts) {
         self.layout = layout(&self.props, fonts);
     }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
-        paint(fb, theme, fonts, &self.props, &self.layout);
+        let Some(glass) = &self.seven else {
+            paint(fb, theme, fonts, &self.props, &self.layout);
+            return;
+        };
+        // The classic picture, the pointer moved into it, its client laid in Windows 7's frame.
+        let (dx, dy) = self.shift();
+        let mut classic = Framebuffer::new(self.layout.width, self.layout.height, 0);
+        let hot = crate::luna_controls::hot().map(|(x, y)| (x - dx, y - dy));
+        let held = |part: Part| self.props.pressed == Some(part);
+        let close = crate::aero_controls::close_button(fb.width, glass.basic);
+        // The X's look: normal, hot, held (the frame's only part that follows the pointer).
+        let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
+        let mut paint_all = || {
+            crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
+            let mut kept = self.frame.borrow_mut();
+            match kept.as_ref() {
+                Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
+                _ => {
+                    crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
+                    crate::aero_controls::sheet_icon(fb, glass);
+                    // While the X fades the frame is painted again at each frame (-1 matches no X).
+                    let settled = if crate::aero_motion::is_fading("caption close") { -1 } else { x };
+                    *kept = Some((glass.clone(), settled, fb.clone()));
+                }
+            }
+        };
+        {
+            let mut motion = self.motion.borrow_mut();
+            match motion.since.map(|t| t.elapsed().as_millis() as u64) {
+                Some(now) => crate::aero_motion::with_motion(&mut motion, now, self.props.page as u64, glass.active, paint_all),
+                None => paint_all(),
+            }
+        }
+        // The client over it (the frame leaves the client as it was).
+        let inside = crate::aero_controls::client(fb.width, fb.height);
+        for y in inside.y..inside.bottom() {
+            for x in inside.x..inside.right() {
+                fb.set(x, y, classic.get(x - dx, y - dy));
+            }
+        }
     }
     fn set_screen(&mut self, x: i32, y: i32) {
         self.props.screen = (x, y);
+    }
+    fn take_dirty(&mut self) -> Option<Vec<Rect>> {
+        if !std::mem::take(&mut self.pulse_due) {
+            return None;
+        }
+        self.pulse_at().map(|r| vec![r])
+    }
+    /// Windows 7's Aero frame: its round corners show what is behind the window.
+    fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
+        match &self.seven {
+            Some(g) if !g.basic => {
+                let (w, h) = self.size();
+                crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, w, h)
+            }
+            _ => Vec::new(),
+        }
     }
     /// The second press of a double-click on a folder's picture or name in the list of
     /// programs: its rows show or are put away, as in Windows' trees. Anywhere else it is one
     /// more press.
     fn double_click(&mut self, x: i32, y: i32) -> Option<Vec<Effect<Part>>> {
+        let (x, y) = self.classic(x, y);
         let Some(Part::ProgramRow(i)) = self.layout.hit(x, y) else { return None };
         if self.program_zone(i, x) != Zone::Item {
             return None;
@@ -2623,10 +2833,28 @@ impl kit::Form for PropertiesWindow {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        if let Some(glass) = &self.seven {
+            if crate::aero_controls::close_button(self.size().0, glass.basic).contains(x, y) {
+                return Some(Part::TitleClose);
+            }
+            if y < crate::aero_controls::TOP {
+                return None;
+            }
+        }
+        let (x, y) = self.classic(x, y);
         self.layout.hit(x, y)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
-        self.layout.rect(part)
+        if self.seven.is_some() {
+            match part {
+                // Windows 7's sheet has no "?".
+                Part::TitleHelp => return None,
+                Part::TitleClose => return Some(crate::aero_controls::close_button(self.size().0, self.seven.as_ref().is_some_and(|g| g.basic))),
+                _ => {}
+            }
+        }
+        let (dx, dy) = self.shift();
+        self.layout.rect(part).map(|r| Rect::new(r.x + dx, r.y + dy, r.w, r.h))
     }
     fn enabled(&self, part: Part) -> bool {
         self.props.enabled(part)
@@ -2765,7 +2993,7 @@ impl kit::Form for PropertiesWindow {
                 p.focus = part;
                 p.choose(part);
             }
-            Some(part @ (Part::List | Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList)) => {
+            Some(part @ (Part::List | Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList | Part::AeroList)) => {
                 p.focus = part;
             }
             Some(part) => {
@@ -2794,6 +3022,7 @@ impl kit::Form for PropertiesWindow {
         Vec::new()
     }
     fn press(&mut self, part: Option<Part>, x: i32, _y: i32) -> Press<Part> {
+        let x = x - self.shift().0;
         let zone = match part {
             Some(Part::ProgramRow(i)) => self.program_zone(i, x),
             _ => Zone::Blank,
@@ -2808,7 +3037,7 @@ impl kit::Form for PropertiesWindow {
             return Press::Done;
         }
         match part {
-            Some(list @ (Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList)) if p.enabled(list) => {
+            Some(list @ (Part::SizeList | Part::WayList | Part::TabsList | Part::TabsCloseList | Part::AeroList)) if p.enabled(list) => {
                 p.focus = list;
                 p.toggle_list(list);
             }
@@ -2901,6 +3130,7 @@ impl kit::Form for PropertiesWindow {
     /// The pointer over an open drop-down list highlights the entry under it.
     fn hover(&mut self, x: i32, y: i32) -> bool {
         let Some((list, hover)) = self.props.drop else { return false };
+        let (x, y) = self.classic(x, y);
         match self.layout.hit(x, y) {
             Some(Part::DropRow(i)) if i != hover => {
                 self.props.drop = Some((list, i));
@@ -2913,6 +3143,9 @@ impl kit::Form for PropertiesWindow {
     fn set_active(&mut self, active: bool) {
         if !active {
             self.props.drop = None;
+        }
+        if let Some(glass) = &mut self.seven {
+            glass.active = active;
         }
     }
     fn wheel(&mut self, notches: i32) {
@@ -2950,6 +3183,9 @@ mod tests {
             update_check: true,
             windows_display: false,
             seven_thick: false,
+            seven_aero: false,
+            seven_color: crate::seven::glass::Colorization::default(),
+            seven_transparency: true,
             xp_upscaled: false,
             portable: false,
             desktop_shortcuts: false,

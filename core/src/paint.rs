@@ -54,7 +54,7 @@ pub struct Bar {
     pub scroll_pressed: Option<ScrollArrow>,
     /// While task buttons are dragged or slide (`tasks::Motion`): where each button of the
     /// row shown is drawn (its left), in the order of the row; empty, or missing for a button,
-    /// means at its place.
+    /// means at its place. Under the 7 style the row is the slots shown.
     pub task_x: Vec<i32>,
     /// The button of the row shown that is being dragged: drawn last, over the others.
     pub task_on_top: Option<usize>,
@@ -77,12 +77,30 @@ pub struct Bar {
     /// stack shows two and three or more).
     pub pointer: Option<PointerPart>,
     pub pointer_down: bool,
+    /// Windows 7's parts lighting up or going out under the pointer, how lit each is (0 to 1; a
+    /// part not listed is lit while under the pointer) and the pointer's last column over it (in
+    /// the bar's pixels: a running program's light stands there): `seven_bar::step_glow` moves them.
+    pub glow: Vec<(PointerPart, f32, i32)>,
     pub task_windows: Vec<usize>,
+    /// Windows 7's bar style: each task's progress on its button (by the index into `tasks`).
+    pub task_progress: Vec<Option<crate::seven::Progress>>,
+    /// Windows 7's launch feedback: the pinned program (an index into `pinned`) just started from
+    /// its slot, and how lit (`seven::launch_look`).
+    pub seven_launch: Option<(usize, u8)>,
+    /// Windows 7's bar style: each task's flashing (by the index into `tasks`).
+    pub task_flash: Vec<Option<crate::seven::Flash>>,
     /// The scale Windows 7's bar is drawn for in the screen's own pixels (brief 116, step 5: at
     /// Bevel95's sizes 1.25, 1.5 and 2 under the 7 style, not enlarged); 100% everywhere else.
     pub seven_dpi: crate::seven::Dpi,
     /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (brief 120, step 4).
     pub seven_thick: bool,
+    /// Under the 7 style's Aero look: the glass behind the bar, the bar's size
+    /// (`seven::glass::glass`). None: Windows 7 Basic.
+    pub seven_glass: Option<crate::fb::Framebuffer>,
+    /// Windows 7's slots in the order the person dragged them into (a pinned program by its
+    /// index into `pinned`, its task aside; a running program not pinned by its task):
+    /// `seven_bar::slots` puts those first, in that order, and the others after in their own.
+    pub seven_order: Vec<crate::seven_bar::SlotOf>,
     /// Under the 7 style, no notification icon is hidden in the box the arrow opens, so the arrow
     /// is not drawn (brief 125; `tray` then holds every icon). False: the arrow shows.
     pub tray_all_shown: bool,
@@ -95,6 +113,9 @@ pub struct Bar {
     /// Under the Vista style (2026-12-09): how many of `tray`'s last icons are the system's (the
     /// network, the speaker, the battery), which Vista set apart from the programs' by a gap.
     pub system_icons: usize,
+    /// Under the 7 style, Windows 7's language button left of the notification area: its letters
+    /// ("FR"), while Windows has more than one input language. None: no button.
+    pub language: Option<String>,
 }
 
 /// A part of the bar under the pointer (XP's and 7's styles).
@@ -110,6 +131,12 @@ pub enum PointerPart {
     TrayArrow,
     /// The page arrows of a full bar (Windows 7 lights both together).
     Pages,
+    /// A notification icon's box (an index into `Bar::tray`; Windows 7's only).
+    TrayIcon(usize),
+    /// The clock (Windows 7's only).
+    Clock,
+    /// The language button (Windows 7's only).
+    Language,
 }
 
 /// A live program picture on the bar (not one of the old Windows' own cut pictures): a pinned
@@ -673,6 +700,9 @@ pub struct Menu {
     /// Windows XP's Start menu (`MenuStyle::XpStart`, brief 112): the Windows user's name in its
     /// band.
     pub user: String,
+    /// The XP and 7 Start menus: the signed-in account's own picture, any size (cropped and fitted
+    /// where it is drawn); `None`: the style's stock picture.
+    pub user_picture: Option<std::sync::Arc<crate::fb::Icon>>,
     /// Windows XP's Start menu shortened for a short screen (`xp_start::fit`): its body's height
     /// and how many right-column entries it keeps; `None`: as the screenshots.
     pub xp_fit: Option<(i32, usize)>,
@@ -683,6 +713,9 @@ pub struct Menu {
     /// program entries it stands in for (put back by Back).
     pub seven_list: Option<crate::seven::menu::List>,
     pub seven_saved: Vec<MenuEntry>,
+    /// Windows 7's Start menu while it searches (`seven::search`): the text typed and the results;
+    /// its result entries stand where the programs stood (kept in `seven_saved`).
+    pub seven_search: Option<Box<crate::seven::search::Search>>,
     /// The scale Windows 7's popup menus and list are drawn at (`MenuStyle::SevenPopup`, `SevenList`).
     pub seven_dpi: Option<crate::seven::Dpi>,
     /// Under the Vista style (2026-12-09): a `SevenPopup` or `SevenList` menu in Vista's pictures
@@ -1209,10 +1242,12 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         explorer_bold: menu.explorer_bold,
         width_labels: Vec::new(),
         user: String::new(),
+        user_picture: None,
         xp_fit: None,
         seven: None,
         seven_list: None,
         seven_saved: Vec::new(),
+        seven_search: None,
         seven_dpi: menu.seven_dpi,
         vista: menu.vista,
         open_child: None,
