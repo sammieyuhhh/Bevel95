@@ -32,6 +32,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // Windows XP's caption (Luna's title bars): Trebuchet MS bold 10 pt (13 px) with XP's
     // "Standard" smoothing, drawn from the owner's XP's own trebucbd.ttf (a share of ink per pixel).
     file!("letters/trebuchet-ms-13px-bold-smooth", EVERY_LOOK, TrueColor, "fonts/trebuchet-ms-13px-bold-smooth.gray"),
+    // Windows XP's Start menu name (Luna's user band): Franklin Gothic Medium 14 pt (19 px) with
+    // XP's "Standard" smoothing, drawn by the XP Reference PC itself (a share of ink per pixel).
+    file!("letters/franklin-gothic-medium-19px-smooth", EVERY_LOOK, TrueColor, "fonts/franklin-gothic-medium-19px-smooth.gray"),
     // The Windows 7 style's letters at its larger scales (brief 118; the stand-in for Segoe UI 9 pt
     // at the screen's DPI): Tahoma regular, 2 px more per quarter of 100%.
     file!("letters/tahoma-13px", EVERY_LOOK, TrueColor, "fonts/tahoma-13px.glyphs"),

@@ -636,6 +636,9 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             // A fresh portable copy's request for the first-launch welcome (`welcome::wanted` reads
             // it; OK takes the line away).
             "welcome" => {}
+            // A portable copy's note before its first start was seen (`before_note::seen` reads it;
+            // written at its Continue).
+            "start_note" => {}
             "scale" | "scale_xp" | "scale_7" | "scale_vista" => {
                 let style = match key.as_str() {
                     "scale_xp" => crate::theme::BarStyle::Xp,

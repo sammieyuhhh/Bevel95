@@ -15,8 +15,9 @@
 //!
 //! PROVISIONAL, and listed in decisions.md: the item under the pointer is filled 316AC5 with white
 //! letters (the survey's guess); the bottom band's buttons show a white frame under the pointer (no
-//! screenshot shows them); the user's name is Tahoma 17px bold (the nearest stored face to the survey's ~15 px)
-//! with a one-pixel shadow; the user picture is the one cut from the screenshot.
+//! screenshot shows them); the user picture is the one cut from the screenshot. The user's name is
+//! XP's own (`paint_name`: Franklin Gothic Medium smoothed, over its soft shadow), its shadow within a
+//! few levels of the XP Reference PC's.
 
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::paint::{EntryKind, Menu, MenuEntry, MenuLayout};
@@ -355,6 +356,57 @@ fn text(fb: &mut Framebuffer, font: &Font, x: i32, cap_top: i32, label: &str, co
     font.draw_label(fb, (x, y), label, i32::MAX, color, keys);
 }
 
+/// Where the user's name stands in the band: the pen at x 67, the letters' cell from row 20 (the
+/// XP Reference PC, every name; `core/tests/xp_name.rs`).
+const NAME_X: i32 = 67;
+const NAME_Y: i32 = 20;
+/// The most the name may take, its "..." included: to the band's right edge (XP kept a name 313
+/// wide whole and cut one that would have been 323 to "...", as DrawText's DT_END_ELLIPSIS does;
+/// the XP Reference PC with two long names).
+pub const NAME_ROOM: i32 = WIDTH - NAME_X;
+/// The name's soft shadow colour (Luna's StartPanel.UserPane TextShadowColor 9 66 139).
+const NAME_SHADOW: u32 = 0x09_428B;
+
+/// The user's name as XP drew it (Luna's StartPanel.UserPane: Franklin Gothic Medium 14 pt, white,
+/// smoothed in XP's Standard way, `text::xp_user_name`, over a soft shadow): first the shadow, for
+/// each pixel n of the letters' pixels with any ink in the block from one column left and one row
+/// above to two columns right and three rows below it, 16 n - 3 of 09428B (the same rule as XP's
+/// desktop labels, `xp_desktop`), laid as those are; then the letters. Every letter's pixel and
+/// place equal the XP Reference PC's; the shadow's pixels are within a few levels (decisions.md, the XP
+/// look's letters). A longer name ends in "..." (`NAME_ROOM`).
+fn paint_name(fb: &mut Framebuffer, user: &str) {
+    let font = crate::text::xp_user_name();
+    let name = font.elide(user, NAME_ROOM);
+    // The letters' ink, 2 pixels in from the mask's corner.
+    let (w, h) = (font.measure(&name) + 8, font.height + 4);
+    let mut mask = Framebuffer::new(w, h, 0xFF00_0000);
+    font.draw(&mut mask, 2, 2, &name, 0xFFFF_FFFF);
+    let inked = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && mask.get(x, y) & 0xFF_FFFF != 0;
+    for my in -1..h + 3 {
+        for mx in -2..w + 2 {
+            let mut n = 0;
+            for dy in -1..=3 {
+                for dx in -1..=2 {
+                    n += i32::from(inked(mx - dx, my - dy));
+                }
+            }
+            let a = (16 * n - 3).clamp(0, 255) as u32;
+            let (x, y) = (NAME_X - 2 + mx, NAME_Y - 2 + my);
+            if a == 0 || x < 0 || y < 0 || x >= fb.width || y >= fb.height {
+                continue;
+            }
+            let back = fb.get(x, y);
+            let ch = |k: u32| {
+                let (s, b) = ((NAME_SHADOW >> k) & 0xFF, (back >> k) & 0xFF);
+                let s = if s <= 128 { s + 1 } else { s };
+                (s * a + b * (255 - a)).div_ceil(255).min(255) << k
+            };
+            fb.set(x, y, 0xFF00_0000 | ch(16) | ch(8) | ch(0));
+        }
+    }
+    font.draw(fb, NAME_X, NAME_Y, &name, rgb(0xFFFFFF));
+}
+
 /// Paints the XP Start menu (`fb` `WIDTH`×`HEIGHT`).
 pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayout) {
     // The user band (StartUserPanel, margins 59, 60, 62, 0). Its rounded top corners are
@@ -367,13 +419,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
     crate::xp4::paint_part_as(crate::xp4::Master::MenuFrame, fb, &pic(FRAME_PIC, 55), 1, 0, (6, 10, 6, 10), Rect::new(1, 1, 62, 62), false);
     lay(fb, &pic(USER_PIC, 48), 9, 9);
     if !menu.user.is_empty() {
-        let big = crate::text::stored("Tahoma", 17, true);
-        let font = big.as_ref().unwrap_or(fonts.bold);
-        let y = 21;
-        // A long name ends in three dots before the band's edge (the review's doubt 13).
-        let name = font.elide(&menu.user, WIDTH - 67 - 10);
-        font.draw(fb, 68, y + 1, &name, rgb(0x0F3D8C));
-        font.draw(fb, 67, y, &name, rgb(0xFFFFFF));
+        paint_name(fb, &menu.user);
     }
     // The body: the left column (ProgList, margins 2, 153, 3, 0) and the right one (PlacesList,
     // margins 172, 7, 3, 1) from the band's bottom (their first 3 rows the dark and orange lines)
@@ -613,6 +659,38 @@ mod tests {
 
     fn names(n: usize) -> Vec<(String, Option<Icon>)> {
         (0..n).map(|i| (format!("Program {i}"), None)).collect()
+    }
+
+    /// The user's name (decisions.md, the XP look's letters): XP's Franklin Gothic Medium 19 px,
+    /// smoothed, white from (67, 20), over a soft 09428B shadow reaching one pixel left and above
+    /// and up to three right and four below the letters; a name too long for the band ends in
+    /// "..." at its right edge, as the XP Reference PC cut it.
+    #[test]
+    fn the_name_is_xps_franklin_gothic_over_a_soft_shadow() {
+        let font = crate::text::xp_user_name();
+        assert_eq!((font.name.as_str(), font.height, font.ascent), ("Franklin Gothic Medium", 24, 18));
+        assert_eq!(font.measure("Christopher Montgomery-Wellington III"), 313, "as XP drew it");
+        assert_eq!(font.elide("Christopher Montgomery-Wellington III", NAME_ROOM), "Christopher Montgomery-Wellington III");
+        assert_eq!(font.elide("Christopher Montgomery-Wellington of Somerset", NAME_ROOM), "Christopher Montgomery-Wellington ...");
+        let band = |user: &str| {
+            let mut fb = Framebuffer::new(WIDTH, BAND_H, 0xFF20_70D0);
+            paint_name(&mut fb, user);
+            fb
+        };
+        let (plain, named) = (band(""), band("I"));
+        let changed: Vec<(i32, i32)> = (0..BAND_H).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| plain.get(x, y) != named.get(x, y)).collect();
+        // "I": one stem; its white, then the shadow around it (only darker than the band).
+        let white: Vec<&(i32, i32)> = changed.iter().filter(|&&(x, y)| named.get(x, y) == 0xFFFF_FFFF).collect();
+        assert!(!white.is_empty(), "the letter is white where it is fully inked");
+        let (x0, x1) = (white.iter().map(|p| p.0).min().unwrap(), white.iter().map(|p| p.0).max().unwrap());
+        let (y0, y1) = (white.iter().map(|p| p.1).min().unwrap(), white.iter().map(|p| p.1).max().unwrap());
+        assert!(x0 >= NAME_X && y0 >= NAME_Y, "the letter from the pen");
+        for &(x, y) in &changed {
+            assert!((x0 - 1..=x1 + 3).contains(&x) && (y0 - 1..=y1 + 4).contains(&y), "({x}, {y}) is beyond the shadow's reach");
+        }
+        let below = named.get(x0, y1 + 2);
+        assert!(below & 0xFF < 0xD0 && below & 0xFF > 0x8B, "a share of 09428B under the letter: {below:08X}");
+        assert!(plain.pixels.iter().all(|&p| p == 0xFF20_70D0), "no name, nothing drawn");
     }
 
     /// The entries and what each is, with and without lists; separators always where they belong.
