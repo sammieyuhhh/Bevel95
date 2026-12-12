@@ -106,6 +106,20 @@ pub fn xp_caption() -> &'static Font {
     &FONT
 }
 
+/// Windows XP's Start menu name letters (Luna's StartPanel.UserPane font): Franklin Gothic Medium
+/// 14 pt (19 px) with XP's "Standard" smoothing, as the XP Reference PC itself drew them, every
+/// character of the stored set (`core/tests/xp_name.rs`, `regenerate_xp_name_letters_from_the_pc`),
+/// read once and kept.
+pub fn xp_user_name() -> &'static Font {
+    static FONT: LazyLock<Font> = LazyLock::new(|| match Font::from_stored_gray(&XP_USER_NAME, "Franklin Gothic Medium", false) {
+        Ok(font) => Font { em: EmPx(19), ..font },
+        Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+    });
+    &FONT
+}
+
+/// The stored form of `xp_user_name`.
+pub const XP_USER_NAME: crate::art_file::Pic = crate::art::pic("letters/franklin-gothic-medium-19px-smooth", crate::art::ANY);
 /// How smoothed letters darken (`Font::draw_gray`): a channel where the letters are darker than
 /// what lies under them takes a far smaller share than one where they are lighter (GDI's smoothing
 /// is not linear: the stored shares are its white on black). Measured on the owner's XP: the

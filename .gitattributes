@@ -4,6 +4,8 @@
 * text=auto eol=lf
 # the stranger's page is CRLF in the working copy (LF in the repository)
 README.md text eol=crlf
+# the installer's first page (Inno Setup shows it as Windows text): CRLF in the working copy
+tools/installer/before-you-install.txt text eol=crlf
 *.png binary
 *.gif binary
 *.jpg binary

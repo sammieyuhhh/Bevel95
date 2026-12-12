@@ -8,6 +8,7 @@ pub mod appwiz;
 mod art;
 pub mod art_file;
 pub mod banner;
+pub mod before_note;
 pub mod calculator;
 pub mod cleartype;
 pub mod bar_menu;

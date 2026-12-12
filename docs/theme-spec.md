@@ -1993,6 +1993,7 @@ pixels, as the master's see-through gives them (`luna::corner_insets`; tested in
 | title | Trebuchet MS bold 10 pt (13 px), XP's "Standard" smoothing; pen at frame + 22 (after an icon), frame + 4 (none); cell top frame + 4 (capitals' tops at frame + 8) |
 | title colours | in front FFFFFF with a 0A1883 shadow at +1, +1; behind D8E4F8, no shadow |
 | smoothing | white over the blue: the share of ink as GDI draws white on black (16 levels: 0, 104, 124, 140, 154, 167, 178, 189, 199, 208, 217, 225, 233, 240, 248, 255), blended `(b·(255 − a) + f·(a + 1)) >> 8` (25..59 of 1,500 pixels 1 level off); the darker shadow by `text::DARKER` (104 → 14, 124 → 20, 140 → 30, 154 → 37, 167 → 45, 178 → 56, 189 → 65, 199 → 76, 208 → 87, 217 → 99, 225 → 113, 233 → 131, 240 → 150, 248 → 177) |
+| checked against stock XP (2026-12-11, `core/tests/xp_letters.rs`) | 14 published captions (GUIdebook's XP Professional, its first release; BetaWiki's SP1, SP2, SP3 and an SP2 test build), 13 in front and 1 behind: every title pixel within 1 level, 7 to 14% of them 1 level off; the smoothing ignores the ClearType contrast setting (1000 to 2200, the PC) |
 | program menu bar (fixed and sizable windows with a menu) | 19 rows ECE9D8 from the caption's end, then 1 white row; window = contents + 6 x 52 (fixed), 8 x 54 (sizable); titles as 2000's, hot/open a flat 316AC5 box, white text; behind ACA899 (`private/probes/xp-programs/notes.md` section 0) |
 | flat menus | white, 1 px ACA899 border, frame 3, entries 17, text at x + 20, selection 316AC5 3 in from each side, separator line ACA899 x 4..w-5 on row 3 of 9, greyed ACA899, check/bullet at x + 8, shadow 4 px (not drawn) |
 
@@ -2305,6 +2306,22 @@ From the owner's own XP SP3 and 7 SP1 files (their 32-bit images, straight alpha
 Placed in the notification area as every icon is (XP: 16 at the icons' places; 7: the scale's size,
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
+
+## XP's Start menu: the user's name (measured 2026-12-11 on the XP Reference PC with six names; `core::xp_start::paint_name`, `core/tests/xp_name.rs`)
+
+XP Professional SP3, Luna blue, 96 DPI; Luna's StartPanel.UserPane: Franklin Gothic Medium 14,
+TextColor 255 255 255, TEXTSHADOWOFFSET 2, 2, textshadowcolor 9 66 139, TextShadowType continuous.
+The same name drawn by the PC equals one published screenshot of stock XP pixel for pixel
+(Toasty Tech's "Nathan", 4,095 of 4,095).
+
+| what | value |
+|---|---|
+| letters | Franklin Gothic Medium 19 px (14 pt), XP's "Standard" smoothing (the same 16 shares as the title's), drawn by the PC itself: 468 letters, cell 24 rows, baseline 18 (`text::xp_user_name`) |
+| place | pen at x 67, the cell's top at row 20 of the menu (every name, any length) |
+| colour | FFFFFF, laid over what is under it as the title's lighter side (`(b·(255 − a) + f·(a + 1)) >> 8`; 1 level off on about 1 in 6 letter pixels) |
+| shadow | for each pixel, n = the letters' pixels with any ink in the block one column left and one row above to two columns right and three rows below; 16 n − 3 (at most 255) of 09428B, laid as XP's desktop labels' shadow (`xp_desktop::over`); the letters over it. Within 2 levels for most pixels; at most 14 (short names) and 22 (long ones) off |
+| a long name | cut with "..." to fit the band's right edge (313 wide from the pen): a 313-wide name stays whole, a 323-wide one shows "...Wellington ..." |
+| a later state | after the menu was opened from the keyboard (Ctrl+Esc) XP draws the band over itself: the shadow darker, the letters' edges lighter (389 of 20,224 band pixels, up to 184); also in GUIdebook's first-run screenshot. Not drawn: Bevel95 draws the first state |
 
 ## XP's Start menu fold-outs (measured 2026-12-09 on the XP Reference PC, `winxp-truecolor-allprograms*` and `winxp-truecolor-foldout-*`; `core::xp_cascade`, `core/tests/xp_foldouts_pc.rs`)
 
