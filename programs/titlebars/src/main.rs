@@ -31,6 +31,8 @@ struct State {
 }
 
 thread_local! {
+    /// Bevel95's look, read once: loading it reads the art file, far too slow to do every tick.
+    static LOOK: std::cell::OnceCell<(bevel_core::theme::Era, bevel_winkit::kit::Look)> = const { std::cell::OnceCell::new() };
     static STATE: RefCell<State> = const { RefCell::new(State { target: null_mut(), fb: None, scale: 2, base: 0, pressed: None, shown: Vec::new(), sizable: true }) };
 }
 
@@ -126,7 +128,7 @@ fn paint_caption(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, era: bevel_
 }
 
 fn follow(overlay: HWND, state: &mut State) {
-    let (era, look) = bevel_winkit::look::load();
+    let (era, look) = LOOK.with(|l| l.get_or_init(bevel_winkit::look::load).clone());
     // SAFETY: handles are only queried or are our own.
     unsafe {
         let front = GetForegroundWindow();
@@ -249,7 +251,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+fn say(text: &str) {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "Bevel95 title bars\0".encode_utf16().collect();
+    // SAFETY: both strings end in a zero and outlive the call.
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_TOPMOST) };
+}
+
 fn main() {
+    std::panic::set_hook(Box::new(|info| say(&format!("Stopped with an error:\n{info}"))));
     if let Some(n) = std::env::args().nth(1).and_then(|a| a.parse::<i32>().ok()) {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -270,6 +280,11 @@ fn main() {
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, name.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
         SetTimer(hwnd, 1, 30, None);
+        // Loads the look now, so a missing or wrong art file shows here and not as silence.
+        LOOK.with(|l| {
+            l.get_or_init(bevel_winkit::look::load);
+        });
+        say("Title bars are on. Click another window.\nClose this from Task Manager (titlebars.exe).");
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&msg);
