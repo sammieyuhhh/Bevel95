@@ -566,19 +566,29 @@ fn nanos(t: std::io::Result<std::time::SystemTime>) -> u64 {
 /// change; a folder's number of items, total size and newest change, read through the whole
 /// folder (links inside it are counted, not followed). None when nothing is there or it cannot
 /// be read through.
+///
+/// A folder's proof also sums up every item in it one by one (`Proof::digest`: its place inside
+/// the folder, kind, size and time of change), so an edit that keeps the count, the total size and
+/// the newest time shows too (an outside review of 2026-12-12, finding 13).
 pub fn proof_of(path: &str) -> Option<Proof> {
     let meta = Path::new(path).symlink_metadata().ok()?;
     if !meta.is_dir() {
-        return Some(Proof { folder: false, items: 1, bytes: meta.len(), newest: nanos(meta.modified()) });
+        return Some(Proof { folder: false, items: 1, bytes: meta.len(), newest: nanos(meta.modified()), digest: 0 });
     }
-    let mut proof = Proof { folder: true, items: 0, bytes: 0, newest: nanos(meta.modified()) };
-    let mut dirs = vec![PathBuf::from(path)];
+    let mut proof = Proof { folder: true, items: 0, bytes: 0, newest: nanos(meta.modified()), digest: 0 };
+    let root = PathBuf::from(path);
+    let mut shares = Vec::new();
+    let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
         for e in std::fs::read_dir(&dir).ok()? {
             let e = e.ok()?;
             let m = e.path().symlink_metadata().ok()?;
             proof.items += 1;
-            proof.newest = proof.newest.max(nanos(m.modified()));
+            let changed = nanos(m.modified());
+            proof.newest = proof.newest.max(changed);
+            let relative = e.path().strip_prefix(&root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+            let size = if m.is_dir() { 0 } else { m.len() };
+            shares.push(bevel_core::drag::entry_digest(&relative, m.is_dir(), size, changed));
             if m.is_dir() {
                 dirs.push(e.path());
             } else {
@@ -586,6 +596,7 @@ pub fn proof_of(path: &str) -> Option<Proof> {
             }
         }
     }
+    proof.digest = bevel_core::drag::digest_of(shares.into_iter());
     Some(proof)
 }
 
@@ -668,7 +679,7 @@ pub enum Plan {
     /// checked again first); `left` were changed since they were made and stay (the look's
     /// message says so). The Undo is still being carried out while the question is open
     /// (`asking` holds its mark).
-    AskDelete { take: Vec<Made>, left: Vec<String>, asking: Asking },
+    AskDelete { take: Vec<Made>, left: Vec<bevel_core::drag::Left>, asking: Asking },
     /// It cannot be done: (title, text) of the look's message.
     Failed(Step),
     /// Items that would go back into a temporary folder (moved out of one, or deleted from one)
@@ -676,6 +687,16 @@ pub enum Plan {
     /// step has left the list, and the look's message says why
     /// (`bevel_core::drag::undo_from_temp`; the reviews of 2026-12-09 and of 82544f6).
     FromTemp { left: Step, others_back: bool },
+    /// Undo Delete restored what it could prove, and this many items stayed in the Recycle Bin
+    /// (`pick_records`: more than one record of their name from that moment); the look's message
+    /// says so (`bevel_core::drag::undo_left_in_bin`).
+    LeftInBin(usize),
+}
+
+thread_local! {
+    /// How many items the last Undo Delete on this thread left in the Recycle Bin as ambiguous
+    /// (`restore` sets it; `undo_at_with` reads it after the work).
+    static LEFT_IN_BIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Undo Copy's question is open: the Undo's mark is held until it is answered. Answered Yes, the
@@ -834,11 +855,14 @@ fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, 
             // (the review of 2026-12-09, 7d). This thread is Undo's own (`undo_at_off_thread`):
             // the window only waits for the posted answer, and the mark is held until the end.
             let _mark = mark;
+            LEFT_IN_BIN.with(|l| l.set(0));
             if !carry_out_with(path, step.clone(), in_temp) {
                 return Some(Plan::FromTemp { left: left.unwrap_or(step), others_back: false });
             }
+            let in_bin = LEFT_IN_BIN.with(|l| l.replace(0));
             Some(match left {
                 Some(left) => Plan::FromTemp { left, others_back: true },
+                None if in_bin > 0 => Plan::LeftInBin(in_bin),
                 None => Plan::Done,
             })
         }
@@ -999,15 +1023,32 @@ pub fn bin_record(bytes: &[u8]) -> Option<(String, u64)> {
     Some((path, unix))
 }
 
-/// Whether a Recycle Bin record (its original path, deleted at `at`) is one of `was` deleted by
+/// Whether a Recycle Bin record (its original path, deleted at `at`) may be one of `was` deleted by
 /// the operation that ran from `from` to `until` (two seconds' margin: the record's time and
-/// ours are read by different clocks' rounding). `taken`: the paths already matched, so each
-/// path is restored once even if the same path was deleted again later.
-fn wanted(orig: &str, at: u64, was: &[String], from: u64, until: u64, taken: &[String]) -> bool {
-    at + 2 >= from
-        && at <= until + 2
-        && was.iter().any(|w| w.eq_ignore_ascii_case(orig))
-        && !taken.iter().any(|t| t.eq_ignore_ascii_case(orig))
+/// ours are read by different clocks' rounding).
+fn wanted(orig: &str, at: u64, was: &[String], from: u64, until: u64) -> bool {
+    at + 2 >= from && at <= until + 2 && was.iter().any(|w| w.eq_ignore_ascii_case(orig))
+}
+
+/// Which of the Recycle Bin's `records` (each's original path and time, None: not read) Undo Delete
+/// restores: for each path of `was`, its one record of the operation's time. A path with more than
+/// one such record (deleted again from elsewhere within those seconds: a newer file of the same
+/// name) is ambiguous: none of its records is restored, they are left for the person to choose
+/// (an outside review of 2026-12-12, finding 14: the first record found was taken, maybe the newer
+/// one). Returns the places in `records` to restore and how many paths were ambiguous.
+fn pick_records(records: &[Option<(String, u64)>], was: &[String], from: u64, until: u64) -> (Vec<usize>, usize) {
+    let mut chosen = Vec::new();
+    let mut ambiguous = 0;
+    for w in was {
+        let of_it: Vec<usize> =
+            (0..records.len()).filter(|&i| records[i].as_ref().is_some_and(|(orig, at)| orig.eq_ignore_ascii_case(w) && wanted(orig, *at, was, from, until))).collect();
+        match of_it.as_slice() {
+            [one] if !chosen.contains(one) => chosen.push(*one),
+            [] | [_] => {}
+            _ => ambiguous += 1,
+        }
+    }
+    (chosen, ambiguous)
 }
 
 /// The Recycle Bin's items that are `was` deleted between `from` and `until`, by their own
@@ -1032,9 +1073,8 @@ fn restore(was: &[String], from: u64, until: u64) {
             log("Undo Delete: the Recycle Bin could not be opened");
             return;
         }
-        let mut found: Vec<*mut ITEMIDLIST> = Vec::new();
-        let mut taken: Vec<String> = Vec::new();
-        let mut others: Vec<*mut ITEMIDLIST> = Vec::new();
+        let mut all: Vec<*mut ITEMIDLIST> = Vec::new();
+        let mut records: Vec<Option<(String, u64)>> = Vec::new();
         let mut list: *mut c_void = null_mut();
         let flags = (SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN) as u32;
         if method::<EnumObjects>(bin, ENUM_OBJECTS)(bin, null_mut(), flags, &mut list) >= 0 && !list.is_null() {
@@ -1054,18 +1094,24 @@ fn restore(was: &[String], from: u64, until: u64) {
                 } else {
                     String::new()
                 };
-                match record_of(&path).filter(|(orig, at)| wanted(orig, *at, was, from, until, &taken)) {
-                    Some((orig, _)) => {
-                        taken.push(orig);
-                        found.push(child);
-                    }
-                    None => others.push(child),
-                }
+                records.push(record_of(&path));
+                all.push(child);
             }
             release(list);
         }
-        for p in others {
-            CoTaskMemFree(p as *const c_void);
+        let (chosen, ambiguous) = pick_records(&records, was, from, until);
+        let mut found: Vec<*mut ITEMIDLIST> = Vec::new();
+        for (i, p) in all.into_iter().enumerate() {
+            if chosen.contains(&i) {
+                found.push(p);
+            } else {
+                CoTaskMemFree(p as *const c_void);
+            }
+        }
+        if ambiguous > 0 {
+            log(&format!("Undo Delete: {ambiguous} item(s) have more than one record in the Recycle Bin from those seconds; left there for the person to choose"));
+            // Told on screen too (`Plan::LeftInBin`).
+            LEFT_IN_BIN.with(|l| l.set(ambiguous));
         }
         if found.len() < was.len() {
             log(&format!("Undo Delete: {} of {} item(s) found in the Recycle Bin", found.len(), was.len()));
@@ -1112,7 +1158,7 @@ fn restore(was: &[String], from: u64, until: u64) {
 /// Whether none of a Delete step's items (`was`, deleted between `from` and `until`) is among the
 /// Recycle Bin's records now (`records`: each item's original path and time deleted).
 fn delete_gone(was: &[String], from: u64, until: u64, records: &[(String, u64)]) -> bool {
-    !records.iter().any(|(orig, at)| wanted(orig, *at, was, from, until, &[]))
+    !records.iter().any(|(orig, at)| wanted(orig, *at, was, from, until))
 }
 
 /// After the Recycle Bin's window restored items, deleted them for good or emptied it (the review
@@ -1392,11 +1438,57 @@ pub(crate) mod tests {
     #[test]
     fn a_delete_is_restored_once_and_only_from_its_own_time() {
         let was = vec!["C:\\t\\Bevel95 test a.txt".to_string()];
-        assert!(wanted("c:\\t\\bevel95 test a.txt", 101, &was, 100, 103, &[]));
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 90, &was, 100, 103, &[]), "an older delete of the same name");
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 200, &was, 100, 103, &[]), "a later delete of the same name");
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 101, &was, 100, 103, &was), "each path once");
-        assert!(!wanted("C:\\t\\other.txt", 101, &was, 100, 103, &[]));
+        assert!(wanted("c:\\t\\bevel95 test a.txt", 101, &was, 100, 103));
+        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 90, &was, 100, 103), "an older delete of the same name");
+        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 200, &was, 100, 103), "a later delete of the same name");
+        assert!(!wanted("C:\\t\\other.txt", 101, &was, 100, 103));
+    }
+
+    /// An outside review of 2026-12-12, finding 13: a copied folder holding a file dated in the
+    /// future and a second file edited in place, its length kept, has the same count, total size
+    /// and newest time as when it was copied; its proof differs all the same (the digest), so Undo
+    /// Copy leaves it.
+    #[test]
+    fn a_folder_with_a_file_edited_in_place_is_not_taken_back() {
+        let dir = scratch("digest");
+        let folder = dir.join("Bevel95 test copy");
+        std::fs::create_dir_all(&folder).unwrap();
+        let future = folder.join("Bevel95 test future.txt");
+        std::fs::write(&future, b"later").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&future).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10 * 365 * 86_400)).unwrap();
+        drop(f);
+        let second = folder.join("Bevel95 test second.txt");
+        std::fs::write(&second, b"words").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&second).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)).unwrap();
+        drop(f);
+        let path = folder.to_string_lossy().into_owned();
+        let made = vec![Made { path: path.clone(), proof: proof_of(&path).unwrap() }];
+        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of).0, made, "unchanged: Undo Copy takes it");
+        std::fs::write(&second, b"WORDS").unwrap();
+        let now = proof_of(&path).unwrap();
+        let was = made[0].proof;
+        assert_eq!((now.items, now.bytes, now.newest), (was.items, was.bytes, was.newest), "count, size and newest time as they were");
+        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of), (vec![], vec![bevel_core::drag::Left { path, unproven: false }]), "edited: left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An outside review of 2026-12-12, finding 14: a path with two records of the operation's
+    /// seconds (deleted again from elsewhere at once: a newer file of the same name) is ambiguous:
+    /// neither is restored, both are left for the person; one record alone is restored; records of
+    /// other times or names never count.
+    #[test]
+    fn undo_delete_restores_only_a_unique_match() {
+        let a = "C:\\t\\Bevel95 test a.txt".to_string();
+        let b = "C:\\t\\Bevel95 test b.txt".to_string();
+        let was = vec![a.clone(), b.clone()];
+        let rec = |p: &str, at: u64| Some((p.to_string(), at));
+        // The newer of a's two records first, as the Recycle Bin may list it.
+        let records = vec![rec(&a, 102), rec(&b, 101), rec(&a, 101), None, rec(&b, 50), rec("C:\\t\\other.txt", 101)];
+        assert_eq!(pick_records(&records, &was, 100, 103), (vec![1], 1), "b alone restored; a ambiguous, left");
+        let records = vec![rec(&a, 101), rec(&a, 90), rec(&b, 300)];
+        assert_eq!(pick_records(&records, &was, 100, 103), (vec![0], 0), "a's own record; b's of another time is not");
     }
 
     /// A scratch folder of the tests' own under private\probes\undo-safety (only "Bevel95 test" items).
@@ -1728,7 +1820,7 @@ pub(crate) mod tests {
         a.join().unwrap();
         b.join().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("bevel95 undo 4\n"), "a whole file");
+        assert!(text.starts_with("bevel95 undo 5\n"), "a whole file");
         let list = UndoList::parse(&text);
         assert_eq!(list.steps.len(), 40, "all 40 steps are in the list");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");

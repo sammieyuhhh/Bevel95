@@ -479,6 +479,12 @@ pub struct App {
     press_front: Option<(Option<u64>, Option<u64>)>,
     /// Where things were last drawn (1× pixels), to find what a click hit.
     layout: Option<BarLayout>,
+    /// The task buttons as last drawn (each one's windows, in `groups`' order then): a click finds
+    /// the button drawn where it landed among the buttons now (`tasks::shown_target`).
+    shown_tasks: Vec<Vec<u64>>,
+    /// The bar window's clip to the main screen (`clip_to_screen`): None, the whole window; else its
+    /// width and the rows from its top that are on the main screen (`bar_place::clip_region`).
+    clipped: Option<(i32, i32)>,
     /// The task button the left mouse button went down on, and whether the pointer is
     /// still over it (then it is drawn pushed in, as in Windows 95).
     pressed: Option<usize>,
@@ -1226,6 +1232,8 @@ pub fn run() -> u32 {
             menu_scroll: HashMap::new(),
             press_front: None,
             layout: None,
+            shown_tasks: Vec::new(),
+            clipped: None,
             pressed: None,
             pressed_inside: false,
             pressed_closed_list: false,
@@ -1407,7 +1415,74 @@ pub fn run() -> u32 {
         }
     }
     APP.with(|cell| cell.borrow_mut().take());
-    msg.wParam as u32
+    wait_for_explorer_at_exit(msg.wParam as u32)
+}
+
+/// Set by `on_destroy` when its restore kept the record because the first taskbar window did not
+/// answer (`Kept::NoAnswer`) at an ordinary exit (`taskbar_record::waits_at_exit`).
+static EXIT_WAIT_DUE: AtomicBool = AtomicBool::new(false);
+
+/// After the bar's window is gone and its place given up (a new bar may start at once, `--after`
+/// included, and `--restore` finds no window): when `on_destroy` met a busy Explorer, this process
+/// looks every `EXIT_LOOK` for up to `EXIT_WAIT` whether the first taskbar window answers, and then
+/// restores once more, only under the record's lock and only while no new bar holds the place
+/// (`explorer::restore_unless_a_bar_runs`). Nothing of the bar shows or takes clicks meanwhile (its
+/// windows are gone; this thread's messages are still handled, as `jobs::wait_while_busy` does). The
+/// exit code follows what came of it: `GAVE_BACK` once the setting is back, so the watcher then does
+/// nothing (the fourth round of the repairs after the outside review of 2026-12-12, 2; v0.1.14 waited
+/// at its exit too).
+fn wait_for_explorer_at_exit(code: u32) -> u32 {
+    use bevel_core::taskbar_record::{AtExit, EXIT_LOOK, EXIT_WAIT, wait_at_exit};
+    if !EXIT_WAIT_DUE.swap(false, Ordering::SeqCst) {
+        return code;
+    }
+    log(&format!(
+        "bar closed: Windows' taskbar did not answer in time; its place is free, and this process waits up to {} s for it to answer, then puts its setting back",
+        EXIT_WAIT.as_secs()
+    ));
+    let began = Instant::now();
+    let pause = || {
+        let mut msg = MSG::default();
+        // SAFETY: a plain wait and the standard handling of this thread's messages (no window of the
+        // bar is left; a WM_QUIT that comes meanwhile is let go: the program is ending).
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MsgWaitForMultipleObjects(
+                0,
+                null(),
+                0,
+                EXIT_LOOK.as_millis() as u32,
+                windows_sys::Win32::UI::WindowsAndMessaging::QS_ALLINPUT,
+            );
+            while windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, null_mut(), 0, 0, windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    };
+    let waited = wait_at_exit(|| began.elapsed(), explorer::first_window_answers_soon, || explorer::restore_unless_a_bar_runs(PLACE_NAME), pause);
+    let after = began.elapsed().as_millis();
+    match waited {
+        AtExit::Restored(restored) => {
+            let code = bevel_core::taskbar_watch::exit_code_after(restored);
+            log(&format!(
+                "bar closed: after {after} ms Windows' taskbar answered; Windows' taskbar: {} (exit code {code})",
+                bevel_core::taskbar_report::words(explorer::look_now(restored))
+            ));
+            tray::broadcast_taskbar_created();
+            code
+        }
+        AtExit::NewBar => {
+            log(&format!("bar closed: after {after} ms a new bar holds the place; the record of Windows' taskbar's setting is its own now"));
+            code
+        }
+        AtExit::NotAnswered => {
+            log(&format!(
+                "bar closed: Windows' taskbar did not answer within {} s; the record of its setting stays (the watcher, the exit shortcut or the next start puts it back)",
+                EXIT_WAIT.as_secs()
+            ));
+            code
+        }
+    }
 }
 
 /// # Safety
@@ -2049,12 +2124,19 @@ fn refresh(bar: HWND) {
 }
 
 /// The task button under a point in the bar window (screen pixels from its corner), as an
-/// index into `App::groups`.
+/// index into `App::groups`: the button drawn there, found again by its windows (a refresh may
+/// have rebuilt the buttons since the last paint); None if its windows are all gone.
 fn task_at(x: i32, y: i32) -> Option<usize> {
+    task_hit(x, y).map(|(now, _)| now)
+}
+
+/// `task_at`'s button, and its place among the buttons as drawn (for its rectangle in `layout`).
+fn task_hit(x: i32, y: i32) -> Option<(usize, usize)> {
     with_app(|app| {
         let layout = app.layout.as_ref()?;
         let i = layout.tasks.iter().position(|r| r.contains(app.bar_scale().old(x), app.bar_scale().old(y)))?;
-        Some(layout.first_task + i)
+        let shown = layout.first_task + i;
+        Some((tasks::shown_target(&app.shown_tasks, &app.groups, shown)?, shown))
     })
     .flatten()
 }
@@ -2155,8 +2237,13 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
 /// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
 /// the button is held or dragged, or a menu or a Jump List is open (Windows 7 shows none then).
 pub fn resting_task() -> Option<usize> {
+    // The part under the pointer is a place among the buttons as drawn: the button drawn there,
+    // found again among the buttons now (`tasks::shown_target`; an outside review of 2026-12-12,
+    // finding 24).
     with_app(|app| match app.pointer {
-        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
+        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => {
+            tasks::shown_target(&app.shown_tasks, &app.groups, t)
+        }
         _ => None,
     })
     .flatten()
@@ -3163,7 +3250,7 @@ fn front_at_press() -> (Option<u64>, Option<u64>) {
 
 /// A click on a task button: one window comes to the front (or is minimized if it already
 /// is); several windows get a list to pick from (`tasks::click` decides).
-fn click_task(bar: HWND, index: usize) {
+fn click_task(bar: HWND, index: usize, seen: Option<(Option<u64>, Option<u64>)>) {
     let Some((windows, list_was_open)) = with_app(|app| {
         let list_was_open = std::mem::take(&mut app.pressed_closed_list);
         app.groups.get(index).map(|g| (g.windows.clone(), list_was_open))
@@ -3172,10 +3259,10 @@ fn click_task(bar: HWND, index: usize) {
         return;
     };
     // The window in front as the press saw it (`tasks::front_seen`: not the tick's, which can be
-    // 100 ms old, nor the release's, after a menu the press closed had handed the front on);
-    // read now only without a press (a click made otherwise). Outside the app state: whether the
-    // button's one window is minimized.
-    let (front, raw) = with_app(|app| app.press_front.take()).flatten().unwrap_or_else(|| {
+    // 100 ms old, nor the release's, after a menu the press closed had handed the front on), handed
+    // over by the release (`seen`); read now only without a press (a click made otherwise). Outside
+    // the app state: whether the button's one window is minimized.
+    let (front, raw) = seen.unwrap_or_else(|| {
         let front = window_list::active_window();
         let front = (!front.is_null()).then_some(front as u64);
         (front, front)
@@ -3599,6 +3686,11 @@ fn show_windows_taskbar(bar: HWND) {
     crate::win31::stretch_ended();
     keys::set_active(false);
     crate::glass::unwatch();
+    // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before the bar hides
+    // and before the calls that wait on Explorer (the strip given back, the setting put back): a
+    // slow Explorer then delays only those, never leaves the screen without any taskbar once it
+    // answers (an outside review of 2026-12-12, finding 6).
+    explorer::show_trays();
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
@@ -3644,6 +3736,15 @@ fn hide_windows_taskbar() {
     if explorer::hide() {
         with_app(|app| app.place_watch.settle());
     }
+}
+
+/// Whether Bevel95's bar is in charge at this very moment: not switched to Windows' taskbar, the
+/// session not ending, no panic. Asked again right before the tick hides Windows' taskbar: a
+/// message box inside the tick (the 3.1 fallback's) lets Ctrl+Win+T switch to Windows' taskbar
+/// meanwhile, and the tick's earlier answer is stale by then (an outside review of 2026-12-12,
+/// finding 4).
+fn in_charge_now() -> bool {
+    with_app(|app| app.ours && !app.ending).unwrap_or(false) && !bevel_winkit::panic::happened()
 }
 
 /// `reposition` in a new situation (Explorer's restart, a display change, a change of look, style
@@ -3753,6 +3854,7 @@ fn reposition(bar: HWND) {
         SetWindowPos(bar, z_order(conceded, options), rc.left, rc.top, rect_w(&rc), rect_h(&rc), SWP_NOACTIVATE);
         InvalidateRect(bar, null(), 0);
     }
+    clip_to_screen(bar, &rc, &monitor);
     // The desktop's icons follow the scale and the screen's free area.
     sync_desktop();
     // The Monitor Lines follow the screen and the size at once, and stay above the bar just
@@ -3794,7 +3896,7 @@ fn slide(bar: HWND, show: bool) {
 
 /// One step of the slide: a sixth of the bar's height (as quick as Windows 95's).
 fn slide_step(bar: HWND) {
-    let Some((rc, done)) = with_app(|app| {
+    let Some((rc, done, monitor)) = with_app(|app| {
         let height = app.bar_scale().len(app.bar_rows());
         let step = (height / 6).max(1);
         let d = app.target_px - app.shown_px;
@@ -3807,7 +3909,7 @@ fn slide_step(bar: HWND) {
             bottom: m.bottom - app.shown_px + height,
         };
         app.placed = rc;
-        (rc, app.shown_px == app.target_px)
+        (rc, app.shown_px == app.target_px, m)
     }) else {
         return;
     };
@@ -3816,6 +3918,35 @@ fn slide_step(bar: HWND) {
         SetWindowPos(bar, null_mut(), rc.left, rc.top, rect_w(&rc), rect_h(&rc), SWP_NOZORDER | SWP_NOACTIVATE);
         if done {
             KillTimer(bar, SLIDE);
+        }
+    }
+    clip_to_screen(bar, &rc, &monitor);
+}
+
+/// The bar's window clipped to the main screen (`monitor`), its drawing and its input alike, while
+/// part of it stands below the screen's bottom (auto-hide: hidden or sliding); the clip goes once it
+/// is whole on the screen again (an outside review of 2026-12-12, finding 36: a screen directly
+/// below the main one showed the hidden bar's rows and took their clicks). Set only when it changes.
+fn clip_to_screen(bar: HWND, rc: &RECT, monitor: &RECT) {
+    // Remembered by width and rows (`clip_region`): a new width alone sets a new region.
+    let clip = bevel_core::bar_place::clip_region(rc.top, rect_h(rc), rect_w(rc), monitor.bottom);
+    if with_app(|app| std::mem::replace(&mut app.clipped, clip) == clip).unwrap_or(true) {
+        return;
+    }
+    // SAFETY: our own window; a region handed to SetWindowRgn belongs to Windows from then on (and
+    // null takes the clip away).
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+        let region = match clip {
+            Some((width, rows)) => CreateRectRgn(0, 0, width, rows),
+            None => null_mut(),
+        };
+        if SetWindowRgn(bar, region, 1) == 0 {
+            log_win32("SetWindowRgn (the bar's clip to the main screen)");
+            if !region.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(region);
+            }
+            with_app(|app| app.clipped = None);
         }
     }
 }
@@ -3886,8 +4017,11 @@ pub fn set_programs_shown(shown: Shown) {
 }
 
 /// Puts what Taskbar Properties or Bevel95 Settings says into effect and into settings.txt
-/// (`values`: that window's own settings, the rest as they are in effect: `Sheet::merge`).
-pub fn apply_properties(values: bevel_core::properties::Values) {
+/// (`values`: that window's own settings, the rest as they are in effect: `Sheet::merge_changed`).
+/// `style_chosen`: the person chose the look or style in that window (`Sheet::style_chosen`); only
+/// then is a style differing from the saved one written (a 3.1 fallback's classic look is for one
+/// run: an outside review of 2026-12-12, finding 22).
+pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bool) {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     if values.start_with_windows != autostart::is_on() {
         autostart::set(values.start_with_windows);
@@ -3993,6 +4127,11 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
     if with_app(|app| std::mem::replace(&mut app.xp_upscaled, up) != up).unwrap_or(false) {
         save_setting("xp_drawn", if up { "upscaled" } else { "exact" });
         log(&format!("XP above size 1: {}", if up { "upscaled" } else { "exact" }));
+        // The bar's own pictures read the drawing way from `luna` too (its task buttons'), and the
+        // open programs follow it as they follow the look: they read settings.txt again (an outside
+        // review of 2026-12-12, finding 38: they kept the old way until they were started again).
+        bevel_core::luna::set_upscaled(up);
+        kit::tell_programs_look_changed();
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -4056,7 +4195,7 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
     if with_app(|app| app.scale.quarters() != values.scale.quarters()).unwrap_or(false) {
         set_size(bar, values.scale);
     }
-    if with_app(|app| app.era != values.era || app.bar_style != values.bar_style || app.saved_style != values.bar_style).unwrap_or(false) {
+    if with_app(|app| app.era != values.era || app.bar_style != values.bar_style || (style_chosen && app.saved_style != values.bar_style)).unwrap_or(false) {
         crate::failsafe::clear();
         set_era(bar, values.era, values.bar_style);
     }
@@ -4126,12 +4265,19 @@ fn win31_icons() {
 /// Judged by facts (`win31::check`, `session::judge`; the review's finding 5): the desktop window is
 /// not up, progman.exe is missing, or its process ended without ever showing a window; a process alive
 /// but slow gets 30 s. Looked at every 2 s from the style's coming up until judged.
-fn win31_check(bar: HWND) {
+/// True when it fell back (its message box has been shown and answered).
+fn win31_check(bar: HWND) -> bool {
     use bevel_core::win31::session::Verdict;
     match crate::win31::check() {
-        Some(Verdict::Fail(why)) => win31_fallback(bar, why),
-        Some(Verdict::Fine) => log("Windows 3.1: its desktop and Program Manager are up"),
-        Some(Verdict::Wait) | None => {}
+        Some(Verdict::Fail(why)) => {
+            win31_fallback(bar, why);
+            true
+        }
+        Some(Verdict::Fine) => {
+            log("Windows 3.1: its desktop and Program Manager are up");
+            false
+        }
+        Some(Verdict::Wait) | None => false,
     }
 }
 
@@ -4309,8 +4455,10 @@ fn tick(bar: HWND) {
     }
     // Windows 3.1: the look at the style that came up (its desktop and Program Manager), every 2 s
     // until it is judged (`win31::check`, `session::judge`).
-    if ticks % REFRESH_TICKS == 0 && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) {
-        win31_check(bar);
+    // A fallback's message box ran a loop of its own: the rest of this tick waits for the next one,
+    // which looks afresh at who is in charge (an outside review of 2026-12-12, finding 4).
+    if ticks % REFRESH_TICKS == 0 && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) && win31_check(bar) {
+        return;
     }
     check_activated();
     crate::find_window::close_if_turned_away();
@@ -4329,8 +4477,9 @@ fn tick(bar: HWND) {
     }
     // Bevel95's desktop stays right on top of Windows' own, as large as all screens.
     desktop::tick();
-    // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...).
-    if explorer::any_visible() {
+    // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...). Who is in
+    // charge is asked again here (`in_charge_now`): never hidden after a switch to it.
+    if explorer::any_visible() && in_charge_now() {
         let n = with_app(|app| {
             app.rehides += 1;
             app.rehides
@@ -4340,6 +4489,11 @@ fn tick(bar: HWND) {
             log(&format!("the Windows taskbar reappeared; hiding it again (time {n})"));
         }
         hide_windows_taskbar();
+    } else if ticks % REFRESH_TICKS == 0 && explorer::ask_again_due() && in_charge_now() {
+        // The last hide could not read Windows' auto-hide answer for certain: asked again (a few
+        // dozen times at most, `explorer::ask_again_due`), so its strip is freed once it answers;
+        // only when Explorer's taskbar answers now (200 ms at most on this thread).
+        explorer::ask_again_on_tick(|| explorer::answers(explorer::explorer_tray()), hide_windows_taskbar);
     }
     // Screen size or Windows display scale changed?
     let (now_monitor, now_dpi) = primary_monitor();
@@ -4492,7 +4646,7 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     }
     match step.action {
         Action::Reassert | Action::Rehide => {
-            if step.action == Action::Rehide {
+            if step.action == Action::Rehide && in_charge_now() {
                 hide_windows_taskbar();
             }
             // Given back and asked for afresh: Windows works the work area out anew (`reposition`
@@ -4543,7 +4697,8 @@ fn place_facts(s: PlaceReadings) -> bevel_core::bar_place::Facts {
 fn status_changed(ticks: u32) -> bool {
     with_app(|app| {
         let network = app.network_reader.read();
-        let look = |n: &bevel_core::status::Network| (n.connected, n.sending, n.receiving, n.cable);
+        // What the style's picture shows (7 and Vista: the signal's bars, never the traffic).
+        let look = |n: &bevel_core::status::Network| bevel_core::style_pictures::network_shown(app.bar_style, n);
         let mut changed = look(&network) != look(&app.network);
         app.network = network;
         if ticks.is_multiple_of(REFRESH_TICKS) {
@@ -4959,6 +5114,7 @@ fn paint_bar(bar: HWND) {
         let look = app.band_look();
         app.ql.shown(look, layout.quick.as_ref());
         app.seven_drawn = if app.bar_style == theme::BarStyle::Seven { seven_row(app, &layout) } else { Vec::new() };
+        app.shown_tasks = app.groups.iter().map(|g| g.windows.clone()).collect();
         app.layout = Some(layout);
         (rects, well, moved.then_some(app.placed))
     });
@@ -5930,8 +6086,17 @@ fn on_destroy(bar: HWND) {
     // Bevel95's own notification icon (there while switched to Windows' taskbar) goes too.
     own_icon::hide(bar);
     with_app(|app| app.ours = false);
+    // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
+    // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
+    explorer::show_trays();
     tray::stop();
-    appbar::remove(bar);
+    // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
+    // limit); one that does not drops the appbar of this window when the window goes.
+    if explorer::first_window_answers() {
+        appbar::remove(bar);
+    } else {
+        log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
+    }
     // Put back, then looked at (a second at most): the exit line says what was found.
     let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);
@@ -5945,6 +6110,11 @@ fn on_destroy(bar: HWND) {
     // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
     // setting not taken) leaves it the restore, as the watchdog did before.
     let code = bevel_core::taskbar_watch::exit_code_after(restored);
+    // A busy Explorer (the record kept for want of an answer) at an ordinary exit: once the window
+    // is gone and the place given up, `run` waits a little for it (`wait_for_explorer_at_exit`).
+    // Not after a panic, nor while the session ends.
+    let ordinary = !bevel_winkit::panic::happened() && !with_app(|app| app.ending).unwrap_or(false);
+    EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary), Ordering::SeqCst);
     // The look the welcome was previewing is no longer shown to the programs once this bar ends as
     // a bar (Exit, Restart, `--restore`, an update, a panic's close): a process that stays for a
     // file job must not keep it published (the review of 2026-12-08, A1).
@@ -6255,7 +6425,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return 0;
             }
-            if let Some(index) = task_at(x, y) {
+            if let Some((index, shown)) = task_hit(x, y) {
                 with_app(|app| {
                     app.pressed = Some(index);
                     app.pressed_inside = true;
@@ -6268,7 +6438,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let windows = app.groups.get(index).map(|g| g.windows.clone()).unwrap_or_default();
                     // Where on the button it was pressed: that point stays under the pointer
                     // if it is dragged.
-                    let left = app.layout.as_ref().and_then(|l| l.tasks.get(index.checked_sub(l.first_task)?)).map_or(0, |r| r.x);
+                    let left = app.layout.as_ref().and_then(|l| l.tasks.get(shown.checked_sub(l.first_task)?)).map_or(0, |r| r.x);
                     let grab = app.bar_scale().old(x) - left;
                     app.press = Some(ButtonPress::new(windows, x, app.task_list.order().to_vec(), grab));
                     app.press_front = Some((seen, front_now));
@@ -6443,9 +6613,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return 0;
             }
-            let Some((index, press, from, count)) = with_app(|app| {
+            // The window in front as the press saw it is taken with the press, before the mouse is
+            // given back: ReleaseCapture sends WM_CAPTURECHANGED at once, which forgets it (an
+            // outside review of 2026-12-12, finding 26: the click then read the new front and could
+            // minimize the window it should have raised).
+            let Some((index, press, from, count, seen)) = with_app(|app| {
                 let index = app.pressed.take()?;
-                Some((index, app.press.take(), app.drag_from.take(), app.groups.len()))
+                Some((index, app.press.take(), app.drag_from.take(), app.groups.len(), app.press_front.take()))
             })
             .flatten() else {
                 // Nothing of the bar's was held: the mouse must not stay with the bar all the same.
@@ -6476,12 +6650,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                         static BACK: AtomicU32 = AtomicU32::new(0);
                         bevel_winkit::log::counted(&BACK, "task buttons: a press went past the drag threshold, the button stayed in its place: a click");
                     }
-                    click_task(bar, index);
+                    click_task(bar, index, seen);
                 }
                 // Let go elsewhere: nothing (the review of brief 90, R2).
-                Release::Nothing => {
-                    with_app(|app| app.press_front = None);
-                }
+                Release::Nothing => {}
             }
             return 0;
         }
@@ -6912,14 +7084,18 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if wparam != 0 {
                 // The session ends for certain: the stand-in goes first, so the setting is put
-                // back by Windows' taskbar itself and read back before the record goes.
+                // back by Windows' taskbar itself and read back before the record goes. The probe
+                // waits 1.5 s here, not 5 (Windows allows only a few seconds at this point).
                 tray::stop();
-                match explorer::restore() {
+                match explorer::restore_at_session_end() {
                     explorer::Restored::Kept { why, .. } => {
                         log(&format!("the session ends: the Windows taskbar's setting was not put back ({why:?}); the record stays for the next start"));
                     }
                     _ => log("the session ends: the Windows taskbar's setting is back"),
                 }
+                // A join of an open network under way is undone, as a keyed attempt's dialog
+                // undoes its own (an outside review of 2026-12-12, finding 19).
+                crate::key_dialog::end_open_joins("the session ends");
             } else {
                 with_app(|app| app.ending = false);
                 if ours() {
@@ -7035,6 +7211,45 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
 mod tests {
     use super::*;
 
+    /// An outside review of 2026-12-12, finding 26, in the order of the events: a task button
+    /// pressed while one of Bevel95's menus was in front (the press closes it, so the window seen in
+    /// front is none: `tasks::front_seen`); the front changes to the button's window before the
+    /// release; the release gives the mouse back (ReleaseCapture sends WM_CAPTURECHANGED at once,
+    /// which forgets `press_front`); then the click. Decided from what the press saw, the window
+    /// comes forward; decided from the front read after the capture went, it was minimized. The
+    /// release takes the snapshot with the press, before ReleaseCapture, and hands it to the click
+    /// (read in the source: the window procedure needs a live desktop).
+    #[test]
+    fn a_task_click_decides_from_the_front_its_press_saw() {
+        use bevel_core::tasks::{Click, ClickState, click, front_seen};
+        let seen = front_seen(Some(99), None, true);
+        let state = |front| ClickState { front, minimized: false, list_was_open: false };
+        assert_eq!(click(&[7], state(seen)), Click::Activate(7), "from the press's snapshot");
+        assert_eq!(click(&[7], state(Some(7))), Click::Minimize(7), "from the front read after the capture went");
+        let source = include_str!("bar.rs");
+        let release = source.split("WM_LBUTTONUP => {").nth(1).and_then(|s| s.split("WM_CAPTURECHANGED => {").next()).unwrap();
+        let taken = release.find("app.press_front.take()").expect("the release takes the snapshot");
+        let given_back = release[taken..].find("ReleaseCapture()").expect("then gives the mouse back");
+        assert!(given_back > 0);
+        assert!(release.contains("click_task(bar, index, seen)"), "the snapshot goes to the click");
+        let click_body = source.split("fn click_task(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(!click_body.contains("press_front"), "the click never reads what the capture's end may have cleared");
+    }
+
+    /// An outside review of 2026-12-12, finding 38: switching only XP's drawing way (upscaled or
+    /// exact) changes the bar's own flag (`luna`, which its task pictures read) and tells the open
+    /// programs, which read settings.txt again as at a change of look (`look::load` sets their
+    /// flag). Read in the source: the bar and the programs need a desktop.
+    #[test]
+    fn xps_drawing_way_reaches_the_bars_pictures_and_the_open_programs() {
+        let source = include_str!("bar.rs");
+        let branch = source.split("save_setting(\"xp_drawn\"").nth(1).and_then(|s| s.split("InvalidateRect").next()).unwrap();
+        assert!(branch.contains("bevel_core::luna::set_upscaled(up)"), "the bar's own flag");
+        assert!(branch.contains("kit::tell_programs_look_changed()"), "the open programs follow");
+        let look = include_str!("../../winkit/src/look.rs");
+        assert!(look.contains("bevel_core::luna::set_upscaled(settings.xp_upscaled)"), "a program's look sets it from settings.txt");
+    }
+
     /// `check_place`'s readings become the rule's facts unchanged, Explorer's answer and setting
     /// not yet asked; and only a look that would correct asks them (the review of 2026-12-08).
     #[test]
@@ -7141,6 +7356,34 @@ mod tests {
         let next = take_place(&name).expect("given up: the next bar takes it");
         // SAFETY: as above.
         unsafe { CloseHandle(next as windows_sys::Win32::Foundation::HANDLE) };
+    }
+
+    /// The wait for a busy Explorer at the bar's exit (the fourth round of the repairs after the
+    /// outside review of 2026-12-12, 2; the decision itself is `taskbar_record::wait_at_exit`'s test):
+    /// decided in `on_destroy` from its restore, never after a panic or while the session ends; made
+    /// only once the message loop has ended (the window gone) and AFTER the place was given up, so a
+    /// new bar, `--after` and `--restore` are not held by it; each restore in it under the guard.
+    #[test]
+    fn the_exit_waits_for_explorer_only_after_the_window_and_the_place_are_gone() {
+        let src = include_str!("bar.rs");
+        let end = &src[src.find("fn on_destroy(").unwrap()..src.find("unsafe extern \"system\" fn bar_proc(").unwrap()];
+        let (restore, decide, give_up) = (
+            end.find("let restored = explorer::restore();").unwrap(),
+            end.find("EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary)").unwrap(),
+            end.find("give_up_place();").unwrap(),
+        );
+        assert!(restore < decide && decide < give_up);
+        assert!(end.contains("let ordinary = !bevel_winkit::panic::happened() && !with_app(|app| app.ending).unwrap_or(false);"));
+        let run = &src[src.find("pub fn run() -> u32 {").unwrap()..src.find("fn wait_for_explorer_at_exit(").unwrap()];
+        let (lp, wait) = (run.find("while GetMessageW(").unwrap(), run.find("wait_for_explorer_at_exit(msg.wParam as u32)").unwrap());
+        assert!(lp < wait, "after the loop: the window is gone");
+        let waiting = &src[src.find("fn wait_for_explorer_at_exit(").unwrap()..];
+        let waiting = &waiting[..waiting.find("\n}\n").unwrap()];
+        assert!(waiting.contains("explorer::first_window_answers_soon, || explorer::restore_unless_a_bar_runs(PLACE_NAME)"));
+        assert!(waiting.contains("PeekMessageW") && !waiting.contains("explorer::restore()"), "messages handled; never the unguarded restore");
+        // The session's end restores in its own handler, which never comes here.
+        let session = &src[src.find("        WM_ENDSESSION => {").unwrap()..src.find("        WM_DESTROY => {").unwrap()];
+        assert!(!session.contains("EXIT_WAIT_DUE"));
     }
 
     /// settings.txt that cannot be read (UTF-16, as Notepad can save it) is kept byte for byte: the

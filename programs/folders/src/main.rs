@@ -340,6 +340,9 @@ enum StartedBy {
     LookChange,
 }
 
+/// How the reader of a tab brought to the front is started: by the person (`switch_tab`).
+const TAB_BROUGHT_FORWARD: StartedBy = StartedBy::Person;
+
 /// Whether a reader tells that its drive cannot be read: once, and only when the person's own
 /// doing started it (finding 1 of the review of 2026-11-23: a look change asked again).
 struct Unreadable {
@@ -1440,24 +1443,18 @@ fn title_from(era: Era, shows: &Shows, facts: &Facts) -> (String, Small) {
     }
 }
 
-/// `title_from` with the place read now, on the calling thread (the places menu and the address
-/// list, which a person opens in a window already shown).
+/// `title_from` with what is known of the place already (the places menu and the address list,
+/// which a person opens in a window already shown): the names kept when each place was read on
+/// a reading thread (`NAMES`), else the place's own name or a drive's letter. Nothing is asked of
+/// a drive here, on the window's thread (an outside review of 2026-12-12, finding 8: a drive root
+/// in Back's or Forward's list asked GetVolumeInformationW, and a network drive that is away held
+/// every window of the program for its timeout).
 fn title_of(era: Era, shows: &Shows) -> (String, Small) {
-    title_from(era, shows, &read_facts_names(shows))
-}
-
-/// Only the names `title_from` needs (no listing, no space). On a window's thread: no drive is
-/// asked whether it is locked (`drive_of(.., false)`).
-fn read_facts_names(shows: &Shows) -> Facts {
     let mut facts = known_facts(shows);
-    if let Shows::Folder(p) = shows {
-        let named = if p.parent().is_none() { Named { drive: drive_of(p, false), display: None } } else { Named { drive: None, display: shell::display_name(&p.to_string_lossy()) } };
-        facts.names.insert(shows.key(), named);
-        if facts.documents.is_none() {
-            facts.documents = shell::documents_folder();
-        }
+    if facts.documents.is_none() {
+        facts.documents = shell::documents_folder();
     }
-    facts
+    title_from(era, shows, &facts)
 }
 
 /// What the program was asked to open: My Computer's id, or a folder (a drive's root ends in "\").
@@ -1777,7 +1774,7 @@ fn bin_told(hwnd: HWND, outcome: recycle::Outcome, verb: bevel_core::folder::bin
     let message = match outcome {
         Outcome::Gone { asked, found } => {
             log(&format!("Recycle Bin: {verb:?} refused: {} of {asked} item(s) went elsewhere meanwhile", asked - found));
-            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
             Some(bin::gone_message(era, asked - found, verb))
         }
         Outcome::Failed(hr) if hr < 0 => Some(match verb {
@@ -1869,7 +1866,7 @@ fn ask_empty_of(hwnd: HWND, items: Vec<(String, String)>, by_keyboard: bool) {
                     if let recycle::EmptyAnswer::Changed(now) = answer
                         && kit::windows::<FolderHost>().contains(&hwnd)
                     {
-                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
                         ask_empty_of(hwnd, now, false);
                     }
                 },
@@ -4997,7 +4994,7 @@ fn new_tab(hwnd: HWND, shows: Shows) {
     let same = kit::with::<FolderHost, _>(|h| h.shows == shows).unwrap_or(false);
     if same {
         // The same place: a reader of its own (the one copied was stopped).
-        restart_reader(hwnd);
+        restart_reader(hwnd, StartedBy::LookChange);
     } else {
         IN_NEW_TAB.with(|t| t.set(true));
         navigate(hwnd, Some(shows.clone()), Go::New);
@@ -5020,8 +5017,10 @@ fn new_tab(hwnd: HWND, shows: Shows) {
 }
 
 /// A new window id and a reader for the place the tab in front shows (it came to the front),
-/// the title bar, the task button's picture and the tree following it.
-fn restart_reader(hwnd: HWND) {
+/// the title bar, the task button's picture and the tree following it. `by`: a tab the person
+/// brought to the front is their own doing (a drive that cannot be read says so, or Windows' unlock
+/// window comes); a reading again after a command or for a copied tab is not (said once already).
+fn restart_reader(hwnd: HWND, by: StartedBy) {
     let Some((era, _)) = the_look() else { return };
     let started = kit::with::<FolderHost, _>(|h| {
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
@@ -5052,7 +5051,7 @@ fn restart_reader(hwnd: HWND) {
     unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
     kit::set_program_icons::<FolderHost>(&icon, &icon);
     kit::update::<FolderHost>(|_| {});
-    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), StartedBy::LookChange);
+    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), by);
     // Its place's facts read again too: a reading that came while it was behind was dropped
     // (its id was another; the early review's finding 4). One reading out per tab and place.
     let tab = kit::with::<FolderHost, _>(|h| h.tab).unwrap_or(0);
@@ -5096,7 +5095,10 @@ fn switch_tab(hwnd: HWND, tab: u64) {
     .unwrap_or(false);
     if switched {
         front_changes(hwnd);
-        restart_reader(hwnd);
+        // The person's own doing: a drive that cannot be read (its earlier answer dropped while
+        // the tab was behind) is said again in this tab (an outside review of 2026-12-12, finding
+        // 30: classed as a look change, the tab came back empty without Retry or unlock).
+        restart_reader(hwnd, TAB_BROUGHT_FORWARD);
     }
 }
 
@@ -5765,6 +5767,13 @@ fn finish_rename(hwnd: HWND, by_keyboard: bool) {
         });
         return;
     };
+    // Another window's rename is asking its question now: this one waits, its box as it is with
+    // the name typed (an outside review of 2026-12-12, finding 29: the second question replaced
+    // the first, whose rename was left asking for ever).
+    if another_rename_asks(hwnd) {
+        log("folders: another window's rename is asking its question; this rename waits");
+        return;
+    }
     // A name that would be a path ("..\x", "C:\x", "a/b") or that Windows refuses: the look's
     // message, and the box opens again (the safety review of 2026-11-18, suspected 3).
     if bevel_core::rename_warning::bad_name(&typed) {
@@ -5826,6 +5835,14 @@ fn end_rename(hwnd: HWND) {
 static PENDING_RENAMED: Mutex<Vec<Renamed>> = Mutex::new(Vec::new());
 /// A finished rename: the window, the tab, the old id, the new id, the name shown.
 type Renamed = (usize, u64, String, String, String);
+
+/// Whether a rename question of another window than `hwnd` (one still open) waits for its answer,
+/// or any extension warning of this program does (a Properties window's).
+fn another_rename_asks(hwnd: HWND) -> bool {
+    let asking = ASKING.with(Cell::get);
+    let other = !asking.is_null() && asking != hwnd && kit::windows::<FolderHost>().contains(&asking);
+    other || confirm::rename_warning_waiting()
+}
 
 /// The extension warning's answer: Yes renames; No opens the box again (the look's rule).
 fn rename_answered(yes: bool) {
@@ -7030,6 +7047,21 @@ mod bin_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The titles in Back's and Forward's lists and the address list are made on the window's
+    /// thread from what is known already: nothing there asks a drive or the shell (an outside
+    /// review of 2026-12-12, finding 8: a network drive that was away held every window), and an
+    /// unread drive shows its letter.
+    #[test]
+    fn a_title_on_the_windows_thread_asks_no_drive() {
+        let text = include_str!("main.rs");
+        let body = text.split("fn title_of(").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
+        for asks in ["drive_of(", "display_name(", "GetVolumeInformationW", "read_facts("] {
+            assert!(!body.contains(asks), "title_of calls {asks}");
+        }
+        let (title, _) = super::title_of(bevel_core::theme::Era::Win98, &super::Shows::Folder(std::path::PathBuf::from("Q:\\")));
+        assert_eq!(title, "Q:\\");
+    }
+
     /// XP's task pane's file links go through the menus' own commands (Make a new folder, Rename,
     /// Delete as File's; the parent as Up); Move and Copy through the drops' move and copy.
     #[test]
@@ -7260,6 +7292,13 @@ mod tests {
         assert!(!again.tell());
         // Refresh afterwards is the person's doing again.
         assert!(Unreadable::new(StartedBy::Person).tell());
+        // A tab brought back to the front (its earlier answer dropped while it was behind) tells
+        // it again (an outside review of 2026-12-12, finding 30), and `switch_tab` starts its reader
+        // so (read in the source: a tab needs a window).
+        assert!(Unreadable::new(super::TAB_BROUGHT_FORWARD).tell());
+        let source = include_str!("main.rs");
+        let switch = source.split("fn switch_tab(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(switch.contains("restart_reader(hwnd, TAB_BROUGHT_FORWARD)"));
     }
 
     /// The look changed, then Refresh: what each earlier reader of the window still delivers (a

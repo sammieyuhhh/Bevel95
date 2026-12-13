@@ -155,9 +155,181 @@ pub fn identity(path: &Path) -> Option<Identity> {
     identity_of(&file)
 }
 
+impl Identity {
+    /// The same version of the same file: the same file (volume, number), size and last change.
+    pub fn same_version(&self, other: &Identity) -> bool {
+        (self.len, self.written, self.volume, self.index) == (other.len, other.written, other.volume, other.index)
+    }
+}
+
+/// The version a replace moved aside, compared with the one the save expected (`aside_is`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aside {
+    Expected,
+    /// Proven another: kept beside the name.
+    Changed,
+    /// It could not be read just now: never claimed as a change.
+    CannotTell,
+}
+
+/// The moved-aside version `aside` (its identity, and whether its volume keeps file numbers
+/// stable; None: it could not be read) against the `expected` one. Only a volume that keeps them
+/// (FILE_SUPPORTS_OPEN_BY_FILE_ID: NTFS, ReFS) has its file number compared: on FAT and exFAT (USB
+/// sticks, SD cards) the number is the directory entry's place, which the rename aside changes, so
+/// there size and time of last change decide (a review of round 1 of the repairs after an outside
+/// review of 2026-12-12: every save of an existing file there kept a copy and said it was changed).
+fn aside_is(expected: &Identity, aside: Option<(Identity, bool)>) -> Aside {
+    let Some((a, stable_ids)) = aside else { return Aside::CannotTell };
+    let same = (a.len, a.written) == (expected.len, expected.written) && (!stable_ids || (a.volume, a.index) == (expected.volume, expected.index));
+    if same { Aside::Expected } else { Aside::Changed }
+}
+
+/// FILE_SUPPORTS_OPEN_BY_FILE_ID (windows-sys has it under System::SystemServices).
+const SUPPORTS_FILE_IDS: u32 = 0x0100_0000;
+
+/// The moved-aside file's identity and whether its volume keeps file numbers stable; tried a few
+/// times (an antivirus may hold it a moment); None when it cannot be read.
+fn read_aside(path: &Path) -> Option<(Identity, bool)> {
+    for i in 0..5 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let Ok(file) = verbatim(path).and_then(std::fs::File::open) else { continue };
+        let Some(id) = identity_of(&file) else { continue };
+        let mut flags = 0u32;
+        // SAFETY: an open file's handle; only the flags are asked for.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW(
+                file.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0;
+        // Flags that cannot be read: the number is not trusted (size and time decide).
+        return Some((id, ok && flags & SUPPORTS_FILE_IDS != 0));
+    }
+    None
+}
+
+/// What a save that expects a version of the file found (`write_document_expecting`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Commit {
+    /// Saved; the identity of the file as saved, read back under the save's lock (None: it could
+    /// not be read back).
+    Saved(Option<Identity>),
+    /// Saved, but the file it replaced was not the version expected: another program changed it
+    /// at the last moment. That version is kept beside the name as `kept` (never cleared by
+    /// Bevel95), so nothing is lost; the person is to be told.
+    SavedBesideAChange { kept: String, stamp: Option<Identity> },
+    /// The file is no longer the version expected (changed or gone): nothing was written.
+    Changed,
+    /// Whether it changed cannot be told now (it cannot be read, or another save of it still
+    /// runs): nothing was written.
+    Unknown,
+    /// Refused or failed (`Refusal`); the document is as it was, or both copies are kept.
+    Refused(Refusal),
+}
+
+/// How long a save waits for another save of the same file (any Bevel95 program's) to finish.
+const SAVE_LOCK_WAIT: u32 = 20_000;
+
+/// A save's lock on one file, across all of Bevel95's programs (two Notepads saving the same
+/// file take turns), released when dropped.
+struct SaveLock(windows_sys::Win32::Foundation::HANDLE);
+
+impl SaveLock {
+    /// The lock for `target` (its long-path form, case ignored), waited for at most `wait` ms. None
+    /// when it was not had in time or Windows refused it.
+    fn take(target: &Path, wait: u32) -> Option<SaveLock> {
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        // FNV-1a of the name, lower case: the lock's name holds no part of the path.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for unit in target.as_os_str().to_string_lossy().to_lowercase().encode_utf16() {
+            h ^= u64::from(unit);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let name: Vec<u16> = format!("Local\\Bevel95.Saving.{h:016x}").encode_utf16().chain([0]).collect();
+        // SAFETY: a null-terminated name; the handle is closed by `Drop` (or below when not had).
+        unsafe {
+            let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if m.is_null() {
+                crate::log::log_win32("CreateMutexW(a save's lock)");
+                return None;
+            }
+            match WaitForSingleObject(m, wait) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Some(SaveLock(m)),
+                _ => {
+                    windows_sys::Win32::Foundation::CloseHandle(m);
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        // SAFETY: the mutex this lock holds, released and closed once.
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 /// Writes `bytes` as the whole of the person's document at `path` (the module's rules). On every
 /// refusal or failure the document is as it was.
 pub fn write_document(path: &Path, bytes: &[u8]) -> Result<(), Refusal> {
+    write_whole_document(path, bytes, None).map(|_| ())
+}
+
+/// `write_document` for a file that must still be the version `expected` (Notepad's Save: an
+/// outside review of 2026-12-12, finding 10: two Notepads saving the same file could both pass
+/// their check and the second write over the first's words). Every save of a file through here
+/// takes turns with every other (a lock across Bevel95's programs); the version is compared under
+/// that lock, right before the file is written; and the version ReplaceFileW moved aside is
+/// compared again after: a version changed by another program at the very last moment is kept
+/// beside the name (`Commit::SavedBesideAChange`), never deleted. The identity returned is read
+/// back under the lock, the version actually saved.
+pub fn write_document_expecting(path: &Path, bytes: &[u8], expected: Identity) -> Commit {
+    let Ok(target) = verbatim(path) else { return Commit::Refused(Refusal::Failed(None)) };
+    let Some(_lock) = SaveLock::take(&target, SAVE_LOCK_WAIT) else {
+        log("a save waited too long for another save of the same file; nothing was written");
+        return Commit::Unknown;
+    };
+    match identity(path) {
+        Some(now) if now.same_version(&expected) => {}
+        Some(_) => return Commit::Changed,
+        None if path.exists() => return Commit::Unknown,
+        None => return Commit::Changed,
+    }
+    match write_whole_document(path, bytes, Some(expected)) {
+        Ok(None) => Commit::Saved(read_back(path)),
+        Ok(Some(kept)) => Commit::SavedBesideAChange { kept, stamp: read_back(path) },
+        Err(r) => Commit::Refused(r),
+    }
+}
+
+/// The saved file's identity; an antivirus may hold the new file for a moment.
+fn read_back(path: &Path) -> Option<Identity> {
+    for _ in 0..5 {
+        if let Some(i) = identity(path) {
+            return Some(i);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    identity(path)
+}
+
+/// `write_document`; with `expected`, the version moved aside by the replace is kept when it is not
+/// that one (its file name is returned).
+fn write_whole_document(path: &Path, bytes: &[u8], expected: Option<Identity>) -> Result<Option<String>, Refusal> {
     if crate::log::not_known() {
         return Err(Refusal::Failed(None));
     }
@@ -196,7 +368,7 @@ pub fn write_document(path: &Path, bytes: &[u8]) -> Result<(), Refusal> {
         remove_or_say(&temp);
         return Err(Refusal::of(&e));
     }
-    let result = if exists { replace(&target, &temp, &dir, &short, &Windows) } else { move_new(&temp, &target) };
+    let result = if exists { replace(&target, &temp, &dir, &short, &Windows, expected) } else { move_new(&temp, &target).map(|()| None) };
     // The new words are kept when they are the only copy of them left (`Parted`).
     if matches!(result, Err(Refusal::Failed(_) | Refusal::ReadOnly | Refusal::SeveralNames | Refusal::BadName)) {
         remove_or_say(&temp);
@@ -211,6 +383,10 @@ trait Calls {
     fn replace_file(&self, target: &[u16], temp: &[u16], backup: &[u16]) -> Result<(), i32>;
     /// MoveFileExW without replacing anything.
     fn move_new(&self, from: &[u16], to: &[u16]) -> bool;
+    /// The moved-aside version's identity (`read_aside`).
+    fn read_aside(&self, path: &Path) -> Option<(Identity, bool)> {
+        read_aside(path)
+    }
 }
 
 struct Windows;
@@ -269,16 +445,34 @@ const TRIES: u32 = 25;
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// The existing `target` replaced by `temp` through `ReplaceFileW` (the old file moved to a backup
-/// name first, deleted after); `MoveFileExW` only where ReplaceFileW is not offered.
-fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Calls) -> Result<(), Refusal> {
+/// name first, deleted after); `MoveFileExW` only where ReplaceFileW is not offered. With
+/// `expected`, the backup is deleted only when it is that version; another is kept and its file name
+/// returned (`write_document_expecting`).
+fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Calls, expected: Option<Identity>) -> Result<Option<String>, Refusal> {
     let backup = dir.join(temp_name(short, OLD_MARK));
     let (w_target, w_temp, w_backup) = (wide(target), wide(temp), wide(&backup));
     let mut tries = 0;
     loop {
         let code = match calls.replace_file(&w_target, &w_temp, &w_backup) {
             Ok(()) => {
+                match expected.map(|e| aside_is(&e, calls.read_aside(&backup))) {
+                    Some(Aside::Changed) if backup.exists() => {
+                        log("a save found the file changed by another program at the last moment; that version is kept beside it (.bevel95-old-...tmp)");
+                        return Ok(Some(backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    }
+                    // Not proven changed and not proven the same (a review of round 2 of the repairs
+                    // after an outside review of 2026-12-12: it was deleted): no claim of a change,
+                    // and no deletion either. It stays beside the document under its `-old-` name,
+                    // which Bevel95 never clears; the person sees nothing, the log says so without
+                    // the name (the log's rule).
+                    Some(Aside::CannotTell) => {
+                        log("a save could not read the version it moved aside just now; it is not counted as changed, and it is kept beside the document (.bevel95-old-...tmp)");
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
                 remove_or_say(&backup);
-                return Ok(());
+                return Ok(None);
             }
             Err(code) => code,
         };
@@ -288,9 +482,10 @@ fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Call
                 tries += 1;
                 std::thread::sleep(PAUSE);
             }
-            // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED: the file system offers no replace.
+            // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED: the file system offers no replace (the
+            // version was compared just before, under the save's lock).
             1 | 50 => {
-                return move_over(temp, target);
+                return move_over(temp, target).map(|()| None);
             }
             // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: the old file is under the backup name, the new one
             // under its temporary name: the old one goes back. If it cannot (another program made a
@@ -304,7 +499,7 @@ fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Call
                 }
                 if calls.move_new(&w_temp, &w_target) {
                     log("a save could not put the old file back; the new words went under the name, the old copy is kept beside it (.bevel95-old-...tmp)");
-                    return Ok(());
+                    return Ok(None);
                 }
                 log("a save could put neither the old file back nor the new one in place; both are kept beside the name");
                 let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -414,6 +609,33 @@ mod tests {
     use super::*;
     use std::fs;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW};
+
+    /// The version a replace moved aside (a review of round 1 of the repairs after an outside
+    /// review of 2026-12-12): on FAT and exFAT the rename aside gives the old file another number,
+    /// so there only size and time decide; on NTFS and ReFS the number counts too; a version that
+    /// cannot be read just now is never claimed as changed. No FAT volume can be made here without
+    /// elevation: the volume's kind is the input.
+    #[test]
+    fn the_version_moved_aside_is_judged_by_what_its_volume_keeps() {
+        let expected = Identity { len: 10, written: 500, volume: 7, index: 41, links: 1 };
+        let renumbered = Identity { index: 99, ..expected };
+        assert_eq!(aside_is(&expected, Some((renumbered, false))), Aside::Expected, "FAT: a new number alone is no change");
+        assert_eq!(aside_is(&expected, Some((renumbered, true))), Aside::Changed, "NTFS: another file");
+        assert_eq!(aside_is(&expected, Some((expected, true))), Aside::Expected);
+        for stable in [false, true] {
+            assert_eq!(aside_is(&expected, Some((Identity { written: 501, ..expected }, stable))), Aside::Changed, "written again");
+            assert_eq!(aside_is(&expected, Some((Identity { len: 11, ..renumbered }, stable))), Aside::Changed, "another size");
+        }
+        assert_eq!(aside_is(&expected, None), Aside::CannotTell, "not readable just now: no claim");
+        // This disk (the scratch folder's) answers its kind; a file of it is read with its flags.
+        let dir = std::env::temp_dir().join(format!("bevel95-aside-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("aside.bin");
+        fs::write(&f, b"x").unwrap();
+        assert!(read_aside(&f).is_some());
+        assert!(read_aside(&dir.join("none.bin")).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bevel95-document-{name}-{}", std::process::id()));
@@ -614,14 +836,104 @@ mod tests {
         assert!(words.contains("nothing is under that name now") && words.contains(&old) && words.contains(&new));
     }
 
+    /// Windows' own calls, except that the moved-aside version cannot be read (an antivirus holding
+    /// it, a stick pulled at that moment).
+    struct AsideUnreadable;
+
+    impl Calls for AsideUnreadable {
+        fn replace_file(&self, target: &[u16], temp: &[u16], backup: &[u16]) -> Result<(), i32> {
+            Windows.replace_file(target, temp, backup)
+        }
+        fn move_new(&self, from: &[u16], to: &[u16]) -> bool {
+            Windows.move_new(from, to)
+        }
+        fn read_aside(&self, _: &Path) -> Option<(Identity, bool)> {
+            None
+        }
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: a version moved
+    /// aside that could not be read was deleted although it was never proven to be the one expected.
+    /// Now it is kept beside the document under its `-old-` name (never cleared by Bevel95), and the
+    /// save is not reported as a change; when it can be read and is the one expected, it goes.
+    #[test]
+    fn a_version_moved_aside_that_cannot_be_read_is_kept() {
+        let dir = scratch("aside-unread");
+        let doc = dir.join("letter.text");
+        fs::write(&doc, b"old words").unwrap();
+        let expected = identity(&doc).unwrap();
+        let (temp, mut f) = new_temp(&dir, "letter.text", SAVE_MARK).unwrap();
+        f.write_all(b"new words").unwrap();
+        drop(f);
+        assert_eq!(replace(&doc, &temp, &dir, "letter.text", &AsideUnreadable, Some(expected)), Ok(None), "no claim of a change");
+        assert_eq!(fs::read(&doc).unwrap(), b"new words");
+        let left = names(&dir);
+        assert_eq!(left.len(), 2, "{left:?}");
+        let aside = left.iter().find(|n| n.contains(OLD_MARK)).expect("the version moved aside is kept");
+        assert_eq!(fs::read(dir.join(aside)).unwrap(), b"old words");
+        assert!(!may_clear(aside, &dir, &|_| false), "and never cleared by a later save");
+        // Readable and the one expected: it goes, as before.
+        fs::remove_file(dir.join(aside)).unwrap();
+        let expected = identity(&doc).unwrap();
+        let (temp, mut f) = new_temp(&dir, "letter.text", SAVE_MARK).unwrap();
+        f.write_all(b"newer words").unwrap();
+        drop(f);
+        assert_eq!(replace(&doc, &temp, &dir, "letter.text", &Windows, Some(expected)), Ok(None));
+        assert_eq!(names(&dir), vec!["letter.text"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// `write_document`'s tail with a scripted Windows: the temporary file goes only when the new
     /// words are not the last copy of them.
     fn replace_with_cleanup(doc: &Path, temp: &Path, dir: &Path, calls: &dyn Calls) -> Result<(), Refusal> {
-        let r = replace(doc, temp, dir, "letter.text", calls);
+        let r = replace(doc, temp, dir, "letter.text", calls, None).map(|_| ());
         if matches!(r, Err(Refusal::Failed(_))) {
             remove_or_say(temp);
         }
         r
+    }
+
+    /// An outside review of 2026-12-12, finding 10: a save that expects a version writes only over
+    /// that version; a file changed since is not written; two saves of one file take turns (the
+    /// lock); and the version moved aside by the replace is kept when another program changed the
+    /// file at the very last moment (here: the expected version given is not the one on the disk
+    /// when the replace runs, as after a change between the check and the replace).
+    #[test]
+    fn a_save_writes_only_over_the_version_it_expects_and_keeps_any_other() {
+        let dir = scratch("expecting");
+        let p = dir.join("n.text");
+        fs::write(&p, b"read by Notepad").unwrap();
+        let read = identity(&p).unwrap();
+        let Commit::Saved(Some(saved)) = write_document_expecting(&p, b"first save", read) else { panic!("the version expected: saved") };
+        assert_eq!(fs::read(&p).unwrap(), b"first save");
+        assert_eq!(names(&dir), vec!["n.text"], "the version replaced was the one expected: no copy kept");
+        assert_eq!(Some(saved), identity(&p), "the identity of what was saved");
+        // A second Notepad still holding the first version: refused, the first save's words stay.
+        assert_eq!(write_document_expecting(&p, b"second save", read), Commit::Changed);
+        assert_eq!(fs::read(&p).unwrap(), b"first save");
+        // Gone since: refused.
+        let gone = dir.join("gone.text");
+        assert_eq!(write_document_expecting(&gone, b"x", read), Commit::Changed);
+        assert!(!gone.exists());
+        // Another save of the same file holds the lock: this one waits, then says it cannot tell.
+        let held = SaveLock::take(&verbatim(&p).unwrap(), 0).unwrap();
+        let other = std::thread::spawn({
+            let p = p.clone();
+            move || SaveLock::take(&verbatim(&p).unwrap(), 50).is_some()
+        });
+        assert!(!other.join().unwrap(), "the same file's lock is taken in turn");
+        drop(held);
+        assert!(SaveLock::take(&verbatim(&p).unwrap(), 0).is_some(), "and free again");
+        // The replace's own look at what it moved aside: not the version expected, so kept.
+        let (temp, mut f) = new_temp(&dir, "n.text", SAVE_MARK).unwrap();
+        f.write_all(b"third save").unwrap();
+        drop(f);
+        let kept = replace(&verbatim(&p).unwrap(), &temp, &verbatim(&dir).unwrap(), "n.text", &Windows, Some(read)).unwrap();
+        let kept = kept.expect("another version than expected was replaced: kept");
+        assert!(kept.contains(OLD_MARK));
+        assert_eq!(fs::read(dir.join(&kept)).unwrap(), b"first save", "the other program's words are kept");
+        assert_eq!(fs::read(&p).unwrap(), b"third save");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

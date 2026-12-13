@@ -220,13 +220,27 @@ pub fn copy_to() {
     let Some(bytes) = kit::with::<Paint, _>(|p| p.form.selection_content().map(|s| bmp::write24(&s))).flatten() else { return };
     let Some(ask) = ask("Copy To", &file::SAVE_KINDS, "", Some("bmp")) else { return };
     hold(true);
-    let started = off_thread::run("paint copy-to window", move || file_window::save(&ask), move |chosen| {
-        let Some(path) = chosen else { return hold(false) };
+    // As Save As: an existing file that is not a bitmap (or cannot be read to tell) is never written
+    // over with one (an outside review of 2026-12-12, finding 16: Copy To wrote a bitmap into any
+    // file the person confirmed, a photo among them). Read on the window's thread of its own.
+    let work = move || {
+        file_window::save(&ask).map(|p| {
+            let other = not_a_bitmap(Path::new(&p));
+            (p, other)
+        })
+    };
+    let started = off_thread::run("paint copy-to window", work, move |chosen| {
+        let Some((path, other)) = chosen else { return hold(false) };
         // The window's path exactly as it gave it (it added ".bmp" itself and asked before a file
         // that exists); a name Windows cannot keep is refused (the review of 2026-12-01, 6).
         if document::bad_name(&path) {
             hold(false);
             return message(&file::bad_name(&path));
+        }
+        if let Some(words) = refusal(other, &path) {
+            hold(false);
+            log("Paint: Copy To onto an existing file that is not a bitmap (or cannot be read just now) was refused");
+            return message(&words);
         }
         let writing = path.clone();
         let started = off_thread::run(
@@ -340,13 +354,15 @@ pub fn save_as(after: Option<After>) {
             message(&file::bad_name(&path));
         }
         // An existing file of another kind (a photo's own name typed in): a bitmap is not written
-        // into it (the review of 2026-12-02, finding 12).
-        Some((path, true)) => {
-            hold(false);
-            log("Paint: Save As onto an existing file that is not a bitmap was refused");
-            message(&other_kind_words(&path));
-        }
-        Some((path, false)) => write(path, after),
+        // into it (the review of 2026-12-02, finding 12); one that cannot be read just now neither.
+        Some((path, target)) => match refusal(target, &path) {
+            Some(words) => {
+                hold(false);
+                log("Paint: Save As onto an existing file that is not a bitmap (or cannot be read just now) was refused");
+                message(&words);
+            }
+            None => write(path, after),
+        },
         None => hold(false),
     });
     if !started {
@@ -354,15 +370,55 @@ pub fn save_as(after: Option<After>) {
     }
 }
 
-/// Whether `path` is an existing file that is not a bitmap: its name does not end in .bmp or .dib,
-/// or its first bytes are not a bitmap's ("BM"), as Open judges a file by its bytes.
-fn not_a_bitmap(path: &Path) -> bool {
+/// What is at `path`: nothing, a bitmap, or a file that is not one: its name does not end in .bmp or .dib,
+/// or its first bytes are not a bitmap's ("BM"), as Open judges a file by its bytes. A file that
+/// exists but cannot be opened to tell is never written over on a guess, and is its own answer
+/// (`Target::CannotTell`); only a missing file is free (an outside review of 2026-12-12, finding 16).
+fn not_a_bitmap(path: &Path) -> Target {
     use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    if path.is_dir() {
+        return Target::OtherKind;
+    }
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Target::Free,
+        // Held by another program just now (or not readable): never written over on a guess, and
+        // said so truly (a review of round 1 of the repairs after an outside review of 2026-12-12).
+        Err(_) => return Target::CannotTell,
+    };
     let named = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bmp") || e.eq_ignore_ascii_case("dib"));
     let mut head = [0u8; 2];
     let bitmap = f.read_exact(&mut head).is_ok() && &head == b"BM";
-    !named || !bitmap
+    if named && bitmap { Target::Bitmap } else { Target::OtherKind }
+}
+
+/// What Save As and Copy To find at the chosen name (`not_a_bitmap`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// No file there.
+    Free,
+    /// A bitmap: written over (Windows' Save As window asked first).
+    Bitmap,
+    /// A file of another kind, or a folder: never written over.
+    OtherKind,
+    /// A file that cannot be opened to tell just now (another program holds it): not written.
+    CannotTell,
+}
+
+/// What Paint says when the chosen file cannot be read to tell what it is (Bevel95's words,
+/// PROVISIONAL).
+fn cannot_tell_words(path: &str) -> String {
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("Paint cannot read {name} just now (another program may have it open), so it cannot tell whether it is a bitmap and does not write over it.\n\nTry again in a moment, or save the picture under another name.")
+}
+
+/// The refusal's words for `target` at `path`, or None when Paint may write there.
+fn refusal(target: Target, path: &str) -> Option<String> {
+    match target {
+        Target::Free | Target::Bitmap => None,
+        Target::OtherKind => Some(other_kind_words(path)),
+        Target::CannotTell => Some(cannot_tell_words(path)),
+    }
 }
 
 /// What Paint says when Save As names an existing file of another kind (Bevel95's words).
@@ -470,14 +526,38 @@ mod tests {
             std::fs::write(&p, bytes).unwrap();
             p
         };
-        assert!(!not_a_bitmap(&dir.join("new.bmp")), "a new name");
-        assert!(!not_a_bitmap(&dir.join("new.jpg")), "a new name of any kind");
-        assert!(!not_a_bitmap(&file("old.bmp", b"BM rest")));
-        assert!(!not_a_bitmap(&file("old.DIB", b"BM rest")));
-        assert!(not_a_bitmap(&file("holiday.jpg", b"\xFF\xD8\xFF")));
-        assert!(not_a_bitmap(&file("photo.bmp", b"\xFF\xD8\xFF")), "a JPEG named .bmp: judged by its bytes");
-        assert!(not_a_bitmap(&file("odd.jpg", b"BM rest")), "a .jpg name is never written as a bitmap");
+        assert_eq!(not_a_bitmap(&dir.join("new.bmp")), Target::Free, "a new name");
+        assert_eq!(not_a_bitmap(&dir.join("new.jpg")), Target::Free, "a new name of any kind");
+        assert_eq!(not_a_bitmap(&file("old.bmp", b"BM rest")), Target::Bitmap);
+        assert_eq!(not_a_bitmap(&file("old.DIB", b"BM rest")), Target::Bitmap);
+        assert_eq!(not_a_bitmap(&file("holiday.jpg", b"\xFF\xD8\xFF")), Target::OtherKind);
+        assert_eq!(not_a_bitmap(&file("photo.bmp", b"\xFF\xD8\xFF")), Target::OtherKind, "a JPEG named .bmp: judged by its bytes");
+        assert_eq!(not_a_bitmap(&file("odd.jpg", b"BM rest")), Target::OtherKind, "a .jpg name is never written as a bitmap");
         assert!(other_kind_words("C:\\x\\holiday.jpg").contains("holiday.bmp"));
+        // An outside review of 2026-12-12, finding 16 (the check Copy To now shares): a file that
+        // exists but cannot be opened to tell is never taken for a free name.
+        let held = file("held.bmp", b"BM rest");
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+            assert_eq!(not_a_bitmap(&held), Target::CannotTell, "held by another program: not known, not written over");
+            // Said truly (a review of round 1 of the repairs after an outside review of
+            // 2026-12-12): not "a file of another kind".
+            let words = refusal(Target::CannotTell, &held.to_string_lossy()).unwrap();
+            assert!(words.contains("cannot read held.bmp just now") && !words.contains("another kind"));
+        }
+        assert_eq!(not_a_bitmap(&held), Target::Bitmap);
+        assert_eq!(not_a_bitmap(&dir), Target::OtherKind, "a folder");
+        assert_eq!(refusal(Target::Bitmap, "x.bmp"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copy To takes the same check as Save As before it writes a selection (the source: its work
+    /// asks `not_a_bitmap` and refuses with the same words).
+    #[test]
+    fn copy_to_writes_only_over_a_bitmap() {
+        let text = include_str!("files.rs");
+        let body = text.split("pub fn copy_to()").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
+        assert!(body.contains("not_a_bitmap(") && body.contains("refusal(other, &path)"));
     }
 }
