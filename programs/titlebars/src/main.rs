@@ -202,6 +202,10 @@ fn tick() {
                 }
                 // Directly above its window, below whatever is in front of it.
                 let above = GetWindow(target, GW_HWNDPREV);
+                let mut above = above;
+                while ours.contains(&above) {
+                    above = GetWindow(above, GW_HWNDPREV);
+                }
                 let after = if !above.is_null() {
                     above
                 } else if ex & WS_EX_TOPMOST != 0 {
@@ -209,8 +213,7 @@ fn tick() {
                 } else {
                     HWND_TOP
                 };
-                let height = entry.fb.as_ref().map_or(0, |f| f.height) * entry.scale;
-                SetWindowPos(entry.hwnd, after, r.left, r.top, r.right - r.left, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(entry.hwnd, after, r.left, r.top, r.right - r.left, real, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
             o.retain(|&target, v| {
                 let keep = live.contains(&target);
@@ -244,10 +247,15 @@ fn hit(o: &Overlay, lp: LPARAM) -> Option<TitleButton> {
     let x = i32::from(lp as u16 as i16) / o.scale;
     let y = i32::from((lp >> 16) as u16 as i16) / o.scale;
     let width = o.fb.as_ref()?.width;
-    o.shown.iter().filter(|&&(_, enabled)| enabled).map(|&(b, _)| b).find(|&b| {
+    o.shown.iter().map(|&(b, _)| b).find(|&b| {
         let r = button_rect(width, o.sizable, o.maximized, b);
         x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
     })
+}
+
+fn hit_enabled(o: &Overlay, lp: LPARAM) -> Option<TitleButton> {
+    let button = hit(o, lp)?;
+    o.shown.iter().any(|&(b, enabled)| b == button && enabled).then_some(button)
 }
 
 fn command(target: HWND, sc: u32) {
@@ -268,26 +276,32 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             WM_LBUTTONDOWN => {
-                let button = OVERLAYS.with(|o| {
+                let (button, occupied) = OVERLAYS.with(|o| {
                     let mut o = o.borrow_mut();
                     let v = o.get_mut(&id)?;
-                    v.pressed = hit(v, lp);
+                    let occupied = hit(v, lp).is_some();
+                    v.pressed = hit_enabled(v, lp);
                     v.key.clear();
-                    v.pressed
+                    (v.pressed, occupied)
                 });
-                if button.is_none() {
+                if !occupied && button.is_none() {
                     SetForegroundWindow(target);
                     command(target, SC_MOVE | HTCAPTION);
                 }
             }
-            WM_LBUTTONDBLCLK => command(target, zoom_command(target)),
+            WM_LBUTTONDBLCLK => {
+                let occupied = OVERLAYS.with(|o| o.borrow().get(&id).and_then(|v| hit(v, lp)).is_some());
+                if !occupied {
+                    command(target, zoom_command(target));
+                }
+            }
             WM_LBUTTONUP => {
                 let button = OVERLAYS.with(|o| {
                     let mut o = o.borrow_mut();
                     let v = o.get_mut(&id)?;
                     let down = v.pressed.take();
                     v.key.clear();
-                    down.filter(|&b| hit(v, lp) == Some(b))
+                    down.filter(|&b| hit_enabled(v, lp) == Some(b))
                 });
                 match button {
                     Some(TitleButton::Minimize) => command(target, SC_MINIMIZE),
@@ -304,6 +318,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let o = o.borrow();
                     let Some(v) = o.get(&id) else { return };
                     let Some(fb) = &v.fb else { return };
+                    let mut client: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
                     let mut info: BITMAPINFO = std::mem::zeroed();
                     info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
                     info.bmiHeader.biWidth = fb.width;
@@ -311,7 +327,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     info.bmiHeader.biPlanes = 1;
                     info.bmiHeader.biBitCount = 32;
                     SetStretchBltMode(dc, COLORONCOLOR);
-                    StretchDIBits(dc, 0, 0, fb.width * v.scale, fb.height * v.scale, 0, 0, fb.width, fb.height, fb.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
+                    StretchDIBits(dc, 0, 0, client.right, client.bottom, 0, 0, fb.width, fb.height, fb.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
                 });
                 EndPaint(hwnd, &ps);
             }
