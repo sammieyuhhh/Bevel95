@@ -1,4 +1,4 @@
-//! Prototype: draws Bevel95's classic title bar over each window's own one.
+//! Prototype: draws Bevel95's title bar over each window's own one.
 //! No injection: every bar is a separate no-activate window that sits just above its window.
 //! Usage: titlebars.exe [scale]   (whole number; without one, Bevel95's own size). Exit from Task Manager.
 #![windows_subsystem = "windows"]
@@ -15,6 +15,7 @@ use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// One window's bar.
@@ -23,9 +24,12 @@ struct Overlay {
     fb: Option<Framebuffer>,
     scale: i32,
     shown: Vec<(TitleButton, bool)>,
+    xp: bool,
     sizable: bool,
     maximized: bool,
     pressed: Option<TitleButton>,
+    /// Delay caption dragging until the pointer crosses the system threshold, preserving double-clicks.
+    drag_origin: Option<POINT>,
     /// What the picture was made from; it is made again when this changes.
     key: String,
 }
@@ -88,10 +92,45 @@ fn button_rect(width: i32, sizable: bool, maximized: bool, b: TitleButton) -> Re
     if sizable { window::sizable_button_rect(width, maximized, b) } else { window::title_button_rect(width, b) }
 }
 
+fn luna_kind(sizable: bool, maximized: bool) -> bevel_core::luna::Kind {
+    if maximized {
+        bevel_core::luna::Kind::Maximized
+    } else if sizable {
+        bevel_core::luna::Kind::Sizable
+    } else {
+        bevel_core::luna::Kind::Fixed
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_caption(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, era: bevel_core::theme::Era, title: &str, icon: Option<&Icon>, shown: &[(TitleButton, bool)], pressed: Option<TitleButton>, sizable: bool, maximized: bool, active: bool) {
     let c = &theme.colors;
     let frame = if !sizable { FRAME } else { window::sizable_border(maximized) };
+    if theme.bar_style == bevel_core::theme::BarStyle::Xp {
+        let kind = luna_kind(sizable, maximized);
+        let buttons = shown
+            .iter()
+            .map(|&(button, enabled)| ButtonLook {
+                button,
+                rect: window::title_button_rect(fb.width, button),
+                pressed: pressed == Some(button) && enabled,
+                enabled,
+            })
+            .collect();
+        let icon = bevel_core::icons::program_group(era);
+        fb.fill(Rect::new(0, 0, fb.width, fb.height), c.face);
+        let record = bevel_core::luna::Record {
+            kind,
+            title: title.to_string(),
+            icon: (!shown.is_empty()).then_some(icon),
+            active,
+            buttons,
+            size: (fb.width, fb.height),
+            menu_bar: None,
+        };
+        bevel_core::luna::paint(fb, &record, None, &fonts.regular);
+        return;
+    }
     let outer = Rect::new(0, 0, fb.width, fb.height);
     fb.fill(outer, c.face);
     if !maximized {
@@ -163,9 +202,11 @@ fn tick() {
                     fb: None,
                     scale: 1,
                     shown: Vec::new(),
+                    xp: false,
                     sizable: true,
                     maximized: false,
                     pressed: None,
+                    drag_origin: None,
                     key: String::new(),
                 });
                 let style = GetWindowLongW(target, GWL_STYLE) as u32;
@@ -177,7 +218,12 @@ fn tick() {
                 // and plain face color below the classic bar when that is shorter.
                 let base = BASE.get();
                 let base = if base > 0 { base } else { look.scale.ceil() };
-                let s = base.min((real / (frame + CAPTION_H)).max(1));
+                let caption_h = if look.theme.bar_style == bevel_core::theme::BarStyle::Xp {
+                    luna_kind(sizable, maximized).caption_h()
+                } else {
+                    frame + CAPTION_H
+                };
+                let s = base.min((real / caption_h).max(1));
                 let mut text = [0u16; 256];
                 let n = GetWindowTextW(target, text.as_mut_ptr(), 256).max(0) as usize;
                 let title = String::from_utf16_lossy(&text[..n]);
@@ -187,9 +233,10 @@ fn tick() {
                     entry.scale = s;
                     entry.sizable = sizable;
                     entry.maximized = maximized;
+                    entry.xp = look.theme.bar_style == bevel_core::theme::BarStyle::Xp;
                     entry.shown = buttons_for(style, ex);
                     let width = (r.right - r.left + s - 1) / s;
-                    let height = ((real + s - 1) / s).max(frame + CAPTION_H);
+                    let height = ((real + s - 1) / s).max(caption_h);
                     let mut fb = Framebuffer::new(width, height, look.theme.colors.face);
                     let fonts = Fonts { regular: &look.regular, bold: &look.bold };
                     // 95 and 98 dialogs have no icon; so do windows without a system menu.
@@ -247,9 +294,14 @@ fn hit(o: &Overlay, lp: LPARAM) -> Option<TitleButton> {
     let x = i32::from(lp as u16 as i16) / o.scale;
     let y = i32::from((lp >> 16) as u16 as i16) / o.scale;
     let width = o.fb.as_ref()?.width;
-    o.shown.iter().map(|&(b, _)| b).find(|&b| {
-        let r = button_rect(width, o.sizable, o.maximized, b);
-        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+    o.shown.iter().enumerate().find_map(|(index, &(b, _))| {
+        let r = if o.xp {
+            let kind = luna_kind(o.sizable, o.maximized);
+            bevel_core::luna::button_rect(kind, width, o.shown.len() as i32 - 1 - index as i32)
+        } else {
+            button_rect(width, o.sizable, o.maximized, b)
+        };
+        (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).then_some(b)
     })
 }
 
@@ -276,23 +328,54 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             WM_LBUTTONDOWN => {
-                let (button, occupied) = OVERLAYS.with(|o| {
+                let occupied = OVERLAYS.with(|o| {
                     let mut o = o.borrow_mut();
                     let v = o.get_mut(&id)?;
                     let occupied = hit(v, lp).is_some();
                     v.pressed = hit_enabled(v, lp);
+                    v.drag_origin = if occupied {
+                        None
+                    } else {
+                        let mut point = POINT { x: 0, y: 0 };
+                        (GetCursorPos(&mut point) != 0).then_some(point)
+                    };
                     v.key.clear();
-                    (v.pressed, occupied)
+                    occupied
                 });
-                if !occupied && button.is_none() {
+                SetCapture(hwnd);
+                if !occupied {
                     SetForegroundWindow(target);
-                    command(target, SC_MOVE | HTCAPTION);
                 }
             }
             WM_LBUTTONDBLCLK => {
                 let occupied = OVERLAYS.with(|o| o.borrow().get(&id).and_then(|v| hit(v, lp)).is_some());
                 if !occupied {
+                    OVERLAYS.with(|o| {
+                        if let Some(v) = o.borrow_mut().get_mut(&id) {
+                            v.drag_origin = None;
+                        }
+                    });
+                    ReleaseCapture();
                     command(target, zoom_command(target));
+                }
+            }
+            WM_MOUSEMOVE => {
+                let origin = OVERLAYS.with(|o| o.borrow().get(&id).and_then(|v| v.drag_origin));
+                if let Some(origin) = origin {
+                    let mut point = POINT { x: 0, y: 0 };
+                    if GetCursorPos(&mut point) != 0
+                        && ((point.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG)
+                            || (point.y - origin.y).abs() >= GetSystemMetrics(SM_CYDRAG))
+                    {
+                        OVERLAYS.with(|o| {
+                            if let Some(v) = o.borrow_mut().get_mut(&id) {
+                                v.drag_origin = None;
+                            }
+                        });
+                        ReleaseCapture();
+                        SetForegroundWindow(target);
+                        command(target, SC_MOVE | HTCAPTION);
+                    }
                 }
             }
             WM_LBUTTONUP => {
@@ -300,9 +383,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let mut o = o.borrow_mut();
                     let v = o.get_mut(&id)?;
                     let down = v.pressed.take();
+                    v.drag_origin = None;
                     v.key.clear();
                     down.filter(|&b| hit_enabled(v, lp) == Some(b))
                 });
+                ReleaseCapture();
                 match button {
                     Some(TitleButton::Minimize) => command(target, SC_MINIMIZE),
                     Some(TitleButton::Maximize) => command(target, zoom_command(target)),
