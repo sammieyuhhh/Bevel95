@@ -573,6 +573,18 @@ pub fn first_window_answers_soon() -> bool {
     first_answers_of(TRAY_CLASS, LOOK_WAITS)
 }
 
+/// Whether the first "Shell_TrayWnd" answers within `waits` (appbar.rs chooses them per call:
+/// `RESTORE_WAITS` before a reservation or the strip given back, `LOOK_WAITS` before a move).
+pub fn first_window_answers_within(waits: Waits) -> bool {
+    first_answers_of(TRAY_CLASS, waits)
+}
+
+/// The same probe on the first window of a made-up class (appbar.rs's tests: never the taskbar).
+#[cfg(test)]
+pub(crate) fn first_of_class_answers(class: &str, waits: Waits) -> bool {
+    first_answers_of(class, waits)
+}
+
 /// One more restore at the bar's exit, after it gave up its place (`bar::wait_for_explorer_at_exit`):
 /// only WITH the record's lock (not had within `RECORD_WAIT`: `Again::Busy`, nothing done) and only
 /// while no bar holds `place`, asked under the lock (`Again::NewBar`, nothing done: a new bar started
@@ -1152,27 +1164,31 @@ mod tests {
         assert_eq!(calls, 5, "a new direct ask of the setting: give it a proof first and count it here");
     }
 
-    /// The bar's own end and the panic hook (a review of round 2 of the repairs after an outside
-    /// review of 2026-12-12): Windows' taskbar is shown before anything waits on Explorer, and the
-    /// strip is asked back (ABM_REMOVE, no limit of its own) only of a first window that answered.
-    /// A busy Explorer is waited for up to 5 s (`RESTORE_WAITS`), not 1 s.
+    /// The bar's own end, the could-not-start box and the panic hook (a review of round 2 of the
+    /// repairs after an outside review of 2026-12-12): the ORDER is the core's `give_back`, tested
+    /// by behaviour there (`the_give_back_shows_first_and_asks_only_an_answering_taskbar`), and no
+    /// ABM_REMOVE ever reaches a taskbar that did not answer just before (`appbar::tests::
+    /// no_appbar_call_reaches_a_taskbar_that_does_not_answer`). What stays a look at the source
+    /// (the fifth round replaced the order's text check by those two): these paths go through
+    /// `give_back` with the bar's own calls, and a busy Explorer is waited for up to 5 s.
     #[test]
     fn the_bars_end_shows_the_taskbar_first_and_waits_on_nothing_unproven() {
         let bar = include_str!("bar.rs");
         let end = body_of(bar, "fn on_destroy(");
-        let (shown, stop, proof, remove, restore) = (
-            end.find("explorer::show_trays()").unwrap(),
-            end.find("tray::stop()").unwrap(),
-            end.find("explorer::first_window_answers()").unwrap(),
-            end.find("appbar::remove(bar)").unwrap(),
-            end.find("explorer::restore()").unwrap(),
-        );
-        assert!(shown < stop && stop < proof && proof < remove && remove < restore);
+        assert!(end.contains("taskbar_record::give_back(\n        explorer::show_trays,\n        tray::stop,\n        explorer::first_window_answers,"), "{end}");
         let main = include_str!("main.rs");
         let hook = body_of(main, "fn install_panic_hook(");
-        assert_eq!(hook.matches("appbar::remove(").count(), hook.matches("explorer::first_window_answers()").count());
-        assert!(hook.find("explorer::show_trays()").unwrap() < hook.find("appbar::remove(").unwrap());
+        assert!(hook.contains("taskbar_record::give_back("));
+        let failure = include_str!("start_failure.rs");
+        assert!(failure.contains("taskbar_record::give_back("));
         assert_eq!(RESTORE_WAITS.other, std::time::Duration::from_secs(5));
+        // The sixth round, item 2: after the proof, the strip is asked back straight away
+        // (`appbar::remove_proven`, tested by behaviour in appbar.rs), never through a second probe.
+        let give_back = body_of(failure, "fn give_back(");
+        for (path, body, uses) in [("the bar's end", end, 1), ("the panic hook", hook, 2), ("could not start", give_back, 1)] {
+            assert_eq!(body.matches("appbar::remove_proven(").count(), uses, "{path}");
+            assert!(!body.contains("appbar::remove("), "{path}: a second probe");
+        }
     }
 
     /// The session's end (the fourth round of the repairs after the outside review of 2026-12-12,
@@ -1192,7 +1208,7 @@ mod tests {
         let session = &bar[bar.find("        WM_ENDSESSION => {").unwrap()..bar.find("        WM_DESTROY => {").unwrap()];
         assert!(session.contains("explorer::restore_at_session_end()") && !session.contains("explorer::restore()"));
         // The query (the session may still go on) and the bar's own end keep the restore's waits.
-        assert!(body_of(bar, "fn on_destroy(").contains("explorer::restore()"));
+        assert!(body_of(bar, "fn on_destroy(").contains("        explorer::restore,\n"));
         let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
         assert_eq!(code.matches("SESSION_END_WAITS)").count(), 1, "used on this path only");
     }

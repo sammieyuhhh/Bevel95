@@ -16,6 +16,7 @@
 //! copy are wiped from memory as soon as Windows has them (`connect_new`).
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::Duration;
 
 use std::ptr::{null, null_mut};
 
@@ -27,7 +28,8 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     wlan_intf_opcode_interface_state, wlan_intf_opcode_radio_state, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
     WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO, WLAN_PROFILE_USER, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, dot11_BSS_type_any,
-    wlan_connection_mode_profile, wlan_interface_state_not_ready,
+    wlan_connection_mode_profile, wlan_interface_state_not_ready, L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
+    WlanRegisterNotification, wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail,
 };
 use windows_sys::core::GUID;
 
@@ -252,18 +254,68 @@ pub fn available() -> (Vec<Available>, bool) {
     (sorted(found.unwrap_or_default()), denied)
 }
 
-/// Asks every adapter to look for networks again (the answer comes later: read `available`
-/// after a moment).
-pub fn scan() {
+/// How many scans Windows has said ended (complete or failed) in this run, for `scan`'s wait.
+static SCANS_ENDED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static SCAN_ENDED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Windows' notification callback (one of its threads): a scan's end is counted. Only statics are
+/// touched, so a late call after the handle closed is harmless; nothing here can panic.
+unsafe extern "system" fn scan_notified(data: *mut L2_NOTIFICATION_DATA, _: *mut std::ffi::c_void) {
+    // SAFETY: Windows passes a valid notification for the call's duration (checked for null).
+    let Some(d) = (unsafe { data.as_ref() }) else { return };
+    let code = d.NotificationCode as i32;
+    if d.NotificationSource == WLAN_NOTIFICATION_SOURCE_ACM && (code == wlan_notification_acm_scan_complete || code == wlan_notification_acm_scan_fail) {
+        *SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        SCAN_ENDED.notify_all();
+    }
+}
+
+/// The longest wait for a scan's end (Windows asks drivers for 4 s; 2.2 s and 5.6 s were measured on
+/// a Windows 11 PC, so a fixed 3 s wait read some lists before the scan had ended).
+pub const SCAN_LIMIT: Duration = Duration::from_secs(8);
+
+/// Asks every adapter to look for networks again and waits (call it on a worker) until Windows says
+/// each scan ended (its scan-complete or scan-failed notification), at most `limit`: then
+/// `available` lists what the scan found. Without the notification, `limit` is waited out.
+pub fn scan(limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
     with_interfaces("scan", |handle, infos| {
+        let before = *SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prev = 0;
+        // SAFETY: a valid handle; the callback touches only statics. Closing the handle (by
+        // `with_interfaces`) ends the registration.
+        let e = unsafe { WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCE_ACM, 1, Some(scan_notified), null(), null(), &mut prev) };
+        if e != 0 {
+            log(&format!("wi-fi: WlanRegisterNotification error {e}"));
+        }
+        let mut asked = 0;
         for i in infos.iter().filter(|i| i.isState != wlan_interface_state_not_ready) {
             // SAFETY: a valid handle and interface id; no SSID nor extra data.
             let e = unsafe { WlanScan(handle, &i.InterfaceGuid, null(), null(), null()) };
             if e != 0 {
                 log(&format!("wi-fi: WlanScan error {e}"));
+            } else {
+                asked += 1;
             }
         }
+        if asked > 0 && !wait_for_scans(before, asked, deadline) {
+            log("wi-fi: no scan's end heard in time; the list as Windows has it is read");
+        }
     });
+}
+
+/// Waits until `asked` more scans than `before` ended (`SCANS_ENDED`) or `deadline` passes: true
+/// when they ended.
+fn wait_for_scans(before: u64, asked: u64, deadline: std::time::Instant) -> bool {
+    let mut ended = SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    while *ended < before + asked {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        ended = SCAN_ENDED.wait_timeout(ended, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    true
 }
 
 /// Connects to `n` with its saved profile; false without one (the caller opens Windows' own list,
@@ -307,13 +359,13 @@ impl Progress {
     /// end), on the calling thread: once its profile is written, it is undone here; before, the
     /// attempt sees the flag and stops or undoes it itself.
     pub fn cancel(&self, n: &Available) {
-        self.cancel_by(n, undo_in_windows);
+        self.cancel_by(n, undo_in_windows, REMOVE_PAUSE);
     }
 
     /// `cancel`, with `wlan` doing Windows' part of the undoing (the tests' seam).
-    fn cancel_by(&self, n: &Available, wlan: impl FnOnce(&Available) -> bool) {
+    fn cancel_by(&self, n: &Available, wlan: impl FnMut(&Available) -> bool, pause: Duration) {
         self.cancelled.store(true, SeqCst);
-        self.undo_by(n, wlan);
+        self.undo_by(n, "the connection was cancelled", wlan, pause);
     }
 
     /// Only the flag (on the bar's thread, at once; the undoing follows on a worker).
@@ -331,32 +383,48 @@ impl Progress {
         self.cancelled()
     }
 
-    /// Undoes a cancelled attempt, once, whichever thread comes first: WlanDisconnect on its
-    /// adapter, then WlanDeleteProfile of the profile made for it. (`made` is set before
-    /// `cancelled` is read, and `cancelled` before `made`: one of the two sides sees both.)
-    fn undo(&self, n: &Available) {
-        self.undo_by(n, undo_in_windows);
-    }
-
-    /// `undo`, with `wlan` doing Windows' part (never called when no profile was made: a profile
-    /// this attempt did not create is never deleted); `wlan` answers whether the profile is gone.
-    /// Done is recorded only once Windows says the profile is gone; a failed removal leaves it to be
-    /// tried again by whoever comes next (the attempt's own thread, the bar's end), never by two at
-    /// once (an outside review of 2026-12-12, finding 19: it was recorded done, and said, before
-    /// Windows had answered).
-    fn undo_by(&self, n: &Available, wlan: impl FnOnce(&Available) -> bool) {
+    /// Undoes an ended attempt, once, whichever thread comes first: WlanDisconnect on its adapter
+    /// (only while it is this attempt's connection), then WlanDeleteProfile of the profile made for
+    /// it. (`made` is set before `cancelled` is read, and `cancelled` before `made`: one of the two
+    /// sides sees both.) With `wlan` doing Windows' part (never called when no profile was made: a profile
+    /// this attempt did not create is never deleted); `wlan` answers whether the profile is gone,
+    /// asked up to `REMOVE_TRIES` times `pause` apart while this attempt still owns its profile.
+    /// Done is recorded, and the log says "removed", only once Windows says the profile is gone
+    /// (an outside review of 2026-12-12, finding 19, and its fifth round, item 5: a failed
+    /// connection's path said "removed" before it asked, and never looked at the answer); else
+    /// the log says it may be left in Windows, and a later end of the same attempt (the bar's end,
+    /// the session's end) may try again, never two at once. `why`: Bevel95's own words of how the
+    /// attempt ended. The answer: None when nothing was undone here (no profile made, or undone or
+    /// being undone by another), else whether it is gone.
+    fn undo_by(&self, n: &Available, why: &str, mut wlan: impl FnMut(&Available) -> bool, pause: Duration) -> Option<bool> {
         if !self.made.load(SeqCst) || self.undone.compare_exchange(0, 1, SeqCst, SeqCst).is_err() {
-            return;
+            return None;
         }
-        let gone = wlan(n);
+        let mut gone = false;
+        for i in 0..REMOVE_TRIES {
+            if i > 0 {
+                std::thread::sleep(pause);
+            }
+            if wlan(n) {
+                gone = true;
+                break;
+            }
+        }
         self.undone.store(if gone { 2 } else { 0 }, SeqCst);
-        log(if gone {
-            "wi-fi: the connection was cancelled; its profile is removed"
-        } else {
-            "wi-fi: the connection was cancelled; its profile could not be removed yet (tried again at the next chance)"
-        });
+        log(&format!("wi-fi: {why}; {}", if gone { REMOVED_WORDS } else { LEFT_WORDS }));
+        Some(gone)
     }
 }
+
+/// How many times an attempt's profile is asked to go, and the pause between.
+const REMOVE_TRIES: u32 = 3;
+const REMOVE_PAUSE: Duration = Duration::from_millis(300);
+
+/// The log's words after an undoing (no network's name: the log's rule): "removed" only when Windows
+/// said the profile is gone.
+const REMOVED_WORDS: &str = "the profile made for it is removed";
+const LEFT_WORDS: &str =
+    "the profile made for it could not be removed after 3 tries and may be left in Windows (Windows' list of saved networks can forget it)";
 
 /// Windows' part of undoing a cancelled attempt on `n`: the adapter is disconnected only while its
 /// connection (or the one it is making) is the profile made for this attempt, never the network
@@ -420,13 +488,20 @@ pub fn connect_new(n: &Available, key: bevel_core::secret::Secret, auto: bool, p
     progress.made.store(true, SeqCst);
     let with_profile = Available { has_profile: true, profile: n.ssid.clone(), ..n.clone() };
     let ok = !progress.cancelled() && connect(&with_profile) && wait_connected(&n.interface, &n.ssid, &progress.cancelled);
+    finish(progress, n, ok, undo_in_windows, REMOVE_PAUSE)
+}
+
+/// How an attempt whose profile was made ends (`ok`: connected): cancelled meanwhile or failed (a
+/// refusal, the 30 s wait run out), its profile is undone through `Progress::undo_by` (`wlan`,
+/// the tests' seam), which says "removed" only when Windows confirmed it. True only when connected
+/// and not cancelled.
+fn finish(progress: &Progress, n: &Available, ok: bool, wlan: impl FnMut(&Available) -> bool, pause: Duration) -> bool {
     if progress.cancelled() {
-        progress.undo(n);
+        progress.undo_by(n, "the connection was cancelled", wlan, pause);
         return false;
     }
     if !ok {
-        log("wi-fi: the connection failed; the profile made for it is removed");
-        remove_profile(n);
+        progress.undo_by(n, "the connection failed", wlan, pause);
     }
     ok
 }
@@ -765,15 +840,15 @@ mod tests {
         };
         // No profile made yet: nothing is deleted, the attempt sees the flag.
         let p = Progress::default();
-        p.cancel_by(&n, wlan);
+        p.cancel_by(&n, wlan, Duration::ZERO);
         assert!(p.cancelled() && undone.get() == 0);
         // Made, then cancelled: undone here, once; the attempt's own undo after it does nothing.
         let p = Progress::default();
         p.made.store(true, SeqCst);
-        p.cancel_by(&n, wlan);
+        p.cancel_by(&n, wlan, Duration::ZERO);
         assert_eq!(undone.get(), 1);
-        p.cancel_by(&n, wlan);
-        p.undo_by(&n, wlan);
+        p.cancel_by(&n, wlan, Duration::ZERO);
+        assert_eq!(p.undo_by(&n, "x", wlan, Duration::ZERO), None);
         assert_eq!(undone.get(), 1);
     }
 
@@ -786,21 +861,106 @@ mod tests {
         let tries = std::cell::Cell::new(0);
         let p = Progress::default();
         p.made.store(true, SeqCst);
-        p.cancel_by(&n, |_| {
-            tries.set(tries.get() + 1);
-            false
-        });
+        p.cancel_by(
+            &n,
+            |_| {
+                tries.set(tries.get() + 1);
+                false
+            },
+            Duration::ZERO,
+        );
         assert_eq!(p.undone.load(SeqCst), 0, "Windows refused: not recorded done");
-        p.undo_by(&n, |_| {
-            tries.set(tries.get() + 1);
-            true
+        assert_eq!(tries.get(), REMOVE_TRIES, "asked its tries");
+        p.undo_by(
+            &n,
+            "x",
+            |_| {
+                tries.set(tries.get() + 1);
+                true
+            },
+            Duration::ZERO,
+        );
+        assert_eq!((tries.get(), p.undone.load(SeqCst)), (REMOVE_TRIES + 1, 2), "tried again, and done");
+        p.undo_by(
+            &n,
+            "x",
+            |_| {
+                tries.set(tries.get() + 1);
+                true
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(tries.get(), REMOVE_TRIES + 1, "never again once done");
+    }
+
+    /// The fifth round's item 5: a failed or timed-out attempt (`finish`, the end of every keyed
+    /// attempt and open network's join) has its profile removed, tried again while Windows refuses,
+    /// recorded done and said "removed" only when Windows confirms; else said to be possibly left,
+    /// and the bar's end may try once more. A connected attempt keeps its profile; one that made no
+    /// profile asks nothing. Seams only: no WLAN call, no profile, no radio.
+    #[test]
+    fn a_failed_attempt_says_removed_only_when_windows_confirms() {
+        let n = net("A", 50, false, "");
+        let answers = std::cell::RefCell::new(Vec::new());
+        let wlan = |_: &Available| answers.borrow_mut().pop().unwrap_or(false);
+        let made = || {
+            let p = Progress::default();
+            p.made.store(true, SeqCst);
+            p
+        };
+        // Failed; Windows refuses twice, then takes it: removed on the third try, recorded done.
+        let p = made();
+        *answers.borrow_mut() = vec![true, false, false];
+        assert!(!finish(&p, &n, false, wlan, Duration::ZERO));
+        assert!(answers.borrow().is_empty(), "three tries");
+        assert_eq!(p.undone.load(SeqCst), 2);
+        // A later end of the same attempt (the bar's end) asks nothing more.
+        *answers.borrow_mut() = vec![true];
+        p.cancel_by(&n, wlan, Duration::ZERO);
+        assert_eq!(answers.borrow().len(), 1, "not asked again once removed");
+        // Failed; Windows never takes it: not recorded done, and the bar's end tries once more.
+        let p = made();
+        *answers.borrow_mut() = vec![false, false, false];
+        assert_eq!(p.undo_by(&n, "the connection failed", wlan, Duration::ZERO), Some(false));
+        assert_eq!(p.undone.load(SeqCst), 0);
+        *answers.borrow_mut() = vec![true];
+        p.cancel_by(&n, wlan, Duration::ZERO);
+        assert_eq!(p.undone.load(SeqCst), 2, "the bar's end removed it");
+        // Connected: the profile stays (Windows 7 kept it); nothing asked.
+        let p = made();
+        *answers.borrow_mut() = vec![true];
+        assert!(finish(&p, &n, true, wlan, Duration::ZERO));
+        assert_eq!(answers.borrow().len(), 1);
+        // No profile made: nothing asked.
+        let p = Progress::default();
+        assert!(!finish(&p, &n, false, wlan, Duration::ZERO));
+        assert_eq!(answers.borrow().len(), 1);
+        // The words: "removed" only when Windows confirmed.
+        assert!(REMOVED_WORDS.contains("is removed"));
+        assert!(!LEFT_WORDS.contains("is removed") && LEFT_WORDS.contains("may be left"));
+        assert!(LEFT_WORDS.contains(&format!("after {REMOVE_TRIES} tries")));
+    }
+
+    /// A scan's wait ends when Windows says every scan asked ended (here the count is moved as the
+    /// notification would), and gives up at its deadline when none comes; no WLAN call.
+    #[test]
+    fn a_scan_waits_for_its_end_or_its_limit() {
+        use std::time::Instant;
+        let before = *SCANS_ENDED.lock().unwrap();
+        let tell = std::thread::spawn(|| {
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(30));
+                *SCANS_ENDED.lock().unwrap() += 1;
+                SCAN_ENDED.notify_all();
+            }
         });
-        assert_eq!((tries.get(), p.undone.load(SeqCst)), (2, 2), "tried again, and done");
-        p.undo_by(&n, |_| {
-            tries.set(tries.get() + 1);
-            true
-        });
-        assert_eq!(tries.get(), 2, "never again once done");
+        let start = Instant::now();
+        assert!(wait_for_scans(before, 2, start + Duration::from_secs(10)), "both ends heard");
+        assert!(start.elapsed() < Duration::from_secs(5), "not the limit");
+        tell.join().unwrap();
+        let start = Instant::now();
+        assert!(!wait_for_scans(before + 2, 1, start + Duration::from_millis(80)), "none heard");
+        assert!(start.elapsed() >= Duration::from_millis(80));
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.

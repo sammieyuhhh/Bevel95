@@ -2,8 +2,10 @@
 //! It reserves its space like the real taskbar (an appbar), never takes the keyboard focus
 //! from your apps, and paints itself with `bevel_core` at 1×, scaled up by a whole number.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+
+use bevel_core::taskbar_record::Owed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -61,6 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::fullscreen::{Fullscreen, HSHELL_FULLSCREENENTER, HSHELL_FULLSCREENEXIT};
 use crate::log::{data_dir, log, log_win32};
+use bevel_winkit::perf::{self, Metric};
 use bevel_winkit::state_file;
 use crate::util::{Private, blit, point, rect_h, rect_w, wide};
 use crate::{
@@ -1404,9 +1407,11 @@ pub fn run() -> u32 {
     }
 
     let mut msg = MSG::default();
+    let _session = perf::Session::start();
     // SAFETY: the standard message loop.
     unsafe {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let _event = perf::event(&msg, false);
             if msg.message == WM_TIMER {
                 crate::frame::took(msg.hwnd, msg.wParam);
             }
@@ -1721,6 +1726,8 @@ fn show_ours(bar: HWND) {
     // Bevel95's own notification icon leaves Windows' taskbar first: once the stand-in below
     // is up, it would be taken for an icon of Bevel95's own notification area.
     own_icon::hide(bar);
+    // A setting a switch left owed is the hide's to settle now (its record is kept as it was).
+    OWED.with(|o| o.set(Owed::default()));
     hide_windows_taskbar();
     appbar::register(bar, WM_APPBAR.id());
     with_app(|app| {
@@ -2030,6 +2037,7 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
 /// Re-reads the taskbar windows and rebuilds the buttons; repaints if anything changed.
 /// Looking windows up talks to other programs, so it happens outside the app state.
 fn refresh(bar: HWND) {
+    let _refresh = perf::timer(Metric::Refresh);
     let hwnds = window_list::taskbar_windows();
     let front = window_list::active_window() as u64;
     let Some((mut programs, known_icons, known_big, later)) = with_app(|app| {
@@ -3694,8 +3702,15 @@ fn show_windows_taskbar(bar: HWND) {
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
+    // The strip is given back only by a first taskbar window that answers at once (`appbar`), and
+    // the restore asks only one that answers (`taskbar_record::restore_with`); what either could not
+    // do for want of an answer is owed and settled on the tick once Explorer answers
+    // (`settle_owed`; fifth round, item 4: ABM_REMOVE here waited on a stalled Explorer without a
+    // limit, and a restore that met no answer left auto-hide on for as long as Windows' taskbar was
+    // in charge).
     appbar::remove(bar);
-    explorer::restore();
+    let restored = explorer::restore();
+    OWED.with(|o| o.set(Owed { setting: bevel_core::taskbar_record::setting_owed(restored), ..Owed::default() }));
     tray::broadcast_taskbar_created();
     // With the stand-in gone, Bevel95's own icon goes to Windows' notification area: a sign
     // that Bevel95 still runs, and the way back (`own_icon.rs`).
@@ -3729,6 +3744,55 @@ fn toggle(bar: HWND) {
     }
 }
 
+thread_local! {
+    /// What the bar still owes Windows' taskbar (`settle_owed`): the setting a switch's restore could
+    /// not put back, and the looks so far; the strip's call owed is `appbar::owed`.
+    static OWED: Cell<Owed> = const { Cell::new(Owed { strip: false, setting: false, looks: 0 }) };
+}
+
+/// The bar's tick, every 2 s (fifth round, item 4): an appbar call skipped for want of an answer
+/// (`appbar::owed`: while in charge the reservation, asked again by `reserve_afresh` with the stand-in
+/// down, or the strip given back by `reposition_anew` when the bar reserves nothing; while
+/// switched the strip given back) and, while switched, the setting a restore could not put back,
+/// settled once the first taskbar window answers (`taskbar_record::settle`: the quick probe before
+/// each step; at once for a minute, then every 30 s; never given up while the bar runs). The bar's
+/// end restores as before, owed or not.
+fn settle_owed(bar: HWND, ours: bool) {
+    let owed = Owed { strip: appbar::owed(), ..OWED.with(Cell::get) };
+    if !owed.any() {
+        OWED.with(|o| o.set(Owed::default()));
+        return;
+    }
+    let after = bevel_core::taskbar_record::settle(
+        owed,
+        ours,
+        explorer::first_window_answers_soon,
+        // What is owed is cleared by the call that goes out (`appbar::Owed`: the latest wish wins), not
+        // beforehand (the sixth round, item 3).
+        || {
+            // A reservation goes to Explorer itself, the stand-in down around it, as leaving 3.1
+            // does (the sixth round, item 1: through the stand-in it may never take); a bar that
+            // reserves nothing (its Auto hide, 3.1) only gives the strip back.
+            let reserves = with_app(|app| {
+                bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide) == bevel_core::bar_place::Stand::Reserves
+            })
+            .unwrap_or(false);
+            if reserves {
+                reserve_afresh(bar)
+            } else {
+                reposition_anew(bar);
+                !appbar::owed()
+            }
+        },
+        || appbar::remove(bar),
+        explorer::restore,
+    );
+    if owed.any() && !after.any() {
+        log("appbar: what was owed to Windows' taskbar (its strip or its setting) is settled now that it answers");
+    }
+    OWED.with(|o| o.set(after));
+}
+
 /// Hides Windows' own taskbar (`explorer::hide`); when that switched its auto-hide on, the look at
 /// the bar's strip waits for Explorer to settle (`bar_place::Watch::settle`, the review of
 /// 2026-12-08, finding 2).
@@ -3754,6 +3818,31 @@ fn in_charge_now() -> bool {
 fn reposition_anew(bar: HWND) {
     with_app(|app| app.place_watch.fresh());
     reposition(bar);
+}
+
+/// The reservation asked for afresh with the notification area's stand-in down, so that it goes to
+/// Explorer itself (`taskbar_record::reserve_with_stand_in_down`): leaving 3.1, and the tick's
+/// settling of a reservation owed while the bar is in charge (`settle_owed`). True when no appbar
+/// call is left owed.
+fn reserve_afresh(bar: HWND) -> bool {
+    bevel_core::taskbar_record::reserve_with_stand_in_down(
+        || {
+            tray::stop();
+            with_app(|app| app.stand_in = None);
+        },
+        || {
+            appbar::register(bar, WM_APPBAR.id());
+        },
+        || {
+            reposition_anew(bar);
+            !appbar::owed()
+        },
+        || {
+            if let Some(placed) = with_app(|app| app.placed) {
+                tray::start(bar, placed);
+            }
+        },
+    )
 }
 
 /// Fits the bar to the main screen at the current scale (also after the screen or the
@@ -4427,6 +4516,11 @@ fn tick(bar: HWND) {
         let in_charge = with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false);
         crate::notify_group::tick(bar, in_charge && !ending);
     }
+    // What a call skipped for want of an answer left owed to Windows' taskbar, in charge or
+    // switched (fifth round, item 4); never while the session ends or after a panic.
+    if ticks % REFRESH_TICKS == 0 && !ending && !bevel_winkit::panic::happened() {
+        settle_owed(bar, ours);
+    }
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
     if !ours || ending || bevel_winkit::panic::happened() {
@@ -4715,6 +4809,7 @@ fn paint_bar(bar: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: paired BeginPaint/EndPaint on our own window.
     let hdc = unsafe { BeginPaint(bar, &mut ps) };
+    let paint_time = perf::enabled().then(|| (Instant::now(), bevel_core::perf::BarLayoutTime::begin()));
     let icons = tray::shown();
     let painted = with_app(|app| {
         // Bevel95's own icons first (Windows' system icons were the first to arrive), then the
@@ -5082,6 +5177,13 @@ fn paint_bar(bar: HWND) {
                 paint::draw_final_icon(&mut fb, final_scale, *r, icon);
             }
         }
+        if let Some((start, layout_time)) = paint_time {
+            let elapsed = start.elapsed();
+            let layout = layout_time.finish();
+            perf::record(Metric::BarLayout, layout);
+            perf::record(Metric::BarPaint, elapsed.saturating_sub(layout));
+        }
+        let present = perf::timer(Metric::BarPresent);
         let mut screen = if upscaled { bevel_core::xp4::upscale(&fb, &ops, bar_scale) } else { bar_scale.enlarge(&fb) };
         // XP's and 7's live pictures at their final size over the enlarged bar (the owner,
         // 2026-11-25: a deliberate exception to "paint at 1x and enlarge").
@@ -5091,6 +5193,7 @@ fn paint_bar(bar: HWND) {
             }
         }
         blit(hdc, &screen, width);
+        drop(present);
         // Where the icons and the well are on the screen: for programs that ask where their
         // icon is, and for the stand-in windows (only moved when that changed).
         app.tray_keys = on_bar.iter().map(|&i| all_keys[i]).collect();
@@ -5807,16 +5910,12 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     // the bar showed, maximized windows went under it, and the look at the strip's correction changed
     // nothing). The stand-in comes back at once and asks the programs for their icons again.
     let leaving_31 = was_31 && !style.is_bar_less() && with_app(|app| app.ours).unwrap_or(false);
-    if leaving_31 {
-        tray::stop();
-        with_app(|app| app.stand_in = None);
-        appbar::register(bar, WM_APPBAR.id());
-    }
     // The desktop takes the new look's color.
     sync_desktop();
-    reposition_anew(bar);
-    if leaving_31 && let Some(placed) = with_app(|app| app.placed) {
-        tray::start(bar, placed);
+    if leaving_31 {
+        reserve_afresh(bar);
+    } else {
+        reposition_anew(bar);
     }
     refresh(bar);
     // Into the 3.1 style: Program Manager is started now, and the look at the style begins.
@@ -6088,17 +6187,19 @@ fn on_destroy(bar: HWND) {
     with_app(|app| app.ours = false);
     // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
     // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
-    explorer::show_trays();
-    tray::stop();
     // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
-    // limit); one that does not drops the appbar of this window when the window goes.
-    if explorer::first_window_answers() {
-        appbar::remove(bar);
-    } else {
-        log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
-    }
+    // limit), sent straight after that proof (`remove_proven`); one that does not drops the appbar of
+    // this window when the window goes. The order is the core's (`taskbar_record::give_back`), tested
+    // by behaviour.
+    let restored = bevel_core::taskbar_record::give_back(
+        explorer::show_trays,
+        tray::stop,
+        explorer::first_window_answers,
+        || appbar::remove_proven(bar),
+        || log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)"),
+        explorer::restore,
+    );
     // Put back, then looked at (a second at most): the exit line says what was found.
-    let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);
     tray::broadcast_taskbar_created();
     // Connect to a Network goes, a connection under way undone now (its profile made with the
@@ -7368,7 +7469,7 @@ mod tests {
         let src = include_str!("bar.rs");
         let end = &src[src.find("fn on_destroy(").unwrap()..src.find("unsafe extern \"system\" fn bar_proc(").unwrap()];
         let (restore, decide, give_up) = (
-            end.find("let restored = explorer::restore();").unwrap(),
+            end.find("let restored = bevel_core::taskbar_record::give_back(").unwrap(),
             end.find("EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary)").unwrap(),
             end.find("give_up_place();").unwrap(),
         );

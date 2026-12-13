@@ -481,6 +481,124 @@ pub fn wait_at_exit(
     AtExit::NotAnswered
 }
 
+/// The give-back's order wherever Bevel95 lets go of Windows' taskbar for good (the bar's end, the
+/// could-not-start box, the panic hook on the bar's own thread): Windows' taskbar windows shown
+/// FIRST (`show`: posted calls, nothing waits), Bevel95's stand-in stopped (`stop`, so the calls
+/// below reach Explorer), the strip asked back (`remove`, which waits on the first taskbar window
+/// without a limit) only right after that window answered (`answers`; else `skipped`: the appbar
+/// goes with the bar's window), then the setting put back (`restore`, which proves the window
+/// before each call itself). One function for every path, so the order is tested by behaviour
+/// (the fifth round of the repairs after the outside review of 2026-12-12 replaced checks of the
+/// source text by `the_give_back_shows_first_and_asks_only_an_answering_taskbar`).
+pub fn give_back<R>(
+    show: impl FnOnce(),
+    stop: impl FnOnce(),
+    answers: impl FnOnce() -> bool,
+    remove: impl FnOnce(),
+    skipped: impl FnOnce(),
+    restore: impl FnOnce() -> R,
+) -> R {
+    show();
+    stop();
+    if answers() {
+        remove();
+    } else {
+        skipped();
+    }
+    restore()
+}
+
+/// What the bar still owes Windows' taskbar while it runs (an outside review of 2026-12-12, fifth
+/// round, item 4): an appbar call skipped because the first taskbar window did not answer (`strip`:
+/// the strip given back while switched to Windows' taskbar, or the reservation while Bevel95's bar
+/// is in charge), and, while switched, the person's own auto-hide setting a restore could not put
+/// back for want of an answer (`setting`). `looks`: how many looks found something owed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Owed {
+    pub strip: bool,
+    pub setting: bool,
+    pub looks: u32,
+}
+
+/// How many looks in a row (one every 2 s on the bar's tick) are made at once; after that one in
+/// every `OWED_LATER` (30 s): a restore that finds no taskbar logs a line each time.
+pub const OWED_SOON: u32 = 30;
+pub const OWED_LATER: u32 = 15;
+
+impl Owed {
+    pub fn any(&self) -> bool {
+        self.strip || self.setting
+    }
+
+    /// Whether this look is made (`OWED_SOON`, then every `OWED_LATER`-th).
+    pub fn due(&self) -> bool {
+        self.looks < OWED_SOON || self.looks.is_multiple_of(OWED_LATER)
+    }
+}
+
+/// Whether a restore that did `restored` leaves the setting owed: only when the taskbar did not
+/// answer or was not there (a restart): a restore that reached it and was refused, or went through
+/// a stand-in, is the record's to settle at the bar's end, as before.
+pub fn setting_owed(restored: Restored) -> bool {
+    matches!(restored, Restored::Kept { why: Kept::NoAnswer | Kept::NoTaskbar, .. })
+}
+
+/// One look on the bar's tick at what is owed (`owed`), with `ours` whether Bevel95's bar is in
+/// charge: nothing unless something is owed, the look is due, and the first taskbar window answers
+/// now (`answers`, the quick probe, asked right before each step). In charge: the strip asked for
+/// again (`place`, true when every call went out); the setting is the hide's then, never owed.
+/// Switched: the strip given back (`remove`, true when it went out), then the setting put back
+/// (`restore`). Windows' taskbar is already shown on that path (posted, by the switch); nothing here
+/// waits longer than the probe before a call.
+pub fn settle(
+    mut owed: Owed,
+    ours: bool,
+    mut answers: impl FnMut() -> bool,
+    place: impl FnOnce() -> bool,
+    remove: impl FnOnce() -> bool,
+    restore: impl FnOnce() -> Restored,
+) -> Owed {
+    if ours {
+        owed.setting = false;
+    }
+    if !owed.any() {
+        return Owed::default();
+    }
+    let due = owed.due();
+    owed.looks = owed.looks.saturating_add(1);
+    if !due || !answers() {
+        return owed;
+    }
+    // Proven just now; after the strip's call, proven again before the restore.
+    let mut proven = true;
+    if owed.strip {
+        owed.strip = !(if ours { place() } else { remove() });
+        proven = false;
+    }
+    if owed.setting && (proven || answers()) {
+        owed.setting = setting_owed(restore());
+    }
+    if !owed.any() {
+        return Owed::default();
+    }
+    owed
+}
+
+/// The bar's reservation asked for afresh with Bevel95's notification-area stand-in DOWN, so that it
+/// goes to Explorer itself (2026-12-10: asked through the stand-in after an ABM_REMOVE, Explorer kept
+/// the whole screen as the work area, and corrections through the stand-in changed nothing): the
+/// stand-in stopped (`stop`), the bar registered (`register`), the strip placed (`place`, its answer
+/// returned), the stand-in started again (`start`, which asks the programs for their icons again).
+/// Leaving the 3.1 look and the tick's settling of an owed reservation (`settle`'s `place`, the sixth
+/// round of the repairs after the outside review of 2026-12-12, item 1) both go this way.
+pub fn reserve_with_stand_in_down<R>(stop: impl FnOnce(), register: impl FnOnce(), place: impl FnOnce() -> R, start: impl FnOnce()) -> R {
+    stop();
+    register();
+    let placed = place();
+    start();
+    placed
+}
+
 /// A taskbar that takes every change, starting from the state it is given (Setup's test mode,
 /// restore-taskbar.exe's test mode, and the tests): Windows' own is never touched.
 #[derive(Default)]
@@ -712,5 +830,140 @@ mod tests {
         assert_eq!(wait_at_exit(now, || true, || Again::Done(gone), pause), AtExit::Restored(gone));
         // Each look is quick: the answer's probe waits 200 ms at most (`LOOK_WAITS`).
         assert!(LOOK_WAITS.other < EXIT_LOOK && LOOK_WAITS.stand_in < EXIT_LOOK);
+    }
+
+    /// The give-back's order (`give_back`, used by the bar's end, the could-not-start box and the
+    /// panic hook on the bar's thread): shown first, the stand-in stopped, the strip asked back only
+    /// right after a proof that answered, the setting last; a taskbar that does not answer is never
+    /// asked for the strip, and the setting is still put back (the restore proves its own calls).
+    #[test]
+    fn the_give_back_shows_first_and_asks_only_an_answering_taskbar() {
+        use std::cell::RefCell;
+        for answers in [true, false] {
+            let steps = RefCell::new(Vec::new());
+            let step = |s: &'static str| steps.borrow_mut().push(s);
+            let restored = give_back(
+                || step("show"),
+                || step("stop"),
+                || {
+                    step("probe");
+                    answers
+                },
+                || step("remove"),
+                || step("skipped"),
+                || {
+                    step("restore");
+                    Restored::PutBack
+                },
+            );
+            assert_eq!(restored, Restored::PutBack);
+            let want: &[&str] = if answers { &["show", "stop", "probe", "remove", "restore"] } else { &["show", "stop", "probe", "skipped", "restore"] };
+            assert_eq!(steps.take(), want, "answers: {answers}");
+        }
+    }
+
+    /// The sixth round's item 1: an owed reservation settled while the bar is in charge goes to
+    /// Explorer itself, as leaving 3.1 does: the stand-in down around the register and the placing,
+    /// up again after; the placing's answer is the settling's.
+    #[test]
+    fn an_owed_reservation_is_asked_with_the_stand_in_down() {
+        use std::cell::RefCell;
+        let steps = RefCell::new(Vec::new());
+        let step = |s: &'static str| steps.borrow_mut().push(s);
+        let owed = Owed { strip: true, setting: false, looks: 0 };
+        let after = settle(
+            owed,
+            true,
+            || true,
+            || {
+                reserve_with_stand_in_down(
+                    || step("stand-in down"),
+                    || step("register"),
+                    || {
+                        step("place");
+                        true
+                    },
+                    || step("stand-in up"),
+                )
+            },
+            || panic!("nothing given back while in charge"),
+            || panic!("no restore while in charge"),
+        );
+        assert_eq!(after, Owed::default());
+        assert_eq!(*steps.borrow(), ["stand-in down", "register", "place", "stand-in up"]);
+        // A placing that is still owed (its calls not answered) stays owed, the stand-in up again all the same.
+        steps.borrow_mut().clear();
+        let after = settle(owed, true, || true, || reserve_with_stand_in_down(|| step("down"), || step("register"), || false, || step("up")), || true, || {
+            Restored::PutBack
+        });
+        assert!(after.strip);
+        assert_eq!(*steps.borrow(), ["down", "register", "up"]);
+    }
+
+    /// The fifth round's item 4: what the switch to Windows' taskbar left owed (the strip not given
+    /// back, the setting not put back, both for want of an answer) is settled on the tick, one look
+    /// every 2 s, only when the first taskbar window answers, the strip before the setting, and
+    /// never lost: a restore that still meets no answer leaves the setting owed, the next look tries
+    /// again; after `OWED_SOON` looks only every `OWED_LATER`-th. In charge, only the strip.
+    #[test]
+    fn what_the_switch_left_owed_is_settled_once_the_taskbar_answers() {
+        use std::cell::RefCell;
+        let no_answer = Restored::Kept { why: Kept::NoAnswer, autohide: false };
+        let both = Owed { strip: true, setting: true, looks: 0 };
+        assert!(setting_owed(no_answer) && setting_owed(Restored::Kept { why: Kept::NoTaskbar, autohide: true }));
+        assert!(!setting_owed(Restored::PutBack) && !setting_owed(Restored::Nothing));
+        assert!(!setting_owed(Restored::Kept { why: Kept::StandIn, autohide: false }), "the bar's end settles that one");
+        let calls = RefCell::new(Vec::new());
+        let look = |owed: Owed, ours: bool, answers: bool, removed: bool, restored: Restored| {
+            settle(
+                owed,
+                ours,
+                || {
+                    calls.borrow_mut().push("probe");
+                    answers
+                },
+                || {
+                    calls.borrow_mut().push("place");
+                    removed
+                },
+                || {
+                    calls.borrow_mut().push("remove");
+                    removed
+                },
+                || {
+                    calls.borrow_mut().push("restore");
+                    restored
+                },
+            )
+        };
+        // Explorer does not answer: nothing but the probe, everything still owed.
+        let after = look(both, false, false, true, Restored::PutBack);
+        assert_eq!((after.strip, after.setting, after.looks), (true, true, 1));
+        assert_eq!(calls.take(), ["probe"]);
+        // It answers, but the restore meets no answer inside: the strip settled, the setting still owed.
+        let after = look(after, false, true, true, no_answer);
+        assert_eq!((after.strip, after.setting), (false, true));
+        assert_eq!(calls.take(), ["probe", "remove", "probe", "restore"], "the strip first, each after a probe");
+        // The next look puts it back: nothing owed any more, the count afresh.
+        assert_eq!(look(after, false, true, true, Restored::PutBack), Owed::default());
+        assert_eq!(calls.take(), ["probe", "restore"]);
+        // The strip's call skipped again (no answer inside it): still owed.
+        assert!(look(Owed { strip: true, setting: false, looks: 0 }, false, true, false, Restored::PutBack).strip);
+        calls.take();
+        // In charge: the reservation asked for again; a setting is never owed then.
+        assert_eq!(look(both, true, true, true, no_answer), Owed::default());
+        assert_eq!(calls.take(), ["probe", "place"]);
+        // Nothing owed: nothing asked at all.
+        assert_eq!(look(Owed::default(), false, true, true, Restored::PutBack), Owed::default());
+        assert!(calls.take().is_empty());
+        // Many looks: at once at first, then one in every OWED_LATER.
+        let mut owed = Owed { strip: false, setting: true, looks: 0 };
+        let mut restores = 0;
+        for _ in 0..OWED_SOON + 3 * OWED_LATER {
+            owed = look(owed, false, true, true, no_answer);
+            restores += calls.take().iter().filter(|c| **c == "restore").count() as u32;
+        }
+        assert!(owed.setting, "never given up: still owed");
+        assert_eq!(restores, OWED_SOON + 3, "then one in every OWED_LATER looks");
     }
 }
