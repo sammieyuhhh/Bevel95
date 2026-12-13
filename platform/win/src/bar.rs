@@ -1070,6 +1070,7 @@ pub fn run() -> u32 {
     zones::set_clock(settings.clock_zone, settings.clock_dst);
     let theme = theme::bar_theme(settings.era, settings.colors, settings.bar_style);
     start_menu::set_xp_style(settings.bar_style == theme::BarStyle::Xp);
+    start_menu::set_win31(settings.bar_style == theme::BarStyle::Win31);
     start_menu::set_own_programs(!settings.bar_style.is_later());
     start_menu::set_xp_own_folders(settings.xp_folders_own);
     let regular = font::letters(theme.font_face, theme.font_px, false).with_period_glyphs();
@@ -5593,6 +5594,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     crate::seven_store::set_later(style.is_later());
     crate::status::want_signal(style.is_seven_like());
     start_menu::set_xp_style(style == theme::BarStyle::Xp);
+    start_menu::set_win31(style == theme::BarStyle::Win31);
     start_menu::set_own_programs(!style.is_later());
     // Into XP or 7: the Start menu's large pictures asked for before it opens (brief 125).
     ask_start_pictures_now();
@@ -5675,6 +5677,18 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     crate::welcome_window::look_changed();
 }
 
+/// Asks the bar for colour mode `depth` the way the Colors menu does (`WM_BAR_COLORS`, posted):
+/// Display Properties' Settings tab (2026-12-12).
+pub fn post_colors(depth: Depth) {
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    let Some(index) = Depth::ALL.iter().position(|&d| d == depth) else { return };
+    // SAFETY: the bar's own window (or null, which PostMessageW refuses); the message carries no
+    // pointer.
+    if unsafe { PostMessageW(bar, WM_BAR_COLORS.id(), index, 0) } == 0 {
+        log("display: the colour mode could not be posted to the bar");
+    }
+}
+
 /// Colors menu: switches between True Color, 256 Colors and 16 Colors at once (the look's colors, patterns
 /// and pictures; sizes and font stay) and remembers it in settings.txt.
 fn set_colors(bar: HWND, depth: Depth) {
@@ -5704,7 +5718,8 @@ fn set_colors(bar: HWND, depth: Depth) {
     properties_window::look_changed();
     find_window::look_changed();
     about_window::look_changed();
-    crate::display_window::look_changed();
+    // Display Properties stays open in the new colours (its Settings tab's Apply came here).
+    crate::display_window::colors_changed();
     crate::welcome_window::look_changed();
 }
 

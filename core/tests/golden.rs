@@ -1195,7 +1195,20 @@ fn display_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebu
         return fb;
     }
     let mut p = DisplayProperties::new(era, Choice::plain());
+    // The Settings tab (2026-12-12), the last tab, showing the colours drawn with.
+    p.set_colors(theme.depth);
     match which {
+        // The Settings tab as it comes up: the colours' list with the keyboard, everything else
+        // grayed; "-list": the list open, the pointer on 16 Colors.
+        "display-settings" | "display-settings-list" => {
+            let last = p.pages.len() - 1;
+            p.show_page(last);
+            p.focus = bevel_core::display::form::Part::ColorList;
+            p.show_keys = true;
+            if which == "display-settings-list" {
+                p.color_drop = Some(0);
+            }
+        }
         "display-wallpaper" => {
             let name = match era {
                 Era::Win95 => "Bubbles",
@@ -2368,7 +2381,7 @@ fn scenes() -> Vec<Scene> {
         );
         add(
             "bevel95-settings-theme",
-            "Bevel95 Settings, Theme page (brief 123): the five looks, the colors, the size and how it is drawn",
+            "Bevel95 Settings, Theme page (brief 123; since 2026-12-12 the look in a drop-down list, the colors in Display Properties' Settings tab): the look, the size and how it is drawn",
             properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1),
         );
         if era == Era::Win2000 {
@@ -2379,7 +2392,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero off (Basic), Transparency grey, the thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero unticked (Basic), so the glass's colour and Transparency grey (the colour kept), the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
@@ -2477,6 +2490,16 @@ fn scenes() -> Vec<Scene> {
                 add(state, caption, display_scene(theme, era, &fonts, state));
             }
         }
+        add(
+            "display-settings",
+            "Display Properties' Settings tab (2026-12-12): the colours' list in the look's own words (16, 256, True Color), with the keyboard; everything else as the Reference PC showed it, grayed; the monitor in the desktop color",
+            display_scene(theme, era, &fonts, "display-settings"),
+        );
+        add(
+            "display-settings-list",
+            "The Settings tab's colours' list open, the first entry highlighted",
+            display_scene(theme, era, &fonts, "display-settings-list"),
+        );
         add(
             "display-own-picture",
             "Display Properties with a picture of the person's own chosen with Browse... (a test picture): in the list by its name where Windows' order puts it, on the monitor scaled as each Windows scaled its pictures",
@@ -3024,7 +3047,8 @@ fn reduced_color_scenes(depth: Depth) -> Vec<Scene> {
             start_menu_scene(theme, era, &fonts),
         );
         add("colors-menu", "16 Colors: the bar's menu, Bevel95, with the Colors submenu open", bar_submenu_scene(theme, era, &fonts, Some(BarEntry::Colors)));
-        add("bevel95-settings", "16 Colors: Bevel95 Settings, Theme page, with 16 Colors chosen", properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1));
+        add("bevel95-settings", "16 Colors: Bevel95 Settings, Theme page", properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1));
+        add("display-settings", "16 Colors: Display Properties' Settings tab with 16 Colors chosen", display_scene(theme, era, &fonts, "display-settings"));
         add("properties", "16 Colors: Taskbar Properties", properties_scene(theme, era, &fonts, properties::Sheet::Taskbar, 0));
         add("run", "16 Colors: Run (98 and 2000: a plain title bar)", dialog_scene(theme, &fonts, DialogKind::Run, era));
         add("about", "16 Colors: About Bevel95", about_scene(theme, era, &fonts));
