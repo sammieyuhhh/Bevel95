@@ -4805,6 +4805,21 @@ fn status_changed(ticks: u32) -> bool {
     .unwrap_or(false)
 }
 
+/// The Desktop toolbar (display only so far; its icons are the standard desktop ones). Shown in
+/// the looks that have it while the environment variable BEVEL95_DESKTOP_BAND is set.
+fn desktop_band(look: bevel_core::quick_launch::BandLook) -> Option<bevel_core::paint::DesktopBand> {
+    use bevel_core::quick_launch::BandLook;
+    use bevel_core::window_icons::{icon, ClassicWindow};
+    let BandLook::Classic(era) = look else { return None };
+    if !bevel_core::desktop_band::available(look) || !(bevel_core::desktop_band::ON.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("BEVEL95_DESKTOP_BAND").is_some()) {
+        return None;
+    }
+    let mut icons = vec![icon(era, ClassicWindow::MyDocuments), icon(era, ClassicWindow::MyComputer)];
+    icons.extend(bevel_core::icons::target_icon(era, bevel_core::start::Target::Network));
+    icons.push(icon(era, ClassicWindow::RecycleBin));
+    Some(bevel_core::paint::DesktopBand { icons, title: false })
+}
+
 fn paint_bar(bar: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: paired BeginPaint/EndPaint on our own window.
@@ -5000,6 +5015,7 @@ fn paint_bar(bar: HWND) {
             } else {
                 None
             },
+            desktop_band: desktop_band(app.band_look()),
             ..Bar::default()
         };
         // Windows 7's slots (brief 114): Quick Launch's shortcuts pinned, a running program in its
@@ -5544,6 +5560,14 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         BarCommand::QuickLaunch => {
             let on = with_app(|app| app.quick_launch_on()).unwrap_or(false);
             set_quick_launch(!on);
+        }
+        BarCommand::DesktopBand => {
+            use std::sync::atomic::Ordering;
+            let on = bevel_core::desktop_band::ON.load(Ordering::Relaxed);
+            bevel_core::desktop_band::ON.store(!on, Ordering::Relaxed);
+            let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+            // SAFETY: our own window.
+            unsafe { InvalidateRect(bar, null(), 0) };
         }
         BarCommand::QuickLaunchClose => set_quick_launch(false),
         BarCommand::QuickLaunchOpen => quick_launch::open_folder(),
