@@ -330,7 +330,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_LBUTTONDOWN => {
                 let occupied = OVERLAYS.with(|o| {
                     let mut o = o.borrow_mut();
-                    let v = o.get_mut(&id)?;
+                    let Some(v) = o.get_mut(&id) else {
+                    return false;
+                    };
                     let occupied = hit(v, lp).is_some();
                     v.pressed = hit_enabled(v, lp);
                     v.drag_origin = if occupied {
