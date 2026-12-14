@@ -60,6 +60,8 @@ pub struct Bar {
     pub task_on_top: Option<usize>,
     /// The Quick Launch band, while it is switched on.
     pub quick_launch: Option<quick_launch::Band>,
+    /// The Desktop toolbar (98 and 2000, display only so far), while it is switched on.
+    pub desktop_band: Option<DesktopBand>,
     /// Windows 7's bar style (brief 114): the pinned programs (Quick Launch's shortcuts) in their
     /// order, each with the running task (an index into `tasks`) that stands in its place.
     pub pinned: Vec<Pinned>,
@@ -176,6 +178,13 @@ pub fn draw_final_icon(screen: &mut Framebuffer, scale: crate::scale::Scale, r: 
     true
 }
 
+/// What the Desktop toolbar shows.
+#[derive(Clone, Debug, Default)]
+pub struct DesktopBand {
+    pub icons: Vec<Icon>,
+    pub title: bool,
+}
+
 /// A pinned program on Windows 7's bar (brief 114).
 #[derive(Clone, Debug, Default)]
 pub struct Pinned {
@@ -196,7 +205,9 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
     let _layout = crate::perf::layout_pass();
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
     let quick = bar.quick_launch.as_ref().map(quick_launch::Band::shape);
-    layout::bar_with(theme, fonts, width, bar.tasks.len(), bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.row, quick)
+    let look = quick_launch::BandLook::Classic(theme.era);
+    let desktop_w = bar.desktop_band.as_ref().map_or(0, |d| crate::desktop_band::natural_width(look, fonts, d.icons.len(), d.title));
+    layout::bar_with_band(theme, fonts, width, bar.tasks.len(), bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.row, quick, desktop_w)
 }
 
 /// Paints the whole bar (the framebuffer should be `theme.bar.height` tall) and returns
@@ -246,6 +257,10 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
     if let Some(s) = layout.scroll {
         scroll_button(fb, c, s.up, ScrollArrow::Up, bar.scroll_pressed == Some(ScrollArrow::Up));
         scroll_button(fb, c, s.down, ScrollArrow::Down, bar.scroll_pressed == Some(ScrollArrow::Down));
+    }
+    if let (Some(r), Some(d)) = (layout.desktop, &bar.desktop_band) {
+        let look = quick_launch::BandLook::Classic(theme.era);
+        crate::desktop_band::paint(fb, look, theme, fonts, r.x, r.w, &d.icons, d.title);
     }
     paint_tray(fb, theme, fonts, &layout, bar);
     layout
