@@ -85,12 +85,14 @@ pub enum BarCommand {
     StartMenuProperties,
     /// Show desktop's 7 menu: Peek at desktop switched (`config::Config::seven_peek`).
     PeekAtDesktop,
+    /// The Desktop toolbar on if it is off, off if it is on (Toolbars > Desktop; 98 and 2000).
+    DesktopBand,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 34] = [
+    const ALL: [BarCommand; 35] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -125,6 +127,7 @@ impl BarCommand {
         BarCommand::OpenWindowsExplorer,
         BarCommand::StartMenuProperties,
         BarCommand::PeekAtDesktop,
+        BarCommand::DesktopBand,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -144,12 +147,20 @@ impl BarCommand {
     pub fn shows_nothing_under(self, style: crate::theme::BarStyle) -> Option<&'static str> {
         // Vista (2026-12-09): no classic desktop either, but its own Quick Launch.
         if style == crate::theme::BarStyle::Vista {
-            return matches!(self, BarCommand::DesktopOn | BarCommand::DesktopOff).then_some("the classic desktop");
+            return match self {
+                BarCommand::DesktopOn | BarCommand::DesktopOff => Some("the classic desktop"),
+                BarCommand::DesktopBand => Some("Toolbars > Desktop"),
+                _ => None,
+            };
+        }
+        if style == crate::theme::BarStyle::Xp {
+            return (self == BarCommand::DesktopBand).then_some("Toolbars > Desktop");
         }
         if style != crate::theme::BarStyle::Seven {
             return None;
         }
         match self {
+            BarCommand::DesktopBand => Some("Toolbars > Desktop"),
             BarCommand::DesktopOn | BarCommand::DesktopOff => Some("the classic desktop"),
             BarCommand::QuickLaunch => Some("Toolbars > Quick Launch"),
             BarCommand::QuickLaunchClose => Some("Quick Launch's Close"),
@@ -289,7 +300,13 @@ pub fn toolbars_menu_in(quick_launch: bool, style: crate::theme::BarStyle) -> Me
     if style == crate::theme::BarStyle::Seven {
         return seven_toolbars_menu();
     }
-    toolbars_menu(quick_launch)
+    let mut m = toolbars_menu(quick_launch);
+    // Only the classic bar has the Desktop toolbar so far.
+    if style != crate::theme::BarStyle::Classic {
+        m.entries[TOOLBARS_DESKTOP].disabled = true;
+        m.entries[TOOLBARS_DESKTOP].mark = None;
+    }
+    m
 }
 
 /// What entry `index` of `own_menu(own)` does (`None` for a separator).
@@ -485,16 +502,27 @@ pub fn toolbars_menu(quick_launch: bool) -> Menu {
     if quick_launch {
         ql.mark = Some(Mark::Check);
     }
-    Menu::new(vec![gray("&Address"), gray("&Links"), gray("&Desktop"), ql, MenuEntry::separator(), gray("&New Toolbar...")])
+    let mut desktop = MenuEntry::item("&Desktop", None);
+    if crate::desktop_band::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        desktop.mark = Some(Mark::Check);
+    }
+    Menu::new(vec![gray("&Address"), gray("&Links"), desktop, ql, MenuEntry::separator(), gray("&New Toolbar...")])
 }
 
 /// What entry `index` of `toolbars_menu` does: only Quick Launch does anything.
 pub fn toolbars_entry(index: usize) -> Option<BarCommand> {
-    (index == TOOLBARS_QUICK_LAUNCH).then_some(BarCommand::QuickLaunch)
+    match index {
+        TOOLBARS_QUICK_LAUNCH => Some(BarCommand::QuickLaunch),
+        TOOLBARS_DESKTOP => Some(BarCommand::DesktopBand),
+        _ => None,
+    }
 }
 
 /// Where Quick Launch is in `toolbars_menu`.
 pub const TOOLBARS_QUICK_LAUNCH: usize = 3;
+
+/// Where Desktop is in `toolbars_menu`.
+pub const TOOLBARS_DESKTOP: usize = 2;
 
 /// A submenu of options with a bullet on the one in use.
 fn choices(labels: impl Iterator<Item = (String, bool)>) -> Menu {
@@ -701,7 +729,8 @@ mod tests {
         let on = toolbars_menu(true);
         assert_eq!(labels(&on), ["&Address", "&Links", "&Desktop", "&Quick Launch", "-", "&New Toolbar..."]);
         let working: Vec<bool> = on.entries.iter().map(|e| e.choosable()).collect();
-        assert_eq!(working, [false, false, false, true, false, false]);
+        assert_eq!(working, [false, false, true, true, false, false]);
+        assert_eq!(toolbars_entry(TOOLBARS_DESKTOP), Some(BarCommand::DesktopBand));
         assert_eq!(on.entries[TOOLBARS_QUICK_LAUNCH].mark, Some(Mark::Check));
         assert_eq!(toolbars_menu(false).entries[TOOLBARS_QUICK_LAUNCH].mark, None);
         assert_eq!(toolbars_entry(TOOLBARS_QUICK_LAUNCH), Some(BarCommand::QuickLaunch));
@@ -997,8 +1026,8 @@ mod tests {
     fn switches_that_show_nothing_under_xp_and_7() {
         use crate::theme::BarStyle;
         let refused = |style| -> Vec<BarCommand> { BarCommand::ALL.iter().copied().filter(|c| c.shows_nothing_under(style).is_some()).collect() };
-        assert_eq!(refused(BarStyle::Seven), [BarCommand::DesktopOn, BarCommand::DesktopOff, BarCommand::QuickLaunch, BarCommand::QuickLaunchClose]);
-        assert!(refused(BarStyle::Xp).is_empty(), "XP has its desktop and its Quick Launch");
+        assert_eq!(refused(BarStyle::Seven), [BarCommand::DesktopOn, BarCommand::DesktopOff, BarCommand::QuickLaunch, BarCommand::QuickLaunchClose, BarCommand::DesktopBand]);
+        assert_eq!(refused(BarStyle::Xp), [BarCommand::DesktopBand], "XP has its desktop and its Quick Launch, but no Desktop toolbar yet");
         assert!(refused(BarStyle::Classic).is_empty());
         let quick_refused: Vec<BarCommand> = crate::quick::commands()
             .iter()
