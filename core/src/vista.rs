@@ -226,6 +226,7 @@ pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
     let left = quick.as_ref().map_or(TASKS_X_ALONE, |q| q.rect.right());
     let (tasks, first_task, scroll) = task_buttons(left, tasks_right, bar.tasks.len(), bar.row);
     BarLayout {
+        desktop: None,
         start,
         tasks,
         first_task,
