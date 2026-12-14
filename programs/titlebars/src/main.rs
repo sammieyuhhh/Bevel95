@@ -8,7 +8,6 @@ use std::ptr::{null, null_mut};
 
 use bevel_core::fb::{Framebuffer, Icon, Rect};
 use bevel_core::luna;
-use bevel_core::scale::{MIN_QUARTERS, Scale};
 use bevel_core::text::Fonts;
 use bevel_core::theme::Theme;
 use bevel_core::window::{self, ButtonLook, CAPTION_H, FRAME, Frame, TitleButton};
@@ -25,8 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 struct Overlay {
     hwnd: HWND,
     fb: Option<Framebuffer>,
-    scale: Scale,
-    picture_width: i32,
+    scale: i32,
     shown: Vec<(TitleButton, bool)>,
     sizable: bool,
     maximized: bool,
@@ -35,6 +33,8 @@ struct Overlay {
     key: String,
     /// XP's frame record, when the bar is in XP's style (its buttons are XP's, in XP's places).
     luna: Option<luna::Record>,
+    /// Rows added above the classic caption to reach the window's own title bar's height.
+    dy: i32,
     /// Where it was last put (left, top, width, height, the window it sits above).
     placed: (i32, i32, i32, i32, isize),
 }
@@ -46,8 +46,8 @@ thread_local! {
     static STAMP: Cell<Option<std::time::SystemTime>> = const { Cell::new(None) };
     /// The bars, by the window each belongs to.
     static OVERLAYS: RefCell<HashMap<isize, Overlay>> = RefCell::new(HashMap::new());
-    /// The size asked for on the command line, if any.
-    static BASE: Cell<Option<Scale>> = const { Cell::new(None) };
+    /// The size asked for on the command line (0: Bevel95's own).
+    static BASE: Cell<i32> = const { Cell::new(0) };
     static FOUND: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -106,16 +106,6 @@ fn buttons_for(style: u32, ex: u32) -> Vec<(TitleButton, bool)> {
 /// Where a button is in the overlay's picture.
 fn button_rect(width: i32, sizable: bool, maximized: bool, b: TitleButton) -> Rect {
     if sizable { window::sizable_button_rect(width, maximized, b) } else { window::title_button_rect(width, b) }
-}
-
-fn fit_scale(base: Scale, height: i32, available: i32) -> Scale {
-    for quarters in (MIN_QUARTERS..=base.quarters()).rev() {
-        let scale = Scale::from_quarters(quarters);
-        if scale.len(height) <= available {
-            return scale;
-        }
-    }
-    Scale::ONE
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -285,14 +275,14 @@ fn tick() {
                 let entry = o.entry(target as isize).or_insert_with(|| Overlay {
                     hwnd: create_overlay(target),
                     fb: None,
-                    scale: Scale::ONE,
-                    picture_width: 0,
+                    scale: 1,
                     shown: Vec::new(),
                     sizable: true,
                     maximized: false,
                     pressed: None,
                     key: String::new(),
                     luna: None,
+                    dy: 0,
                     placed: (0, 0, 0, 0, 0),
                 });
                 let style = GetWindowLongW(target, GWL_STYLE) as u32;
@@ -302,7 +292,8 @@ fn tick() {
                 let frame = if sizable { window::sizable_border(maximized) } else { FRAME };
                 // Cover exactly the window's own title bar: the biggest size that fits inside it,
                 // and plain face color below the classic bar when that is shorter.
-                let base = BASE.get().unwrap_or(look.scale);
+                let base = BASE.get();
+                let base = if base > 0 { base } else { look.scale.ceil() };
                 let kind = if maximized {
                     luna::Kind::Maximized
                 } else if sizable {
@@ -311,7 +302,7 @@ fn tick() {
                     luna::Kind::Fixed
                 };
                 let tall = if xp { kind.caption_h() } else { frame + CAPTION_H };
-                let s = fit_scale(base, tall, real);
+                let s = base.min((real / tall).max(1));
                 let mut text = [0u16; 256];
                 let n = GetWindowTextW(target, text.as_mut_ptr(), 256).max(0) as usize;
                 let title = String::from_utf16_lossy(&text[..n]);
@@ -325,8 +316,8 @@ fn tick() {
                     entry.sizable = sizable;
                     entry.maximized = maximized;
                     entry.shown = buttons_for(style, ex);
-                    let width = s.old_cover(r.right - r.left);
-                    let height = s.old_cover(real).max(tall);
+                    let width = (r.right - r.left + s - 1) / s;
+                    let height = ((real + s - 1) / s).max(tall);
                     let mut fb = Framebuffer::new(width, height, look.theme.colors.face);
                     let fonts = Fonts { regular: &look.regular, bold: &look.bold };
                     // 95 and 98 dialogs have no icon; so do windows without a system menu.
@@ -339,9 +330,14 @@ fn tick() {
                         entry.luna =
                             paint_xp(&mut fb, look, &fonts, era, &title, &entry.shown, entry.pressed, kind, active);
                     }
+                    entry.dy = 0;
                     if entry.luna.is_none() {
+                        // The classic bar at its own height, then as tall as the window's own title bar by
+                        // repeating the plain rows of its caption above and below the text and buttons.
+                        let base_h = frame + CAPTION_H;
+                        let mut base = Framebuffer::new(width, base_h, look.theme.colors.face);
                         paint_caption(
-                            &mut fb,
+                            &mut base,
                             look.theme,
                             &fonts,
                             era,
@@ -353,9 +349,24 @@ fn tick() {
                             maximized,
                             active,
                         );
+                        let top_extra = (fb.height - base_h).max(0) / 2;
+                        entry.dy = top_extra;
+                        let w = width as usize;
+                        for y in 0..fb.height {
+                            let src = if y < frame {
+                                y
+                            } else if y < frame + top_extra {
+                                frame
+                            } else if y < frame + top_extra + CAPTION_H {
+                                y - top_extra
+                            } else {
+                                base_h - 1
+                            };
+                            fb.pixels[y as usize * w..(y as usize + 1) * w]
+                                .copy_from_slice(&base.pixels[src as usize * w..(src as usize + 1) * w]);
+                        }
                     }
-                    entry.picture_width = fb.width;
-                    entry.fb = Some(s.enlarge(&fb));
+                    entry.fb = Some(fb);
                     InvalidateRect(entry.hwnd, null(), 0);
                 }
                 // Directly above its window, below whatever is in front of it.
@@ -367,7 +378,8 @@ fn tick() {
                 } else {
                     HWND_TOP
                 };
-                let placed = (r.left, r.top, r.right - r.left, real, after as isize);
+                let height = entry.fb.as_ref().map_or(0, |f| f.height) * entry.scale;
+                let placed = (r.left, r.top, r.right - r.left, height, after as isize);
                 if placed != entry.placed {
                     entry.placed = placed;
                     SetWindowPos(
@@ -467,10 +479,9 @@ fn create_overlay(target: HWND) -> HWND {
 }
 
 fn hit(o: &Overlay, lp: LPARAM) -> Option<TitleButton> {
-    o.fb.as_ref()?;
-    let x = o.scale.old(i32::from(lp as u16 as i16));
-    let y = o.scale.old(i32::from((lp >> 16) as u16 as i16));
-    let width = o.picture_width;
+    let x = i32::from(lp as u16 as i16) / o.scale;
+    let y = i32::from((lp >> 16) as u16 as i16) / o.scale - o.dy;
+    let width = o.fb.as_ref()?.width;
     if let Some(rec) = &o.luna {
         return luna::button_at(rec, width, x, y).filter(|b| b.enabled).map(|b| b.button);
     }
@@ -559,8 +570,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         dc,
                         0,
                         0,
-                        fb.width,
-                        fb.height,
+                        fb.width * v.scale,
+                        fb.height * v.scale,
                         0,
                         0,
                         fb.width,
@@ -589,7 +600,7 @@ fn say(text: &str) {
 fn main() {
     std::panic::set_hook(Box::new(|info| say(&format!("Stopped with an error:\n{info}"))));
     if let Some(n) = std::env::args().nth(1).and_then(|a| a.parse::<i32>().ok()) {
-        BASE.set(Some(Scale::whole(n.clamp(1, 4))));
+        BASE.set(n.clamp(1, 4));
     }
     let name: Vec<u16> = "Bevel95Titlebar\0".encode_utf16().collect();
     // SAFETY: the strings and structures outlive the calls that read them.
@@ -624,21 +635,5 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&msg);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_fractional_scale_when_the_caption_fits() {
-        let requested = Scale::from_quarters(5);
-        assert_eq!(fit_scale(requested, 22, 28), requested);
-    }
-
-    #[test]
-    fn reduces_scale_to_fit_a_short_caption() {
-        assert_eq!(fit_scale(Scale::from_quarters(5), 22, 27), Scale::ONE);
     }
 }
