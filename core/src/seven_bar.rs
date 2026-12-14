@@ -177,6 +177,7 @@ pub fn bar_layout(fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
     let task_pages = task_pages(bar, p.pages.map(|(_, _, per)| per));
     let clock = Rect::new(l.clock.0, 0, (l.clock.1 - l.clock.0 + 1).max(0), l.height);
     BarLayout {
+        desktop: None,
         // The orb's place on the bar: the left zone (56 at 100%).
         start: Rect::new(0, 0, l.dpi.left_zone_end() + 1, l.height),
         tasks,
