@@ -28,6 +28,8 @@ pub struct BarLayout {
     pub number: Option<(usize, Rect)>,
     /// The Quick Launch band, while it is switched on.
     pub quick: Option<quick_launch::Layout>,
+    /// The Desktop toolbar's part of the bar (Bevel95's own wiring of `desktop_band`), left of the tray.
+    pub desktop: Option<Rect>,
     /// Windows 98's and 2000's line and grip before the task buttons while Quick Launch is off
     /// (`quick_launch::task_band`; none in 95).
     pub task_band: Option<quick_launch::TaskBand>,
@@ -127,8 +129,30 @@ pub fn bar_with(
     row: usize,
     quick: Option<quick_launch::Shape>,
 ) -> BarLayout {
+    bar_with_band(theme, fonts, width, task_count, tray_count, number, clock, widest, row, quick, 0)
+}
+
+/// `bar_with`, with `desktop_w` pixels left of the tray for the Desktop toolbar (0: none); the
+/// task buttons end where it begins.
+#[allow(clippy::too_many_arguments)]
+pub fn bar_with_band(
+    theme: &Theme,
+    fonts: &Fonts,
+    width: i32,
+    task_count: usize,
+    tray_count: usize,
+    number: Option<usize>,
+    clock: &str,
+    widest: &str,
+    row: usize,
+    quick: Option<quick_launch::Shape>,
+    desktop_w: i32,
+) -> BarLayout {
     let start = start_button(theme, fonts);
-    let w = tray_well(theme, fonts, width, tray_count, number, clock, widest);
+    let mut w = tray_well(theme, fonts, width, tray_count, number, clock, widest);
+    let tray_x = w.well.x;
+    // The tasks see a tray that begins where the band does.
+    w.well.x -= desktop_w;
     // Never wider than leaves the task area room for one whole task button and its arrows.
     let quick = quick.map(|shape| {
         quick_launch::layout_shape(theme.era, start, w.well, &shape, Some(&theme.task), theme.bar.item_y(), theme.bar.item_h())
@@ -139,6 +163,7 @@ pub fn bar_with(
         (None, Some(t)) => task_buttons_in(theme, t.left, t.right, task_count, row),
         (None, None) => task_buttons(theme, start, w.well, task_count, row),
     };
+    w.well.x = tray_x;
     BarLayout {
         start,
         tasks,
@@ -149,6 +174,7 @@ pub fn bar_with(
         clock: w.clock,
         number: w.number,
         quick,
+        desktop: (desktop_w > 0).then(|| Rect::new(tray_x - desktop_w, 2, desktop_w, 26)),
         task_band,
         pinned: Vec::new(),
         show_desktop: None,
