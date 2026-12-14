@@ -13,6 +13,11 @@ use crate::theme::Era;
 use crate::text::Fonts;
 use crate::theme::Theme;
 
+use std::sync::atomic::AtomicBool;
+
+/// Whether the Desktop toolbar is switched on (Toolbars > Desktop). Not saved yet.
+pub static ON: AtomicBool = AtomicBool::new(false);
+
 const TITLE: &str = "Desktop";
 const TITLE_X: i32 = 11;
 const BUTTON_W: i32 = 23;
