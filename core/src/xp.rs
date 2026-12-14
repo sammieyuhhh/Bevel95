@@ -181,6 +181,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
         None => layout::task_buttons(theme, start, w.well, bar.tasks.len(), bar.row),
     };
     BarLayout {
+        desktop: None,
         start,
         tasks,
         first_task,
