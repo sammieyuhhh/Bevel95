@@ -332,7 +332,8 @@ fn open_sheet<const OWN: bool>() {
 /// Under the 7 style's Aero look the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
 /// (`aero_controls::frame`): its glass, one colour, made at the window's size by `refresh_glass`.
 /// Windows 7 Basic keeps them as they were before Aero came: no frame, Windows' own animation.
-/// Aero is on as the bar has it (`App::aero_glass`: the bar at 100%).
+/// Aero is on as the bar has it (`App::aero_glass`, at every size: the sheets are enlarged by the
+/// size in force and their glass made at their 1x pixels, `made_glass`, as at sizes 1.25 to 2).
 fn seven_frame() -> Option<Glass> {
     with_app(|app| {
         app.aero_glass().then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: false, active: true })
@@ -546,6 +547,7 @@ fn refresh_after_apply<const OWN: bool>() {
     kit::update::<SheetHost<OWN>>(|h| {
         let p = &mut h.form.props;
         p.values = values;
+        p.opened = values;
         p.follow_size();
         p.changed = false;
         p.programs.edited = false;
@@ -608,8 +610,7 @@ fn follow_bar<const OWN: bool>() {
         let p = &mut h.form.props;
         // Only what changed: another choice made in the window and not applied yet stays.
         if new_look {
-            p.values.era = in_effect.era;
-            p.values.bar_style = in_effect.bar_style;
+            p.follow_look(&in_effect);
         }
         if new_colors {
             p.values.colors = in_effect.colors;
@@ -635,7 +636,10 @@ fn follow_bar<const OWN: bool>() {
 fn apply(p: &Properties) {
     if let Some((in_effect, _)) = current_values() {
         save_ticks(p, in_effect.programs);
-        bar::apply_properties(p.sheet.merge(p.values, in_effect));
+        // What the window offers but the person did not change goes in as it is in effect now (an
+        // outside review of 2026-12-12, findings 22 and 23).
+        let chosen = p.sheet.style_chosen(p.values, p.opened);
+        bar::apply_properties(p.sheet.merge_changed(p.values, p.opened, in_effect), chosen);
     }
 }
 

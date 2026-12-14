@@ -102,7 +102,7 @@ mod zones;
 // in `bevel-winkit`; the bar's modules reach it as `crate::font`, `crate::log`, `crate::util`.
 use bevel_winkit::{font, log, util};
 
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -480,15 +480,24 @@ fn install_panic_hook() {
         pointers::give_back("a panic");
         let bar = bar::BAR_HWND.load(Ordering::SeqCst);
         if on_main_thread {
-            if bar != 0 {
-                appbar::remove(bar as HWND);
-            }
-            explorer::restore();
+            // Shown first; the strip asked back only of a first taskbar window that answers (the
+            // core's order, `taskbar_record::give_back`).
+            // The ABM_REMOVE is sent straight after that proof (`remove_proven`: no second probe).
+            bevel_core::taskbar_record::give_back(
+                explorer::show_trays,
+                || {},
+                || bar != 0 && explorer::first_window_answers(),
+                || appbar::remove_proven(bar as HWND),
+                || strip_not_asked_back(bar),
+                explorer::restore,
+            );
         } else {
             explorer::show_trays();
             let given_back = bevel_winkit::panic::within(GIVE_BACK_WAIT, move || {
-                if bar != 0 {
-                    appbar::remove(bar as HWND);
+                if bar != 0 && explorer::first_window_answers() {
+                    appbar::remove_proven(bar as HWND);
+                } else {
+                    strip_not_asked_back(bar);
                 }
                 explorer::restore();
             });
@@ -509,6 +518,14 @@ fn install_panic_hook() {
         // above first (decisions.md, "When Bevel95 cannot start").
         start_failure::panic_before_shown(on_main_thread, bevel_core::start_failure::Taskbar::GivenBack);
     });
+}
+
+/// The panic hook's line when the strip was not asked back (a bar window there, Windows' taskbar not
+/// answering in time): nothing asks it again; the appbar goes with the bar's window.
+fn strip_not_asked_back(bar: usize) {
+    if bar != 0 {
+        log::log("the panic hook: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
+    }
 }
 
 /// How long the panic hook on a worker thread waits for the taskbar's setting to be given back.
@@ -563,6 +580,12 @@ fn restore_command() -> u32 {
         if !running.is_null() {
             let mut pid = 0;
             GetWindowThreadProcessId(running, &mut pid);
+            // The bar's process is held from the first look, so that what is ended below can only
+            // be that same process (a number can be given to another process once it ended).
+            let mut process = if pid != 0 { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) } else { null_mut() };
+            if process.is_null() && pid != 0 {
+                process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            }
             PostMessageW(running, WM_CLOSE, 0, 0);
             for _ in 0..60 {
                 if IsWindow(running) == 0 {
@@ -573,27 +596,37 @@ fn restore_command() -> u32 {
             // Its window gone but its process still there: it is finishing a copy or move of
             // the owner's files (`finish_file_jobs`); Windows' taskbar is back already, the bar's
             // place is free, and the process ends by itself. It is never ended by force for that.
-            if IsWindow(running) == 0 && pid != 0 {
-                let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-                if !process.is_null() {
-                    if WaitForSingleObject(process, 2000) != 0 && bevel_winkit::jobs::is_finishing(pid) {
-                        log::log("--restore: the bar's windows are gone; it is finishing a copy or move and ends by itself");
-                    }
-                    CloseHandle(process);
-                }
+            if IsWindow(running) == 0 && !process.is_null() && WaitForSingleObject(process, 2000) != 0 && bevel_winkit::jobs::is_finishing(pid) {
+                log::log("--restore: the bar's windows are gone; it is finishing a copy or move and ends by itself");
             }
             // A bar that does not close is hung: it is ended, or its notification area window
-            // would keep taking the messages meant for Windows' taskbar.
-            if IsWindow(running) != 0 {
-                let mut pid = 0;
-                GetWindowThreadProcessId(running, &mut pid);
-                let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
-                if !process.is_null() {
-                    TerminateProcess(process, 1);
-                    WaitForSingleObject(process, 5000);
-                    CloseHandle(process);
-                    log::log("--restore: the bar did not close within 3 seconds; ended it");
+            // would keep taking the messages meant for Windows' taskbar. Never while a copy or move
+            // of files runs in it (an outside review of 2026-12-12, finding 5: a half-done move and
+            // its lost Undo step): Setup's word "being ended" (`jobs::may_end`) is held through the
+            // end, so no file job can start in between; with a job running the process is left to
+            // finish it, and Windows' taskbar is given back below all the same.
+            if IsWindow(running) != 0 && !process.is_null() {
+                let mut now = 0;
+                GetWindowThreadProcessId(running, &mut now);
+                let word = if now == pid { bevel_winkit::jobs::may_end(pid) } else { None };
+                match hung_bar(now == pid, word.is_some()) {
+                    HungBar::End => {
+                        if TerminateProcess(process, 1) != 0 {
+                            WaitForSingleObject(process, 5000);
+                            log::log("--restore: the bar did not close within 3 seconds; ended it");
+                        } else {
+                            log::log_win32("--restore: TerminateProcess(the bar that did not close)");
+                        }
+                    }
+                    HungBar::LeaveForItsJob => {
+                        log::log("--restore: the bar did not close within 3 seconds, but a copy or move of files runs in it: it is not ended, so the copy is not cut off; a bar that is hung may not end by itself afterwards (Task Manager can end it once the copy is done); Windows' taskbar is shown now, and its auto-hide setting is not asked of a notification area that does not answer");
+                    }
+                    HungBar::Another => log::log("--restore: the bar's window now belongs to another process; nothing was ended"),
                 }
+                drop(word);
+            }
+            if !process.is_null() {
+                CloseHandle(process);
             }
         }
     }
@@ -607,8 +640,52 @@ fn restore_command() -> u32 {
     0
 }
 
+/// What `--restore` does with a bar whose window is still there after its wait.
+#[derive(Debug, PartialEq, Eq)]
+enum HungBar {
+    /// Ended by force (no file job runs, and none can start: Setup's word is held).
+    End,
+    /// A copy or move of files runs in it (or Windows refused the word): left to finish.
+    LeaveForItsJob,
+    /// The window now belongs to another process than the one first seen: nothing is ended.
+    Another,
+}
+
+/// `same`: the window still belongs to the process first seen; `may_end`: `jobs::may_end` gave leave.
+fn hung_bar(same: bool, may_end: bool) -> HungBar {
+    match (same, may_end) {
+        (false, _) => HungBar::Another,
+        (true, false) => HungBar::LeaveForItsJob,
+        (true, true) => HungBar::End,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A hung bar is ended by `--restore` only with Setup's leave (no copy or move of files runs in
+    /// it) and only when its window still belongs to the process first seen (an outside review of
+    /// 2026-12-12, finding 5). Asked of the leave for a made-up process holding the mark of a running
+    /// file job: no leave, so it is left to finish.
+    #[test]
+    fn a_hung_bar_running_a_file_job_is_never_ended_by_restore() {
+        use super::{HungBar, hung_bar};
+        assert_eq!(hung_bar(true, true), HungBar::End);
+        assert_eq!(hung_bar(true, false), HungBar::LeaveForItsJob);
+        assert_eq!(hung_bar(false, true), HungBar::Another);
+        let marked = 0xFFFF_FF60u32;
+        let name: Vec<u16> = bevel_winkit::jobs::finishing_name(marked).encode_utf16().chain([0]).collect();
+        // SAFETY: a null-terminated name; closed below.
+        let mark = unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 1, name.as_ptr()) };
+        assert!(!mark.is_null());
+        let word = bevel_winkit::jobs::may_end(marked);
+        assert_eq!(hung_bar(true, word.is_some()), HungBar::LeaveForItsJob, "a file job runs: not ended");
+        drop(word);
+        // SAFETY: the handle opened above.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(mark) };
+        let word = bevel_winkit::jobs::may_end(marked);
+        assert_eq!(hung_bar(true, word.is_some()), HungBar::End, "no job: ended");
+    }
+
     /// Every `--restore` goes to `restore_command` before the data folder can stop it (the fifth
     /// safety review of 2026-11-18, A1); no other job does.
     #[test]

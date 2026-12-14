@@ -28,10 +28,12 @@ use crate::util::{rect_h, rect_w};
 /// What Yes does.
 enum Pending {
     Delete(Vec<Target>),
-    EmptyRecycleBin,
+    /// Empty Recycle Bin: the ids of the items the question named, and where to ask again when
+    /// the Recycle Bin holds something else at Yes (`empty_after_yes`).
+    EmptyRecycleBin(Vec<String>, Option<Box<Place>>),
     /// Undo Copy: the copies still as they were made go to the Recycle Bin; then the look's
     /// message names those changed since (left), where the question was.
-    UndoCopy(Vec<bevel_core::drag::Made>, Vec<String>, Option<Box<Place>>, Box<crate::undo::Asking>),
+    UndoCopy(Vec<bevel_core::drag::Made>, Vec<bevel_core::drag::Left>, Option<Box<Place>>, Box<crate::undo::Asking>),
     /// The asker's own action (`ask_then`), carried out on this thread after Yes.
     Then(Box<dyn FnOnce()>),
     /// The asker's two actions (`ask_choice`): the first after Yes, the second after any other
@@ -73,7 +75,7 @@ impl Hosted for ConfirmHost {
         }
         match pending {
             Some(Pending::Delete(targets)) => file_ops::delete(targets),
-            Some(Pending::EmptyRecycleBin) => file_ops::empty_recycle_bin(),
+            Some(Pending::EmptyRecycleBin(asked, again)) => empty_after_yes(asked, again),
             Some(Pending::UndoCopy(take, left, place, asking)) => {
                 crate::undo::delete_copies(take, !left.is_empty(), *asking);
                 if let Some(place) = place.filter(|_| !left.is_empty()).map(|p| *p) {
@@ -208,27 +210,82 @@ pub fn close_asked() {
 /// Recycle Bin is read on a thread of its own, never on the window's (the audit of 2026-12-02,
 /// finding 6: it read every drive letter there, and a network drive whose server is away held the
 /// bar or the desktop for its network timeout); the question comes when the answer is in.
+///
+/// The question remembers the ids of the items it named; at Yes the Recycle Bin is read again and
+/// emptied only when it holds exactly those (`recycle::empty_if_unchanged`, as the Recycle Bin's own
+/// window does); if anything came, went or was replaced while the question was open, nothing is
+/// emptied and the question is asked again with what it holds now; a Recycle Bin that cannot be
+/// read stops (an outside review of 2026-12-12, finding 1: the desktop's Yes emptied whatever the
+/// Recycle Bin held by then, every drive's).
 pub fn ask_empty(place: Place, by_keyboard: bool) {
-    let started = crate::off_thread::run(
-        "recycle bin question",
-        || (file_ops::recycle_bin_count(), file_ops::recycle_bin_single_name()),
-        move |(n, name): (i64, Option<String>)| {
-            if let Some(question) = empty_question(n, name) {
-                ask(place, question, Pending::EmptyRecycleBin, by_keyboard);
+    // Read whole or not at all (an outside review of 2026-12-12, fifth round, item 1): a question
+    // asked about part of the Recycle Bin is never the ground for emptying it.
+    let started = crate::off_thread::run("recycle bin question", crate::recycle::read_whole, move |items: Option<Vec<crate::recycle::BinItem>>| {
+        match items {
+            Some(items) => ask_empty_items(place, items.into_iter().map(|b| (b.id, b.name)).collect(), by_keyboard),
+            None => {
+                log("Empty Recycle Bin: the Recycle Bin could not be read whole; no question, the message instead");
+                show_message(place, crate::recycle::UNREAD_TITLE, crate::recycle::UNREAD_TEXT);
             }
-        },
-    );
+        }
+    });
     if !started {
         log("Empty Recycle Bin: the Recycle Bin could not be read off the window's thread; no question");
     }
 }
 
-/// The question for a Recycle Bin of `n` items (`name`: the one item's name, when read).
-fn empty_question(n: i64, name: Option<String>) -> Option<Question> {
-    match (n, name) {
-        (0, _) => None,
-        (1, Some(name)) => Some(Question::EmptyOne(name)),
-        (n, _) => Some(Question::EmptySeveral(n.max(1) as usize)),
+/// The question naming `items` (ids and names); nothing to ask when there are none.
+fn ask_empty_items(place: Place, items: Vec<(String, String)>, by_keyboard: bool) {
+    let Some(question) = empty_question(&items) else { return };
+    let asked = items.into_iter().map(|(id, _)| id).collect();
+    let again = place.again().map(Box::new);
+    ask(place, question, Pending::EmptyRecycleBin(asked, again), by_keyboard);
+}
+
+/// The question for a Recycle Bin holding `items` (ids and names): one by its name, several by
+/// their number; None when it is empty.
+fn empty_question(items: &[(String, String)]) -> Option<Question> {
+    match items {
+        [] => None,
+        [(_, name)] => Some(Question::EmptyOne(name.clone())),
+        many => Some(Question::EmptySeveral(many.len())),
+    }
+}
+
+/// What Yes to Empty Recycle Bin runs on a file job's thread: the real one reads the Recycle Bin
+/// again and empties it only when unchanged; the tests put a fake in its place and never empty
+/// this PC's.
+type EmptyJob = fn(&[String]) -> crate::recycle::EmptyAnswer;
+
+fn real_empty_job(asked: &[String]) -> crate::recycle::EmptyAnswer {
+    crate::recycle::empty_if_unchanged(asked, 0)
+}
+
+thread_local! {
+    static EMPTY_JOB: Cell<EmptyJob> = const { Cell::new(real_empty_job) };
+}
+
+/// Yes to Empty Recycle Bin: on a counted file job's thread, emptied only if the Recycle Bin still
+/// holds exactly `asked`; changed: the question again (where `again` says) with what it holds now.
+fn empty_after_yes(asked: Vec<String>, again: Option<Box<Place>>) {
+    let job = EMPTY_JOB.with(Cell::get);
+    let started = file_ops::on_thread_then(
+        "desktop empty bin",
+        move || {
+            let answer = job(&asked);
+            if matches!(answer, crate::recycle::EmptyAnswer::Emptied(_)) {
+                crate::undo::after_bin_change();
+            }
+            answer
+        },
+        move |answer| match (answer, again) {
+            (crate::recycle::EmptyAnswer::Changed(now), Some(place)) => ask_empty_items(*place, now, false),
+            (crate::recycle::EmptyAnswer::Unread, Some(place)) => show_message(*place, crate::recycle::UNREAD_TITLE, crate::recycle::UNREAD_TEXT),
+            _ => {}
+        },
+    );
+    if !started {
+        log("Empty Recycle Bin: not started; nothing emptied");
     }
 }
 
@@ -281,10 +338,25 @@ impl Hosted for RenameWarningHost {
     }
 }
 
+/// Whether an extension warning is open and waiting for its answer (a second rename's question
+/// then waits: `ask_rename`).
+pub fn rename_warning_waiting() -> bool {
+    WARNING_ANSWER.with(Cell::get).is_some()
+}
+
 /// Opens the extension warning where USER put a message box on the screen `screen` (the main
 /// screen's whole rectangle), at the size `look.scale`. `by_keyboard`: the name was taken with
 /// Enter. `answered` hears Yes or No (No also when the warning could not open).
 pub fn ask_rename(look: Look, era: Era, kind: Kind, screen: RECT, by_keyboard: bool, answered: fn(bool)) {
+    // One warning at a time (an outside review of 2026-12-12, finding 29): a second rename's
+    // warning replaced the first, whose rename box was left waiting for ever. The second waits: it
+    // is answered No at once (its box opens again with the name typed, nothing renamed), and the
+    // first keeps its question and its answer.
+    if rename_warning_waiting() {
+        log("an extension warning is already open for another rename: this one waits (its box opens again, nothing renamed)");
+        answered(false);
+        return;
+    }
     let scale = look.scale;
     // (An open one would be closed by `open_as`: it must not answer for this one.)
     WARNING_ANSWERED.with(|a| a.set(true));
@@ -419,6 +491,10 @@ fn undo_known(place: Place, plan: Option<crate::undo::Plan>) {
             let (title, text) = bevel_core::drag::undo_from_temp(place.era, &left, others_back);
             show_message(place, &title, &text);
         }
+        Some(crate::undo::Plan::LeftInBin(n)) => {
+            let (title, text) = bevel_core::drag::undo_left_in_bin(place.era, n);
+            show_message(place, &title, &text);
+        }
         _ => {}
     }
 }
@@ -504,14 +580,109 @@ pub fn show_message(place: Place, title: &str, text: &str) {
 mod tests {
     use super::*;
 
+    /// Two folder windows' renames each ask the extension warning (an outside review of 2026-12-12,
+    /// finding 29): the second waits (answered No at once: its box opens again, nothing renamed),
+    /// and the first keeps its question; its answer still reaches it. No window is opened here: the
+    /// first warning stands in as its waiting answer.
+    #[test]
+    fn a_second_rename_warning_waits_for_the_first() {
+        thread_local! {
+            static HEARD: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn first(yes: bool) {
+            HEARD.with(|h| h.borrow_mut().push(("first", yes)));
+        }
+        fn second(yes: bool) {
+            HEARD.with(|h| h.borrow_mut().push(("second", yes)));
+        }
+        WARNING_ANSWERED.with(|a| a.set(false));
+        WARNING_ANSWER.with(|a| a.set(Some(first)));
+        assert!(rename_warning_waiting());
+        let look = crate::look::for_look(Era::Win98, bevel_core::colors16::Depth::TrueColor, bevel_core::scale::Scale::ONE);
+        ask_rename(look, Era::Win98, Kind::Tool, RECT { left: 0, top: 0, right: 800, bottom: 600 }, false, second);
+        assert_eq!(HEARD.with(|h| h.borrow().clone()), [("second", false)], "the second waits");
+        assert!(rename_warning_waiting(), "the first still waits for its answer");
+        RenameWarningHost::answer(true);
+        assert_eq!(HEARD.with(|h| h.borrow().clone()), [("second", false), ("first", true)], "the first's answer reaches it");
+        assert!(!rename_warning_waiting());
+    }
+
     /// A Delete question is open and a second question comes (another Delete, Undo Copy's):
     /// opening it closes the first (its `closed`), and the second's Yes must still have its action.
     #[test]
     fn a_second_question_keeps_its_own_action() {
         PENDING.with(|p| *p.borrow_mut() = Some(Pending::Delete(Vec::new())));
-        take_over(Pending::EmptyRecycleBin, drop_pending);
+        take_over(Pending::EmptyRecycleBin(Vec::new(), None), drop_pending);
         let left = PENDING.with(|p| p.borrow_mut().take());
-        assert!(matches!(left, Some(Pending::EmptyRecycleBin)), "the new question's action is the one waiting");
+        assert!(matches!(left, Some(Pending::EmptyRecycleBin(..))), "the new question's action is the one waiting");
+    }
+
+    /// Empty Recycle Bin's question names the items by their ids, and its Yes hands exactly those
+    /// ids to the emptying that reads the Recycle Bin again (an outside review of 2026-12-12,
+    /// finding 1: the desktop's Yes emptied whatever the Recycle Bin held by then). A fake stands
+    /// in for the emptying: this PC's Recycle Bin is never read or emptied here.
+    #[test]
+    fn empty_recycle_bins_yes_empties_only_what_the_question_named() {
+        use crate::recycle::EmptyAnswer;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+        static SEEN: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
+        fn fake(asked: &[String]) -> EmptyAnswer {
+            SEEN.lock().unwrap().push(asked.to_vec());
+            EmptyAnswer::Changed(vec![("::bin b".into(), "B".into())])
+        }
+        assert!(empty_question(&[]).is_none(), "nothing to ask about an empty Recycle Bin");
+        assert_eq!(empty_question(&[("::bin a".into(), "A".into())]), Some(Question::EmptyOne("A".into())));
+        assert_eq!(empty_question(&[("1".into(), "A".into()), ("2".into(), "B".into())]), Some(Question::EmptySeveral(2)));
+
+        EMPTY_JOB.with(|j| j.set(fake));
+        PENDING.with(|p| *p.borrow_mut() = Some(Pending::EmptyRecycleBin(vec!["::bin a".into()], None)));
+        ConfirmHost::activate(Part::Yes);
+        let mut msg = MSG::default();
+        while crate::off_thread::waiting() {
+            // SAFETY: this thread's own message loop.
+            unsafe {
+                GetMessageW(&mut msg, null_mut(), 0, 0);
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        EMPTY_JOB.with(|j| j.set(real_empty_job));
+        assert_eq!(*SEEN.lock().unwrap(), vec![vec!["::bin a".to_string()]], "the emptying was given the ids asked about");
+        assert!(PENDING.with(|p| p.borrow().is_none()), "a changed Recycle Bin with nowhere to ask: no new action");
+    }
+
+    /// Nothing in the programs empties the Recycle Bin but the checked way (`recycle::empty_checked`
+    /// through `empty_if_unchanged`): a guard of the sources, so no second unchecked emptying comes
+    /// back (it failed before: `file_ops::empty_recycle_bin`).
+    #[test]
+    fn the_recycle_bin_is_emptied_only_the_checked_way() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut found = Vec::new();
+        for dir in ["platform", "programs", "core"] {
+            let mut stack = vec![root.join(dir)];
+            while let Some(d) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&d) else { continue };
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        if !p.ends_with("tests") && !p.ends_with("target") {
+                            stack.push(p);
+                        }
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        let text = std::fs::read_to_string(&p).unwrap_or_default();
+                        // Only the code before a file's own tests counts.
+                        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+                        for (n, line) in code.lines().enumerate() {
+                            if line.contains("SHEmptyRecycleBinW(") {
+                                found.push(format!("{}:{}", p.display(), n + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "one emptying, in recycle::empty_if_unchanged: {found:?}");
+        assert!(found[0].contains("recycle.rs"), "{found:?}");
     }
 
     /// The bar closes an asker's question (Quick Launch's) at its end or a change of look: its
@@ -528,9 +699,9 @@ mod tests {
         ConfirmHost::activate(Part::Yes);
         assert!(!done.get(), "nothing was done");
 
-        PENDING.with(|p| *p.borrow_mut() = Some(Pending::EmptyRecycleBin));
+        PENDING.with(|p| *p.borrow_mut() = Some(Pending::EmptyRecycleBin(Vec::new(), None)));
         close_asked();
-        assert!(matches!(PENDING.with(|p| p.borrow_mut().take()), Some(Pending::EmptyRecycleBin)), "another kind of question stays");
+        assert!(matches!(PENDING.with(|p| p.borrow_mut().take()), Some(Pending::EmptyRecycleBin(..))), "another kind of question stays");
     }
 
     /// A choice (the bar's Size question): Yes runs only its first action; No, the X and every

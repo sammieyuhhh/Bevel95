@@ -488,10 +488,24 @@ impl NotepadWindow {
 
     /// The text was saved to `path` in `format`.
     pub fn saved_as(&mut self, path: &str, format: Format) {
+        self.saved_revision_as(path, format, self.history.changes);
+    }
+
+    /// The text's revision now (every change, undone and redone, counts): taken with the bytes a
+    /// save writes (`saved_revision_as`).
+    pub fn revision(&self) -> u64 {
+        self.history.changes
+    }
+
+    /// The text as it was at `revision` was saved to `path` in `format`: only that revision counts
+    /// as saved; a change made while the save ran keeps the text marked changed (an outside review
+    /// of 2026-12-12, finding 11: the Replace window changed the text during a save, and the save
+    /// marked the newer text saved).
+    pub fn saved_revision_as(&mut self, path: &str, format: Format, revision: u64) {
         self.path = Some(path.to_string());
         self.format = format;
         self.read_only = None;
-        self.saved_at = self.history.changes;
+        self.saved_at = revision;
         self.history.close();
         self.retitle();
         self.dirty = None;
@@ -1129,19 +1143,68 @@ impl NotepadWindow {
         self.find_next(&Search { down: true, ..search.clone() })
     }
 
-    /// Replace All: every place from the top, each one Undo step (PROVISIONAL: 2000's own Undo of
+    /// Replace All: every place from the top, as ONE Undo step (PROVISIONAL: 2000's own Undo of
     /// Replace All not tried). The count replaced.
+    ///
+    /// One pass from the top: the places (left to right, none overlapping, the replacement never
+    /// searched again) are found one after another straight from the text, folded a character at
+    /// a time, and the lines they are on rebuilt once, with the text and caret that replacing one
+    /// place after another gave (an outside review of 2026-12-12, finding 9: each place searched the
+    /// whole line again). Nothing is kept per place (its fifth round, item 9: a table of every
+    /// character, every place's range, its own Undo step and copies, about 1.25 GiB for every
+    /// character of a 16 MiB line, while Undo keeps 50 steps): the Undo step holds the changed
+    /// lines as they were and as they are.
     pub fn replace_all(&mut self, search: &Search, with: &str) -> usize {
         if !self.editable() || search.what.is_empty() {
             return 0;
         }
         let start = Pos::default();
         self.select(start, start);
-        let down = Search { down: true, ..search.clone() };
+        let what: Vec<char> = if search.match_case { search.what.chars().collect() } else { search.what.chars().map(crate::text::fold_char).collect() };
+        let inserted = encoding::lines_of(with);
+        // The first and last lines with a place (a look without keeping anything).
+        let (mut first, mut last) = (None, 0);
+        for line in 0..self.text.line_count() {
+            if next_place(self.text.line(line), 0, &what, search.match_case).is_some() {
+                first.get_or_insert(line);
+                last = line;
+            }
+        }
+        let Some(first) = first else {
+            self.last_search = search.clone();
+            self.dirty = None;
+            return 0;
+        };
+        // Those lines as they come out, the caret after the last replacement.
         let mut n = 0;
-        while self.find_next(&down) {
-            self.put(encoding::lines_of(with), Kind::Other);
-            n += 1;
+        let mut out = vec![String::new()];
+        let mut caret = start;
+        for line in first..=last {
+            if line > first {
+                out.push(String::new());
+            }
+            let s = self.text.line(line);
+            let mut from = 0;
+            while let Some((a, b)) = next_place(s, from, &what, search.match_case) {
+                out.last_mut().expect("never empty").push_str(&s[from..a]);
+                join_lines(&mut out, &inserted);
+                caret = Pos::new(first + out.len() - 1, out.last().map_or(0, String::len));
+                from = b;
+                n += 1;
+            }
+            out.last_mut().expect("never empty").push_str(&s[from..]);
+        }
+        let removed: Vec<String> = (first..=last).map(|l| self.text.line(l).to_string()).collect();
+        let end = Pos::new(last, removed.last().map_or(0, String::len));
+        self.text.replace(Pos::new(first, 0), end, &out);
+        self.history.close();
+        self.history.record(Pos::new(first, 0), removed, out, Kind::Other);
+        if n > 0 {
+            self.caret = caret;
+            self.anchor = caret;
+            self.at_row_end = false;
+            self.goal = None;
+            self.show_caret();
         }
         self.last_search = search.clone();
         self.dirty = None;
@@ -2245,6 +2308,47 @@ impl NotepadWindow {
             self.dirty = None;
         }
         Some(r)
+    }
+}
+
+/// The next place of `what` (already folded unless `match_case`) in the line `s` at or after byte
+/// `from` (a character's boundary), as a byte range: the places come left to right and none
+/// overlapping when each search goes on from the end of the place before, as Find Next does after a
+/// replacement. Nothing is kept: the line's characters are read (and folded) as they are compared.
+fn next_place(s: &str, from: usize, what: &[char], match_case: bool) -> Option<(usize, usize)> {
+    let same = |c: char, w: char| if match_case { c == w } else { crate::text::fold_char(c) == w };
+    let mut start = from;
+    while !what.is_empty() && start < s.len() {
+        let mut end = start;
+        let mut chars = s[start..].char_indices();
+        let mut matched = true;
+        for &w in what {
+            match chars.next() {
+                Some((i, c)) if same(c, w) => end = start + i + c.len_utf8(),
+                Some(_) => {
+                    matched = false;
+                    break;
+                }
+                // Fewer characters left than `what` has: no place from here on.
+                None => return None,
+            }
+        }
+        if matched {
+            return Some((start, end));
+        }
+        start += s[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// `b` joined to the end of `a` (the last line of `a` goes on with the first of `b`).
+fn join_lines(a: &mut Vec<String>, b: &[String]) {
+    if let Some((first, rest)) = b.split_first() {
+        match a.last_mut() {
+            Some(last) => last.push_str(first),
+            None => a.push(first.clone()),
+        }
+        a.extend(rest.iter().cloned());
     }
 }
 

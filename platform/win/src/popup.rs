@@ -10,6 +10,7 @@
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use bevel_core::bar_menu::{self, BarCommand, BarEntry};
 use bevel_core::fb::{Framebuffer, Icon, Rect};
@@ -24,6 +25,7 @@ use bevel_core::text::{escape_access_keys, split_access_key};
 use bevel_core::theme::Era;
 use bevel_core::volume;
 use bevel_core::window_menu::{self, GroupCommand, WindowCommand};
+use bevel_winkit::perf;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateRectRgn, EndPaint, InvalidateRect, PAINTSTRUCT, SetWindowRgn, UpdateWindow,
@@ -194,12 +196,53 @@ pub struct Popup {
     coverage: Vec<u8>,
     /// A layered menu's change waits to be presented (`repaint`, `WM_MENU_PRESENT`).
     pending: bool,
+    /// Kept on this opening so closing before the first paint drops the measurement.
+    first_frame: FirstFrame,
     /// 7's Start menu under Aero: the glass behind its window's glass part (`seven_glass`, read as
     /// it opens) and its monitor.
     aero: Option<(Framebuffer, Rect)>,
     /// 7's Start menu switching to or from All Programs: the picture it showed (and its coverage)
     /// fading into the new one since then (`seven_start::switch_fade`).
     fade: Option<(Framebuffer, Vec<u8>, std::time::Instant)>,
+}
+
+/// A layered Start menu is painted before ShowWindow. A classic one may get WM_PAINT
+/// during or after ShowWindow. Count the first frame once both have completed.
+#[derive(Default)]
+struct FirstFrame {
+    input: Option<Instant>,
+    painted: bool,
+    shown: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FrameEvent {
+    Painted,
+    Shown,
+}
+
+impl FirstFrame {
+    fn mark(&mut self, event: FrameEvent) -> Option<Instant> {
+        match event {
+            FrameEvent::Painted => self.painted = true,
+            FrameEvent::Shown => self.shown = true,
+        }
+        if self.painted && self.shown { self.input.take() } else { None }
+    }
+}
+
+fn mark_first_frame(hwnd: HWND, event: FrameEvent) {
+    if !perf::enabled() {
+        return;
+    }
+    let input = with_app(|app| {
+        let root = app.menus.first_mut().filter(|p| p.hwnd == hwnd)?;
+        root.first_frame.mark(event)
+    })
+    .flatten();
+    if let Some(input) = input {
+        perf::record(perf::Metric::StartOpen, input.elapsed());
+    }
 }
 
 impl Popup {
@@ -513,6 +556,8 @@ pub fn window_list_open() -> Option<Vec<u64>> {
 /// Opens the Start menu above the Start button. Opened from the keyboard, Windows 2000 also
 /// underlines the access keys (Windows 95 and 98 always do).
 pub fn open_start(bar: HWND, by_keyboard: bool) {
+    // The keyboard hook posts a separate command. Keep the click distribution mouse-only.
+    let input = if by_keyboard { None } else { perf::input_start() };
     let Some((era, opts, small, button, shown, seven)) = with_app(|app| {
         Some((
             app.era,
@@ -556,7 +601,7 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
     if with_app(|app| app.vista()).unwrap_or(false) {
         let (kind, mut menu) = vista_start_menu(room);
         menu.show_keys = by_keyboard;
-        open_root(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button));
+        open_root_from(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button), input);
         return;
     }
     if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
@@ -566,18 +611,18 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
         let room = with_app(|app| app.seven_factor().old_fit(button.y - app.monitor.top)).unwrap_or(room);
         let (kind, mut menu) = seven_start_menu(room, dpi);
         menu.show_keys = by_keyboard;
-        open_root(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button));
+        open_root_from(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button), input);
         return;
     }
     if with_app(|app| app.xp()).unwrap_or(false) {
         let (kind, mut menu) = xp_start_menu(room);
         menu.show_keys = by_keyboard;
-        open_root(bar, kind, menu, MenuStyle::XpStart, At::StartButton(button));
+        open_root_from(bar, kind, menu, MenuStyle::XpStart, At::StartButton(button), input);
         return;
     }
     let (style, mut menu) = start_menu_shown(era, opts, small);
     menu.show_keys = era.always_shows_keys() || by_keyboard;
-    open_root(bar, Kind::Start, menu, style, At::StartButton(button));
+    open_root_from(bar, Kind::Start, menu, style, At::StartButton(button), input);
 }
 
 /// Windows XP's Start menu (brief 112): the Windows user's name, the shortcuts of Quick Launch as
@@ -728,6 +773,10 @@ fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
 }
 
 fn open_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, at: At) {
+    open_root_from(bar, kind, menu, style, at, None);
+}
+
+fn open_root_from(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, at: At, input: Option<Instant>) {
     close(false);
     let mut menu = menu;
     let style = seven_look(&kind, style, &mut menu);
@@ -775,7 +824,7 @@ fn open_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, at: At) {
             (x, room.bottom() - h)
         }
     };
-    show_root(bar, kind, menu, style, layout, Rect::new(left, top, w, h), previous);
+    show_root(bar, kind, menu, style, (layout, Rect::new(left, top, w, h)), previous, input);
 }
 
 /// XP's and 7's Start menus at every size (the owner, 2026-11-25; at size 1 too: the shell's own
@@ -830,7 +879,7 @@ fn start_finals(kind: &Kind, menu: &mut Menu, layout: &MenuLayout, scale: Scale)
 }
 
 /// Shows a root menu laid out and placed (screen pixels), taking the focus.
-fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLayout, rect: Rect, previous: HWND) {
+fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, (layout, rect): (MenuLayout, Rect), previous: HWND, input: Option<Instant>) {
     // XP's and 7's Start menus only: their rounded corners see-through (brief 125). Every other
     // menu, the classic looks' all, keeps its plain window.
     let layered = matches!(style, MenuStyle::XpStart | MenuStyle::SevenStart);
@@ -842,7 +891,8 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
     let aero = menu_colors().and_then(|c| seven_glass(bar, hwnd, &menu, rect, c)).map(|(a, _)| a);
-    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, aero, fade: None };
+    let first_frame = FirstFrame { input, ..Default::default() };
+    let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, first_frame, aero, fade: None };
     with_app(|app| app.menus.push(popup));
     if layered {
         // A layered window shows nothing until it is given its picture.
@@ -851,6 +901,9 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     // SAFETY: our own windows.
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
+        if input.is_some() {
+            mark_first_frame(hwnd, FrameEvent::Shown);
+        }
         take_focus(hwnd);
         if start {
             InvalidateRect(bar, null(), 0); // the Start button (or the "»") is drawn pressed now
@@ -902,7 +955,7 @@ pub fn open_test_long_menu(bar: HWND, n: usize) {
         return;
     };
     log(&format!("test long menu: opened with {n} entries ({} columns{})", layout.columns.len(), if layout.scroll.is_some() { ", scrolling" } else { "" }));
-    show_root(bar, Kind::Test(Vec::new()), menu, MenuStyle::Cascade, layout, rect, previous);
+    show_root(bar, Kind::Test(Vec::new()), menu, MenuStyle::Cascade, (layout, rect), previous, None);
 }
 
 /// The live test's made-up menus (`open_test_long_menu`): at the top, two folders and `n` entries;
@@ -1354,6 +1407,7 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         layered,
         coverage: Vec::new(),
         pending: false,
+        first_frame: FirstFrame::default(),
         fade: None,
         aero: None,
     };
@@ -1496,21 +1550,25 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
 /// plain colour stands in until then; the second element says whether it is the glass read.
 /// shortcut: read once as the menu opens (Windows' follows what changes behind it), read again on
 /// a change behind it if that shows.
+/// Above size 2 the menu is drawn at its 1x pixels and enlarged (`popup_scale`): its glass is read
+/// for its body on the screen, at those 1x pixels (`glass::glass_enlarged`), and laid under it
+/// there (`new_picture`).
 fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect, colors: MenuColors) -> Option<((Framebuffer, Rect), bool)> {
-    let body = bevel_core::seven_start::glass_rect(menu)?;
+    let (monitor, color, clear, factor) = colors;
+    let body = factor.rect(bevel_core::seven_start::glass_rect(menu)?);
     let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
-    let (monitor, color, clear) = colors;
-    let (glass, ready) = crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, clear)
-        .or_else(|| crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, false))?;
+    let (glass, ready) = crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, clear, factor)
+        .or_else(|| crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, false, factor))?;
     let m = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
     Some(((glass, m), ready))
 }
 
-/// The bar's monitor and Aero's colour and transparency, as the menu's glass is read with them.
-type MenuColors = (windows_sys::Win32::Foundation::RECT, bevel_core::seven::glass::Colorization, bool);
+/// The bar's monitor, Aero's colour and transparency, and the factor 7's Start menu is enlarged by
+/// (1 up to size 2), as the menu's glass is read with them.
+type MenuColors = (windows_sys::Win32::Foundation::RECT, bevel_core::seven::glass::Colorization, bool, Scale);
 
 fn menu_colors() -> Option<MenuColors> {
-    with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+    with_app(|app| (app.monitor, app.seven_color, app.seven_transparency, popup_scale(app, MenuStyle::SevenStart)))
 }
 
 /// The glass's thread read 7's Start menu's glass (`WM_MENU_GLASS`): laid under the menu, which
@@ -2738,7 +2796,7 @@ fn seven_scroll_press(hwnd: HWND, x: i32, y: i32) -> bool {
         return false;
     };
     let (x, y) = in_layout(hwnd, x, y);
-    if !s.bar.contains(x, y) {
+    if !on_bar(s.bar, (x, y)) {
         return false;
     }
     let page = s.page;
@@ -2779,11 +2837,21 @@ fn seven_drag(hwnd: HWND, y: i32) -> bool {
 fn in_layout(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
     with_app(|app| {
         let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
-        let s = popup_scale(app, popup.style);
-        Some((s.old(x), s.old(y)))
+        Some(layout_point(popup_scale(app, popup.style), x, y))
     })
     .flatten()
     .unwrap_or((x, y))
+}
+
+/// A point of a menu window enlarged by `s`, in its layout's pixels.
+fn layout_point(s: Scale, x: i32, y: i32) -> (i32, i32) {
+    (s.old(x), s.old(y))
+}
+
+/// Whether a point in the layout's pixels is on 7's All Programs scroll bar `bar` (the press and
+/// the release ask alike).
+fn on_bar(bar: Rect, (x, y): (i32, i32)) -> bool {
+    bar.contains(x, y)
 }
 
 /// The thumb let go. True if it was held.
@@ -2848,9 +2916,11 @@ fn paint_menu(hwnd: HWND) {
     })
     .flatten();
     // SAFETY: see above.
-    unsafe { EndPaint(hwnd, &ps) };
+    let ended = unsafe { EndPaint(hwnd, &ps) };
     if layered == Some(true) {
         present(hwnd);
+    } else if layered == Some(false) && !hdc.is_null() && ended != 0 && rect_w(&ps.rcPaint) > 0 && rect_h(&ps.rcPaint) > 0 {
+        mark_first_frame(hwnd, FrameEvent::Painted);
     }
 }
 
@@ -2891,8 +2961,10 @@ fn repaint(hwnd: HWND) {
 /// window stays where it is (`Popup::rect`), so what it opens still stands against it.
 fn present(hwnd: HWND) {
     let picture = with_app(|app| shown_picture(app, hwnd)).flatten();
-    if let Some((rect, picture, coverage)) = picture {
-        crate::layered::present(hwnd, rect, &picture, &coverage);
+    if let Some((rect, picture, coverage)) = picture
+        && crate::layered::present(hwnd, rect, &picture, &coverage)
+    {
+        mark_first_frame(hwnd, FrameEvent::Painted);
     }
 }
 
@@ -2931,6 +3003,10 @@ fn start_fade(level: usize) {
 fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuffer, Vec<u8>)> {
     let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
     app.menus[i].pending = false;
+    let scale = popup_scale(app, app.menus[i].style);
+    if app.menus[i].aero.is_some() && scale.quarters() != 4 {
+        return enlarged_on_glass(app, i, scale);
+    }
     let black = render(app, &app.menus[i], 0xFF00_0000);
     // (under Aero what the glass shows through changes with the part under the pointer)
     if app.menus[i].coverage.is_empty() || app.menus[i].aero.is_some() {
@@ -2950,6 +3026,42 @@ fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuff
     let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);
     exact.blit(&black, 0, 0);
     Some((popup.rect, exact, Vec::new()))
+}
+
+/// 7's Start menu on glass above size 2 (2026-12-12): drawn at its 1x pixels (its pictures at the
+/// measured size, as `render` draws them before enlarging), laid on its glass there as at 100%
+/// (`seven_start::on_glass`, the glass read at those pixels: `seven_glass`), then the picture and
+/// its see-through shares enlarged by `scale` together.
+fn enlarged_on_glass(app: &mut crate::bar::App, i: usize, scale: Scale) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    let small = |app: &crate::bar::App, back: u32| {
+        let popup = &app.menus[i];
+        let mut fb = Framebuffer::new(popup.layout.width, popup.layout.height, back);
+        paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout);
+        for (r, icon) in &popup.finals {
+            paint::draw_final_icon(&mut fb, Scale::ONE, *r, icon);
+        }
+        fb
+    };
+    let (black, white) = (small(app, 0xFF00_0000), small(app, 0xFFFF_FFFF));
+    let coverage = bevel_core::fb::coverage(&black, &white);
+    let popup = &app.menus[i];
+    let (glass, m) = popup.aero.as_ref()?;
+    let at = (scale.old(popup.rect.x - m.x), scale.old(popup.rect.y - m.y));
+    let screen = (scale.old_cover(m.w), scale.old_cover(m.h));
+    let (picture, shares) = bevel_core::seven_start::on_glass(&popup.menu, &black, &coverage, glass, at, screen);
+    let (picture, shares) = crate::layered::enlarged(scale, &picture, &shares);
+    let rect = popup.rect;
+    app.menus[i].coverage = crate::layered::enlarged(scale, &black, &coverage).1;
+    if (picture.width, picture.height) == (rect.w, rect.h) {
+        return Some((rect, picture, shares));
+    }
+    // (the window's own size, as `layered::present` takes nothing else)
+    let mut exact = Framebuffer::new(rect.w, rect.h, 0xFF00_0000);
+    exact.blit(&picture, 0, 0);
+    let fit = (0..rect.h).flat_map(|y| (0..rect.w).map(move |x| (x, y))).map(|(x, y)| {
+        if x < picture.width && y < picture.height { shares[(y * picture.width + x) as usize] } else { 0 }
+    });
+    Some((rect, exact, fit.collect()))
 }
 
 /// Opens a menu entry's `target` (`Action::Open`, the 7 Start menu's search results): the menus go
@@ -3062,7 +3174,10 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| s.bar.contains(x, y)) {
+            // The bar is in the layout's pixels, as the press finds it (an outside review of
+            // 2026-12-12, finding 35: the window's pixels were compared above size 2, and a click
+            // on a program row was taken for the scroll bar).
+            if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| on_bar(s.bar, in_layout(hwnd, x, y))) {
                 return 0;
             }
             // 7's user picture (no look under the pointer, no tip: Windows 7 on the VM) opens User
@@ -3115,4 +3230,45 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     }
     // SAFETY: default handling for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_open_needs_both_paint_and_show_in_either_order_and_counts_once() {
+        use FrameEvent::{Painted, Shown};
+        let input = Instant::now();
+        for (first, second) in [(Painted, Shown), (Shown, Painted)] {
+            let mut frame = FirstFrame { input: Some(input), ..Default::default() };
+            assert_eq!(frame.mark(first), None);
+            assert_eq!(frame.mark(first), None);
+            assert_eq!(frame.mark(second), Some(input));
+            assert_eq!(frame.mark(Painted), None);
+            let mut unmeasured = FirstFrame::default();
+            assert_eq!(unmeasured.mark(first), None);
+            assert_eq!(unmeasured.mark(second), None);
+        }
+    }
+
+    /// An outside review of 2026-12-12, finding 35: Windows 7's enlarged Start menu (its layout
+    /// drawn twice its size here), a long All Programs list whose scroll bar stands at x 490 to 507
+    /// of the layout. A release at the window's (500, 64) is on a program row (the layout's
+    /// (250, 32)), never on the bar, though the window's pixels fall inside the bar's layout
+    /// rectangle (the old compare); the real bar, at the window's (996, 200), is the bar. The press
+    /// and the release ask alike (`on_bar` after `layout_point`; read in the source).
+    #[test]
+    fn the_enlarged_seven_menu_tells_its_scroll_bar_in_the_layouts_pixels() {
+        let bar = Rect::new(490, 0, 17, 400);
+        let twice = Scale::whole(2);
+        assert_eq!(layout_point(twice, 500, 64), (250, 32));
+        assert!(!on_bar(bar, layout_point(twice, 500, 64)), "a program row");
+        assert!(bar.contains(500, 64), "the old compare took it for the bar");
+        assert!(on_bar(bar, layout_point(twice, 996, 200)), "the bar itself");
+        let source = include_str!("popup.rs");
+        let release = source.split("WM_LBUTTONUP => {").nth(1).unwrap();
+        let first = release.lines().take(8).collect::<Vec<_>>().join("\n");
+        assert!(first.contains("on_bar(s.bar, in_layout(hwnd, x, y))"), "the release converts as the press does");
+    }
 }
