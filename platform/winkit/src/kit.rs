@@ -52,12 +52,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCHAR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU,
+    WM_SHOWWINDOW, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
+    WS_POPUP, WS_SYSMENU, WM_WINDOWPOSCHANGING,
 };
 
 use crate::log::{log, log_win32};
-use crate::util::{blit, point, take_focus, wide};
+use crate::perf::{self, Metric};
+use crate::util::{point, take_focus, wide};
+
+mod paint;
+#[cfg(test)]
+mod paint_tests;
 
 pub const KIT_CLASS: &str = "Bevel95Window";
 /// The caret's blink timer; a window's own timers use other ids.
@@ -107,6 +112,14 @@ pub trait Hosted: Sized + 'static {
     }
     /// One of its timers ran out. True if what it shows changed.
     fn timer(&mut self, _id: usize) -> bool {
+        false
+    }
+    /// The window was made and is about to be shown for the first time (its picture can be had:
+    /// `picture`).
+    fn created(_hwnd: HWND) {}
+    /// The window may show a secret (a Wi-Fi key, its characters shown): every picture painted of
+    /// it is overwritten once it is on the screen, and none is kept (`scrub`).
+    fn holds_secret() -> bool {
         false
     }
     /// The window is about to go (it still exists: a program notes where it was).
@@ -206,23 +219,34 @@ struct Host<H: Hosted> {
     hot_part: Option<PartOf<H>>,
     /// The hot area inside that part (`Form::hot_area`), for a part with several.
     hot_area: Option<bevel_core::fb::Rect>,
-    /// Partial repaints (Paint's canvas, 2026-12-01): the window's 1x picture as last painted,
-    /// kept only for a form that has named the parts it changed (`Form::take_dirty`), and those
-    /// parts waiting to be painted. Every other window paints whole as before.
-    kept: RefCell<Option<Framebuffer>>,
+    /// Storage for this window, distinct from whether a partial repaint is valid.
+    buffers: paint::Buffers,
     parts: RefCell<Vec<bevel_core::fb::Rect>>,
     uses_parts: Cell<bool>,
 }
 
+/// Overwrites a picture's pixels with zeros in a way the compiler keeps (a window that showed a
+/// secret: `Hosted::holds_secret`).
+fn scrub(fb: &mut Framebuffer) {
+    for p in fb.pixels.iter_mut() {
+        // SAFETY: a valid, exclusive reference to the pixel.
+        unsafe { std::ptr::write_volatile(p, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
 /// painting at 1x, recorded (`luna::record`).
-fn luna_of<F: Form>(form: &F, look: &Look) -> Option<bevel_core::luna::Record> {
+fn luna_of<F: Form>(form: &F, look: &Look, secret: bool) -> Option<bevel_core::luna::Record> {
     if look.theme.bar_style != bevel_core::theme::BarStyle::Xp {
         return None;
     }
     let (w, h) = form.size();
     let mut fb = Framebuffer::new(w.max(1), h.max(1), 0);
     let ((), recs) = bevel_core::luna::record(|| form.paint(&mut fb, look.theme, &look.fonts()));
+    if secret {
+        scrub(&mut fb);
+    }
     bevel_core::luna::window_frame(recs, (w, h))
 }
 
@@ -281,6 +305,7 @@ impl<H: Hosted> Host<H> {
     }
 
     fn relayout(&mut self) {
+        let _layout = perf::timer(Metric::Layout);
         let fonts = Fonts { regular: &self.look.regular, bold: &self.look.bold };
         self.hosted.form_mut().layout(&fonts);
     }
@@ -292,7 +317,7 @@ impl<H: Hosted> Host<H> {
 
     /// Finds whether XP's frame goes around the window (at the start and after a change of look).
     fn find_luna(&mut self) {
-        let rec = luna_of(self.hosted.form(), &self.look);
+        let rec = luna_of(self.hosted.form(), &self.look, H::holds_secret());
         self.luna = rec.is_some();
         *self.luna_rec.borrow_mut() = rec;
         if !self.luna {
@@ -324,7 +349,7 @@ impl<H: Hosted> Host<H> {
     /// those). The redraw job of 2026-12-06: these used to paint the whole window.
     fn repaint_parts(&self, parts: &[bevel_core::fb::Rect]) -> Todo<H> {
         self.uses_parts.set(true);
-        let kept = self.kept.borrow().is_some() && self.plain();
+        let kept = self.buffers.valid && self.plain();
         let s = self.look.scale;
         let (ox, oy) = self.origin;
         let (ew, eh) = (s.len(self.extent.0), s.len(self.extent.1));
@@ -366,116 +391,6 @@ impl<H: Hosted> Host<H> {
             DeleteObject(update);
             same
         }
-    }
-
-    /// Paints only the parts the form named (`parts`) into the kept picture, enlarges and copies
-    /// just those, when they are all Windows wants painted (`exact`). False: the whole window
-    /// must be painted.
-    fn paint_parts(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool) -> bool {
-        let parts = std::mem::take(&mut *self.parts.borrow_mut());
-        let form = self.hosted.form();
-        let (w, h) = form.size();
-        let mut kept = self.kept.borrow_mut();
-        let Some(fb) = kept.as_mut().filter(|fb| (fb.width, fb.height) == (w, h)) else { return false };
-        if !exact || parts.is_empty() || !self.plain() {
-            return false;
-        }
-        let s = self.look.scale;
-        let rects: Vec<_> = parts.iter().filter_map(|&r| self.screen_part(r)).collect();
-        for &r in &parts {
-            if !form.paint_part(fb, self.look.theme, &self.look.fonts(), r) {
-                return false;
-            }
-        }
-        for r in rects {
-            crate::util::blit_at(hdc, &s.enlarge_part(fb, r), r.x, r.y);
-        }
-        true
-    }
-
-    /// `clip`: what Windows asked to have painted (screen pixels of the window).
-    fn paint(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, clip: RECT) {
-        if self.uses_parts.get() && self.paint_parts(hdc, exact) {
-            return;
-        }
-        self.parts.borrow_mut().clear();
-        let form = self.hosted.form();
-        let (w, h) = form.size();
-        let mut fb = Framebuffer::new(w, h, 0);
-        // Under XP's frame at a whole size above 1 (`xp_drawn = upscaled`): XP's own icons noted at
-        // 1x and laid again smoothly over the enlarged picture (`luna::lay_icons`).
-        let q = self.look.scale.quarters();
-        let whole = if self.luna && q > 4 && q % 4 == 0 { q / 4 } else { 1 };
-        // And every part of XP's that has a 4x master noted at 1x and laid again from it
-        // (`luna::lay_masters`), at whole and quarter sizes alike.
-        let masters = self.luna && q > 4 && bevel_core::luna::upscaled();
-        let ((((), recs), icons), form_ops) =
-            bevel_core::luna::parts(masters, || {
-                bevel_core::luna::with_icons(whole, || {
-                    bevel_core::luna::record(|| bevel_core::luna_controls::with_hot(self.hot_at, || form.paint(&mut fb, self.look.theme, &self.look.fonts())))
-                })
-            });
-        let (ox, mut oy) = self.origin;
-        let mut ops: Vec<bevel_core::luna::Op> = form_ops.into_iter().map(|op| op.moved(ox, self.origin.1)).collect();
-        // The caption's icon, noted as the form's icons are (XP's own laid smooth above size 1).
-        let mut frame_icons = Vec::new();
-        if self.luna {
-            // XP's frame around the classic picture, `TALLER` rows above it (XP folder windows).
-            let rec = bevel_core::luna::window_frame(recs, (w, h));
-            if let Some(rec) = &rec {
-                let taller = rec.taller();
-                let mut framed = Framebuffer::new(w, h + taller, 0);
-                framed.blit(&fb, 0, taller);
-                let (frame_ops, caption_icons) = bevel_core::luna::with_icons(whole, || bevel_core::luna::paint(&mut framed, rec, self.luna_hot, &self.look.regular));
-                frame_icons = caption_icons;
-                fb = framed;
-                oy -= taller;
-                ops.extend(frame_ops.into_iter().map(|op| op.moved(ox, oy)));
-            }
-            *self.luna_rec.borrow_mut() = rec;
-        }
-        if self.extent != (fb.width, fb.height) || (ox, oy) != (0, 0) || form.drop_rect().is_some() {
-            // An open list (past the form's edges or not): the form and the list, each where
-            // it goes.
-            let mut whole = Framebuffer::new(self.extent.0, self.extent.1, 0);
-            whole.blit(&fb, ox, oy);
-            if let Some(d) = form.drop_rect() {
-                let mut list = Framebuffer::new(d.w, d.h, 0);
-                form.paint_drop(&mut list, self.look.theme, &self.look.fonts());
-                whole.blit(&list, d.x + ox, d.y + self.origin.1);
-            }
-            fb = whole;
-        }
-        // Windows asked for part of the window only (a blinking caret, the status bar's help): only
-        // that part of the picture is enlarged and copied, each pixel what the whole would have
-        // there (`Scale::enlarge_part`). Not where pictures are laid over the enlarged one (XP's
-        // masters and icons above size 1).
-        let s = self.look.scale;
-        let (full_w, full_h) = (s.len(fb.width), s.len(fb.height));
-        let (x0, y0) = (clip.left.max(0), clip.top.max(0));
-        let (x1, y1) = (clip.right.min(full_w), clip.bottom.min(full_h));
-        let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
-        if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
-            let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
-            crate::util::blit_at(hdc, &s.enlarge_part(&fb, r), r.x, r.y);
-            let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty();
-            *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
-            return;
-        }
-        let mut big = self.look.scale.enlarge(&fb);
-        if masters && !ops.is_empty() {
-            bevel_core::luna::lay_masters(&mut big, &fb, &ops, self.look.scale);
-        }
-        if !icons.is_empty() {
-            bevel_core::luna::lay_icons(&mut big, &icons, whole, (ox, self.origin.1));
-        }
-        if !frame_icons.is_empty() {
-            bevel_core::luna::lay_icons(&mut big, &frame_icons, whole, (ox, oy));
-        }
-        blit(hdc, &big, big.width);
-        // A window that paints in parts keeps its 1x picture for the next part.
-        let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty() && icons.is_empty();
-        *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
     }
 
     /// Handles one message; returns its answer (`None`: Windows' default) and what to do after.
@@ -565,10 +480,15 @@ impl<H: Hosted> Host<H> {
                     let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                     if GetMonitorInfoW(monitor, &mut info) != 0 {
-                        limits.ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
-                        limits.ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
-                        limits.ptMaxSize.x = info.rcWork.right - info.rcWork.left;
-                        limits.ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+                        // The work area, never the whole screen (issue 59: `bevel_core::maximized`);
+                        // `keep_maximized_in_place` has the final word.
+                        let screen = edges(info.rcMonitor);
+                        let place = bevel_core::maximized::place(screen, edges(info.rcWork));
+                        let ((x, y), (w, h)) = bevel_core::maximized::min_max(place, screen);
+                        limits.ptMaxPosition.x = x;
+                        limits.ptMaxPosition.y = y;
+                        limits.ptMaxSize.x = w;
+                        limits.ptMaxSize.y = h;
                     }
                 }
                 (Some(0), Vec::new(), false)
@@ -606,10 +526,10 @@ impl<H: Hosted> Host<H> {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = at(lparam);
-                // The kit's Luna skin: a control under the pointer shows its hot state; the window
+                // The kit's Luna and Aero skins: a control under the pointer shows its hot state; the window
                 // is painted again only when the part under the pointer changes.
                 let mut hot_changed = false;
-                if self.look.theme.colors.luna {
+                if self.look.theme.colors.luna || self.look.theme.colors.aero {
                     self.hot_at = Some((x, y));
                     let part = form.hit(x, y);
                     let area = form.hot_area(x, y);
@@ -734,9 +654,10 @@ impl<H: Hosted> Host<H> {
                 }
                 // A form that names the parts its timer changed (Paint's Airbrush, held still)
                 // gets only those painted again, as after an event; every other form as before.
-                if let Some(parts) = self.hosted.form_mut().take_dirty()
+                let dirty = self.hosted.form_mut().take_dirty();
+                if let Some(parts) = dirty.clone()
                     && self.uses_parts.get()
-                    && self.kept.borrow().is_some()
+                    && self.buffers.valid
                     && self.plain()
                 {
                     let mut later = Vec::new();
@@ -747,6 +668,12 @@ impl<H: Hosted> Host<H> {
                         }
                     }
                     return (Some(0), later);
+                }
+                // A form that is not kept and names its parts (the 7 style's sheets, a pulsing
+                // button): only those screen pixels are painted again. Under Windows 7's dialog
+                // look only: every other form (Notepad's, Paint's) as before.
+                if let Some(parts) = dirty.filter(|_| !self.uses_parts.get() && self.look.theme.colors.aero) {
+                    return (Some(0), self.repaint_parts(&parts));
                 }
                 self.relayout();
                 return (Some(0), vec![Later::Repaint]);
@@ -783,6 +710,10 @@ impl<H: Hosted> Host<H> {
             }
             WM_SIZE => {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
+                if minimized {
+                    // Nothing is shown: the pictures are given back (`paint::Buffers`).
+                    self.release_pictures();
+                }
                 self.hosted.minimized(minimized);
                 if self.resizable && !minimized {
                     let w = i32::from(lparam as u16);
@@ -821,6 +752,11 @@ impl<H: Hosted> Host<H> {
                 self.hosted.session_ending();
                 return (Some(0), Vec::new());
             }
+            // Hidden: as minimized, the pictures are given back; Windows' default still runs.
+            WM_SHOWWINDOW if wparam == 0 => {
+                self.release_pictures();
+                return (None, Vec::new());
+            }
             WM_CLOSE => {
                 CLOSE_FROM_OUTSIDE.with(|c| c.set(true));
                 (Some(0), vec![Effect::Close], false)
@@ -844,7 +780,7 @@ impl<H: Hosted> Host<H> {
             // then is kept.
             match self.hosted.form_mut().take_dirty() {
                 Some(parts) if !reshape && !luna_repaint => {
-                    let first = !self.uses_parts.replace(true) || self.kept.borrow().is_none();
+                    let first = !self.uses_parts.replace(true) || !self.buffers.valid;
                     if first {
                         later.push(Later::Repaint);
                     } else {
@@ -1043,7 +979,12 @@ fn reshape<H: Hosted>(hwnd: HWND) {
 /// Shapes the window by a region: to the form and its open list while a list reaches past the
 /// form, and under XP's frame (XP folder windows) to the frame's cut top corners (`luna::CORNER`) unless
 /// maximized; none otherwise.
+fn hosted_cuts<H: Hosted>() -> Vec<(i32, i32, i32)> {
+    lift::<H, _>(|host| host.hosted.form().cut_rows()).unwrap_or_default()
+}
+
 fn shape<H: Hosted>(hwnd: HWND) {
+    let cuts = hosted_cuts::<H>();
     let Some((s, (ox, oy), (w, h), dy, drop, past)) = lift::<H, _>(|host| {
         let (w, h) = host.hosted.form().size();
         let dy = host.dy();
@@ -1057,7 +998,7 @@ fn shape<H: Hosted>(hwnd: HWND) {
     unsafe {
         let corners = dy > 0 && IsZoomed(hwnd) == 0;
         let drop = drop.filter(|_| past);
-        let region = if !corners && !past {
+        let region = if !corners && !past && cuts.is_empty() {
             null_mut()
         } else {
             let top = oy - dy;
@@ -1078,6 +1019,24 @@ fn shape<H: Hosted>(hwnd: HWND) {
                     DeleteObject(line);
                 }
                 rest
+            } else if !cuts.is_empty() {
+                // Windows 7's round corners: the whole form, each cut row narrowed.
+                let rest = CreateRectRgn(0, 0, 0, 0);
+                let mut row = 0;
+                for &(v, x0, x1) in cuts.iter().chain([(h, 0, w)].iter()) {
+                    if v > row {
+                        let band = CreateRectRgn(s.at(ox), s.at(oy + row), s.at(ox + w), s.at(oy + v));
+                        CombineRgn(rest, rest, band, RGN_OR);
+                        DeleteObject(band);
+                    }
+                    if v < h {
+                        let line = CreateRectRgn(s.at(ox + x0), s.at(oy + v), s.at(ox + x1), s.at(oy + v + 1));
+                        CombineRgn(rest, rest, line, RGN_OR);
+                        DeleteObject(line);
+                    }
+                    row = v + 1;
+                }
+                rest
             } else {
                 CreateRectRgn(s.at(ox), s.at(top), s.at(ox + w), s.at(oy + h))
             };
@@ -1096,6 +1055,33 @@ fn shape<H: Hosted>(hwnd: HWND) {
         }
         InvalidateRect(hwnd, null(), 0);
     }
+}
+
+/// The open window of kind `H`'s whole picture as it would be painted now, in screen pixels, the
+/// pointer not on it (its alpha the form's: a window opening or closing is drawn from it). Not for
+/// windows under XP's frame.
+pub fn picture<H: Hosted>() -> Option<bevel_core::fb::Framebuffer> {
+    lift::<H, _>(|host| {
+        let form = host.hosted.form();
+        let (w, h) = form.size();
+        let mut fb = bevel_core::fb::Framebuffer::new(w, h, 0xFF00_0000);
+        bevel_core::luna_controls::with_hot(None, || form.paint(&mut fb, host.look.theme, &host.look.fonts()));
+        // Its shape (`Form::cut_rows`): what is cut off is see-through.
+        for (v, x0, x1) in form.cut_rows() {
+            for x in (0..x0).chain(x1..w) {
+                fb.set(x, v, 0);
+            }
+        }
+        if host.look.scale.whole_number() == Some(1) {
+            fb
+        } else {
+            let big = host.look.scale.enlarge(&fb);
+            if H::holds_secret() {
+                scrub(&mut fb);
+            }
+            big
+        }
+    })
 }
 
 /// The open window of kind `H`.
@@ -1150,12 +1136,14 @@ pub fn ensure_class() {
 /// comes before the bar and its message loop, and for a program's main window).
 pub fn run_until_closed<H: Hosted>() {
     let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
+    let _session = perf::Session::start();
     while hwnd::<H>().is_some() {
         // SAFETY: the standard message loop.
         unsafe {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = perf::event(&msg, false);
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
@@ -1172,6 +1160,7 @@ pub fn run_while(alive: impl Fn() -> bool) {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = perf::event(&msg, true);
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
@@ -1216,9 +1205,12 @@ pub fn open_another<H: Hosted>(
     ensure_class();
     register::<H>();
     let scale = look.scale;
-    hosted.form_mut().layout(&look.fonts());
+    {
+        let _layout = perf::timer(Metric::Layout);
+        hosted.form_mut().layout(&look.fonts());
+    }
     // XP's frame (XP folder windows): the window `TALLER` rows taller than the form, above it.
-    let luna = luna_of(hosted.form(), &look);
+    let luna = luna_of(hosted.form(), &look, H::holds_secret());
     let dy = luna.as_ref().map_or(0, bevel_core::luna::Record::taller);
     let (w, h) = hosted.form().size();
     let (w, h) = (scale.len(w), scale.len(h + dy));
@@ -1268,7 +1260,7 @@ pub fn open_another<H: Hosted>(
         hot_at: None,
         hot_part: None,
         hot_area: None,
-        kept: RefCell::new(None),
+        buffers: paint::Buffers::default(),
         parts: RefCell::new(Vec::new()),
         uses_parts: Cell::new(false),
     };
@@ -1277,8 +1269,11 @@ pub fn open_another<H: Hosted>(
     let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
     if dy > 0 {
         note_taller(hwnd, scale.len(dy));
+    }
+    if dy > 0 || !hosted_cuts::<H>().is_empty() {
         shape::<H>(hwnd);
     }
+    H::created(hwnd);
     // SAFETY: our own window and timers; a dialog's owner waits for it.
     unsafe {
         for &(id, ms) in H::timers() {
@@ -1345,6 +1340,7 @@ pub fn close<H: Hosted>() {
 pub fn retheme_with<H: Hosted>(look: Look, place: impl FnOnce(i32, i32, RECT) -> (i32, i32)) {
     let scale = look.scale;
     let Some((hwnd, w, h, dy)) = lift::<H, _>(|host| {
+        host.buffers = paint::Buffers::default();
         host.look = Look { scale, ..look };
         host.relayout();
         // XP's frame comes or goes with the look (XP folder windows).
@@ -1445,9 +1441,10 @@ fn look_changed_message() -> u32 {
 }
 
 /// Called by the bar after its look or size changed (and was saved): every kit window of
-/// another program hears of it and reads the settings again.
+/// another program hears of it, all with one stamp, and each kind of window follows it once
+/// (`first_look`), reading the settings again.
 pub fn tell_programs_look_changed() {
-    let (class, message) = (wide(KIT_CLASS), look_changed_message());
+    let (class, message, stamp) = (wide(KIT_CLASS), look_changed_message(), next_look_stamp());
     // SAFETY: plain calls; `after` is null or a window this loop just found; the message carries
     // no pointers and is posted, so no program is waited for.
     unsafe {
@@ -1461,7 +1458,7 @@ pub fn tell_programs_look_changed() {
             let mut process = 0;
             GetWindowThreadProcessId(after, &mut process);
             if process != ours {
-                PostMessageW(after, message, 0, 0);
+                PostMessageW(after, message, stamp, 0);
             }
         }
     }
@@ -1801,6 +1798,26 @@ struct KnownKind {
     look_changed: fn(),
     /// After a change of look: what follows every other message (ollow_all).
     follow: fn(),
+    /// The stamp of the last change of look this kind followed (`tell_programs_look_changed`;
+    /// 0: none yet): each window of the kind hears the message, the kind follows it once.
+    last_look: Cell<usize>,
+}
+
+/// Whether a change of look stamped `stamp` is new to a kind that last followed `last` (and notes
+/// it): every window of the kind gets the message, and the kind's `look_changed` updates all its
+/// windows, so only the first message of a stamp is followed (an outside review of 2026-12-12,
+/// fifth round, item 8: ten folder windows made a hundred retheme passes). A message without a
+/// stamp (0, an older bar's) is always followed.
+fn first_look(last: &Cell<usize>, stamp: usize) -> bool {
+    stamp == 0 || last.replace(stamp) != stamp
+}
+
+/// A new stamp for one change of look: this process's id and a count, never 0.
+fn next_look_stamp() -> usize {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    // SAFETY: a plain query.
+    let pid = unsafe { GetCurrentProcessId() } as usize;
+    (pid << 32) | (COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1) as usize)
 }
 
 thread_local! {
@@ -1813,7 +1830,7 @@ pub fn register<H: Hosted>() {
     KINDS.with(|k| {
         let mut k = k.borrow_mut();
         if !k.iter().any(|kind| kind.id == id) {
-            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed, follow: follow_all::<H> });
+            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed, follow: follow_all::<H>, last_look: Cell::new(0) });
         }
     });
 }
@@ -1823,12 +1840,19 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
     // This window is the one of its kind every call by kind acts on while it handles this.
     let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
     if msg == WM_PAINT {
+        let _kit_paint = perf::timer(Metric::KitPaint);
         let mut ps = PAINTSTRUCT::default();
         // Asked before BeginPaint, which empties the update region.
         let exact = lift::<H, bool>(|host| host.update_is_parts(hwnd)).unwrap_or(false);
         // SAFETY: paired BeginPaint/EndPaint on our own window.
         let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-        lift::<H, ()>(|host| host.paint(hdc, exact, ps.rcPaint));
+        // A minimized window shows nothing: it paints nothing, so its pictures stay given back.
+        // SAFETY: a plain query of our own window.
+        if unsafe { IsIconic(hwnd) } == 0 {
+            lift::<H, ()>(|host| {
+                host.paint(exact, ps.rcPaint, |fb, src, x, y| crate::util::blit_region(hdc, fb, src, x, y));
+            });
+        }
         // SAFETY: see above.
         unsafe { EndPaint(hwnd, &ps) };
         return Some(0);
@@ -1929,6 +1953,12 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     if msg == WM_NCCALCSIZE && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME != 0 {
         return 0;
     }
+    // A maximized window with a sizing frame goes exactly to its screen's work area, never the
+    // whole screen (issue 59), whatever Windows made of WM_GETMINMAXINFO; handled on as before.
+    // SAFETY: read the style of the window whose procedure Windows is calling.
+    if msg == WM_WINDOWPOSCHANGING && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME != 0 {
+        keep_maximized_in_place(hwnd, lparam);
+    }
     // Come forward among the windows (a click, a dialog shown): the bar's Monitor Lines go back
     // above it (`on_top`; brief 102). Handled on as before.
     if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_WINDOWPOSCHANGED {
@@ -1957,11 +1987,15 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         && msg >= 0xC000
         && msg == look_changed_message()
     {
-        look_changed();
-        // What follows every other message follows this one too (the review of 2026-12-06,
-        // finding 2: a folder window's tree rows left to read waited for the next message).
-        follow();
-        tell_after_message();
+        // Once per change of look and kind, however many of its windows hear it (`first_look`).
+        let first = kind.is_some_and(|id| KINDS.with(|k| k.borrow().iter().find(|x| x.id == id).is_some_and(|x| first_look(&x.last_look, wparam))));
+        if first {
+            look_changed();
+            // What follows every other message follows this one too (the review of 2026-12-06,
+            // finding 2: a folder window's tree rows left to read waited for the next message).
+            follow();
+            tell_after_message();
+        }
         return 0;
     }
     if let Some(answer) = known.and_then(|(handle, _, _)| handle(hwnd, msg, wparam, lparam)) {
@@ -1984,6 +2018,52 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     };
     // SAFETY: default handling for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A rectangle as the core's rules take it.
+fn edges(r: RECT) -> bevel_core::start_failure::Edges {
+    bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+/// WM_WINDOWPOSCHANGING (`lparam` its WINDOWPOS) for a kit window with a sizing frame: while it is
+/// maximized, any change of its place or size puts it at `bevel_core::maximized::place` for the
+/// screen it is going to (GitHub issue 59). Windows reads WM_GETMINMAXINFO's answer as if for the
+/// main screen and adjusts it for others, and a window whose state was busy at that moment got
+/// Windows' own default (the whole screen for a window without a caption); this is the one place
+/// that decides, in the screen's own pixels. A window being restored or minimized is not maximized
+/// any more when this comes, and a change of its place among the windows alone is left as it is.
+fn keep_maximized_in_place(hwnd: HWND, lparam: LPARAM) {
+    use windows_sys::Win32::Graphics::Gdi::MonitorFromRect;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS};
+    if lparam == 0 {
+        return;
+    }
+    // SAFETY: Windows passes a WINDOWPOS with WM_WINDOWPOSCHANGING, valid and writable during the
+    // message; plain queries of our own window and of the screens.
+    unsafe {
+        if IsZoomed(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return;
+        }
+        let pos = &mut *(lparam as *mut WINDOWPOS);
+        if pos.flags & SWP_NOMOVE != 0 && pos.flags & SWP_NOSIZE != 0 {
+            return;
+        }
+        let mut now = RECT::default();
+        GetWindowRect(hwnd, &mut now);
+        let (x, y) = if pos.flags & SWP_NOMOVE != 0 { (now.left, now.top) } else { (pos.x, pos.y) };
+        let (w, h) = if pos.flags & SWP_NOSIZE != 0 { (now.right - now.left, now.bottom - now.top) } else { (pos.cx, pos.cy) };
+        let going = RECT { left: x, top: y, right: x + w.max(1), bottom: y + h.max(1) };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromRect(&going, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let place = bevel_core::maximized::place(edges(info.rcMonitor), edges(info.rcWork));
+        pos.x = place.left;
+        pos.y = place.top;
+        pos.cx = place.width();
+        pos.cy = place.height();
+        pos.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
+    }
 }
 
 /// Whether `hwnd` is a window of this class (any program's).
@@ -2015,6 +2095,74 @@ mod focus_tests {
         assert!(keyboard_went_inside(None, true), "no window named, still in front: the page took it");
         assert!(!keyboard_went_inside(None, false), "another program came in front: the field keeps it");
         assert!(!keyboard_went_inside(Some(false), true), "a window outside");
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    struct Folders;
+    struct Other;
+
+    thread_local! {
+        static FOLLOWED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+
+    fn folders_followed() {
+        FOLLOWED.with(|f| f.set((f.get().0 + 1, f.get().1)));
+    }
+
+    fn other_followed() {
+        FOLLOWED.with(|f| f.set((f.get().0, f.get().1 + 1)));
+    }
+
+    fn no_message(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> Option<LRESULT> {
+        None
+    }
+
+    fn nothing() {}
+
+    /// The fifth round's item 8: ten windows of one kind (a program's folder windows) and one of
+    /// another each hear the change of look (the window procedure, as Windows calls it for the
+    /// posted message); each kind's `look_changed`, which updates all its windows, runs ONCE per
+    /// change, and again for the next change. No window is made: the windows are entries of the
+    /// kit's own table, the kinds registered as `register` does.
+    #[test]
+    fn a_change_of_look_updates_each_kind_once_however_many_windows() {
+        let kinds = [(TypeId::of::<Folders>(), folders_followed as fn()), (TypeId::of::<Other>(), other_followed as fn())];
+        KINDS.with(|k| {
+            for (id, look_changed) in kinds {
+                k.borrow_mut().push(KnownKind { id, message: no_message, look_changed, follow: nothing, last_look: Cell::new(0) });
+            }
+        });
+        let windows: Vec<HWND> = (0..11).map(|n| (0x7000_0000usize + n * 16) as HWND).collect();
+        WINDOWS.with(|w| {
+            for (n, &hwnd) in windows.iter().enumerate() {
+                let kind = if n < 10 { kinds[0].0 } else { kinds[1].0 };
+                w.borrow_mut().push(Slot { hwnd, kind, host: None });
+            }
+        });
+        let message = look_changed_message();
+        let tell = |stamp: usize| {
+            for &hwnd in &windows {
+                // SAFETY: the kit's procedure, called as Windows would for a posted message; these
+                // windows are table entries only, and the message touches no window.
+                assert_eq!(unsafe { kit_proc(hwnd, message, stamp, 0) }, 0);
+            }
+        };
+        let first = next_look_stamp();
+        tell(first);
+        assert_eq!(FOLLOWED.with(Cell::get), (1, 1), "each kind once for eleven windows");
+        let second = next_look_stamp();
+        assert_ne!(first, second);
+        tell(second);
+        assert_eq!(FOLLOWED.with(Cell::get), (2, 2), "and once again for the next change");
+        // An older bar's message carries no stamp: followed every time, as before.
+        tell(0);
+        assert_eq!(FOLLOWED.with(Cell::get), (12, 3));
+        WINDOWS.with(|w| w.borrow_mut().retain(|s| !windows.contains(&s.hwnd)));
+        KINDS.with(|k| k.borrow_mut().retain(|x| x.id != kinds[0].0 && x.id != kinds[1].0));
     }
 }
 

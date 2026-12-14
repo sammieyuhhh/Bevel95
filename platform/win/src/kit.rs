@@ -17,6 +17,42 @@ fn bar_look() -> Option<Look> {
     })
 }
 
+/// What the property sheets paint with: the bar's look; under the 7 style's Aero look Windows 7's
+/// dialog colours and controls (`WIN7_DIALOGS`; the sheets put Windows 7's frame round
+/// themselves). Windows 7 Basic keeps the sheets as they were before Aero came (the bar's look);
+/// Aero is on as the bar has it (`bar::aero_now`: at 100% only).
+fn sheet_look() -> Option<Look> {
+    let look = bar_look()?;
+    if !crate::bar::aero_now() {
+        return Some(look);
+    }
+    Some(seven_dialog_look(look))
+}
+
+/// The bar's look with Windows 7's dialog colours, controls and letters.
+fn seven_dialog_look(look: Look) -> Look {
+    let (regular, bold) = (bevel_core::text::tahoma_cleartype(false).clone(), bevel_core::text::tahoma_cleartype(true).clone());
+    Look { theme: &bevel_core::theme::WIN7_DIALOGS, regular, bold, ..look }
+}
+
+/// `open` for a property sheet (`sheet_look`).
+pub fn open_sheet<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    open_as(Kind::Tool, hosted, sheet_look()?, place)
+}
+
+/// `open` for a window that exists only under the 7 style (Connect to a Network): Windows 7's
+/// dialog look under Aero and Basic alike (its frame says which).
+pub fn open_seven_window<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    open_as(Kind::Tool, hosted, seven_dialog_look(bar_look()?), place)
+}
+
+/// `retheme` for a property sheet (`sheet_look`).
+pub fn retheme_sheet<H: Hosted>(place: impl FnOnce(i32, i32) -> (i32, i32)) {
+    if let Some(look) = sheet_look() {
+        retheme_with::<H>(look, |w, h, _| place(w, h));
+    }
+}
+
 /// Opens a window of kind `H` with what the bar paints with; `place` gets its size in screen
 /// pixels and says where it goes. An open one of the same kind is closed first.
 pub fn open<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {

@@ -113,10 +113,23 @@ pub fn wait() {
 #[cfg(not(test))]
 fn give_back() {
     let bar = crate::bar::BAR_HWND.load(Ordering::SeqCst);
-    if bar != 0 {
-        crate::appbar::remove(bar as windows_sys::Win32::Foundation::HWND);
-    }
-    crate::explorer::restore();
+    // Windows' taskbar shown first (posted); the strip asked back only of a first taskbar window
+    // that answers (as the bar's end and the panic hook do; fifth round, item 4: unproven here, a
+    // stalled Explorer held this give-back without a limit). One that does not answer drops the
+    // appbar of the bar's window when the window goes. The ABM_REMOVE is sent straight after the
+    // proof (`remove_proven`: no second probe; the sixth round, item 2).
+    bevel_core::taskbar_record::give_back(
+        crate::explorer::show_trays,
+        || {},
+        || bar != 0 && crate::explorer::first_window_answers(),
+        || crate::appbar::remove_proven(bar as windows_sys::Win32::Foundation::HWND),
+        || {
+            if bar != 0 {
+                log::log("could not start: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
+            }
+        },
+        crate::explorer::restore,
+    );
 }
 
 /// Shows `text` once, in Windows' own box, on a thread of its own (so a panicking window thread

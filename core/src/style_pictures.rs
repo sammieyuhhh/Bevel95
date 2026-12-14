@@ -84,6 +84,12 @@ const WIRELESS_BARS: [Sizes; 5] = [
 ];
 const WIRELESS_OFF: Sizes =sizes![16 => "seven/tray-net-wireless-off-16", 20 => "seven/tray-net-wireless-off-20", 24 => "seven/tray-net-wireless-off-24", 32 => "seven/tray-net-wireless-off-32"];
 const BATTERY: Sizes = sizes![16 => "seven/tray-battery-16", 20 => "seven/tray-battery-20", 24 => "seven/tray-battery-24", 32 => "seven/tray-battery-32"];
+/// A Jump List's entries' pictures: unpin, pin, close window (imageres.dll 5100, 5101, 5102).
+const JUMP: [Sizes; 3] = [
+    sizes![16 => "seven/jump-unpin-16", 20 => "seven/jump-unpin-20", 24 => "seven/jump-unpin-24", 32 => "seven/jump-unpin-32"],
+    sizes![16 => "seven/jump-pin-16", 20 => "seven/jump-pin-20", 24 => "seven/jump-pin-24", 32 => "seven/jump-pin-32"],
+    sizes![16 => "seven/jump-close-16", 20 => "seven/jump-close-20", 24 => "seven/jump-close-24", 32 => "seven/jump-close-32"],
+];
 
 /// A picture of `all` at `n` square: a native size as it is, else the next larger shrunk by area,
 /// else the largest enlarged (Windows 7 drew a size it had, and shrank a larger one otherwise).
@@ -102,6 +108,18 @@ pub fn seven_window(kind: ClassicWindow, n: i32) -> Icon {
 /// 7's Windows Media Player picture (the Start menu's entry, brief of 2026-12-03), `n` square.
 pub fn seven_media_player(n: i32) -> Icon {
     sized(SEVEN_MEDIA_PLAYER, n)
+}
+
+/// 7's picture of a Jump List's entry, `n` square: 0 "Unpin this program from taskbar", 1 "Pin this
+/// program to taskbar", 2 "Close window". Windows 7 takes the next larger size to the nearest pixel
+/// (168 DPI: 32 to 28, exact on two pictures).
+pub fn seven_jump(which: usize, n: i32) -> Icon {
+    let all = JUMP[which.min(2)];
+    let (size, pic) = all.iter().copied().find(|&(s, _)| s >= n).unwrap_or(all[all.len() - 1]);
+    let big = crate::luna::icon_of(pic.bytes(), size);
+    let at = |i: i32| ((2 * i + 1) * size / (2 * n)) as usize;
+    let pixels = (0..n).flat_map(|y| (0..n).map(move |x| (x, y))).map(|(x, y)| big.pixels[at(y) * size as usize + at(x)]).collect();
+    Icon { width: n, height: n, pixels }
 }
 
 /// XP's folder of All Programs (shell32 20), 16 square: the cascade's folder rows under XP's style.
@@ -183,6 +201,24 @@ pub fn seven_network(n: &Network, px: i32) -> Icon {
         },
         px,
     )
+}
+
+/// What of the connection `n` the network picture of the bar style `style` shows: the bar draws it
+/// again only when this changes (an outside review of 2026-12-12, finding 32: data moving was
+/// compared for every style, so 7's and Vista's pictures, which show the signal's bars and never
+/// the traffic, were drawn again for traffic and missed a weaker signal). The classic looks and XP
+/// light their screens while data moves; XP and 7 tell a cable from Wi-Fi (no adapter: the cable's
+/// red cross); 7 and Vista show the bars.
+pub fn network_shown(style: crate::theme::BarStyle, n: &Network) -> (bool, bool, bool, bool, u8) {
+    use crate::theme::BarStyle;
+    match style {
+        BarStyle::Classic | BarStyle::Win31 => (n.connected, n.sending, n.receiving, false, 0),
+        BarStyle::Xp => (n.connected, n.sending, n.receiving, is_cable(n), 0),
+        BarStyle::Seven | BarStyle::Vista => {
+            let cable = is_cable(n);
+            (n.connected, false, false, cable, if n.connected && !cable { seven_bars(n.signal) } else { 0 })
+        }
+    }
 }
 
 /// How many of the five bars 7's wireless picture shows for the connected network's signal quality
@@ -271,6 +307,32 @@ mod tests {
 
     fn net(connected: bool, cable: bool) -> Network {
         Network { connected, cable, name: "x".into(), ..Network::default() }
+    }
+
+    /// An outside review of 2026-12-12, finding 32: the picture is drawn again exactly when what the
+    /// style's picture shows changes. Checked against the pictures themselves: two states with the
+    /// same key draw the same pixels, and a changed key another picture.
+    #[test]
+    fn the_network_picture_is_drawn_again_when_what_it_shows_changes() {
+        use crate::theme::BarStyle;
+        let idle = |signal| Network { signal: Some(signal), ..net(true, false) };
+        let busy = |signal| Network { sending: true, receiving: true, ..idle(signal) };
+        // 7 and Vista: traffic changes nothing; a weaker signal does.
+        for style in [BarStyle::Seven, BarStyle::Vista] {
+            assert_eq!(network_shown(style, &idle(90)), network_shown(style, &busy(90)), "{style:?}: traffic is not drawn");
+        }
+        assert_ne!(network_shown(BarStyle::Seven, &idle(90)), network_shown(BarStyle::Seven, &idle(30)), "a weaker signal is");
+        assert_eq!(seven_network(&idle(90), 16).pixels, seven_network(&busy(90), 16).pixels);
+        assert_ne!(seven_network(&idle(90), 16).pixels, seven_network(&idle(30), 16).pixels);
+        // The classic looks and XP: traffic lights the screens; the signal draws nothing.
+        for style in [BarStyle::Classic, BarStyle::Xp] {
+            assert_ne!(network_shown(style, &idle(90)), network_shown(style, &busy(90)), "{style:?}");
+            assert_eq!(network_shown(style, &idle(90)), network_shown(style, &idle(30)), "{style:?}");
+        }
+        // XP: an adapter that went (no name, not connected) shows the cable's cross, not Wi-Fi's.
+        let gone = Network { name: String::new(), ..net(false, false) };
+        assert_ne!(network_shown(BarStyle::Xp, &net(false, false)), network_shown(BarStyle::Xp, &gone));
+        assert_ne!(xp_network(&net(false, false)).pixels, xp_network(&gone).pixels);
     }
 
     #[test]

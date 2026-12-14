@@ -562,6 +562,9 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -610,6 +613,9 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -645,6 +651,9 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -841,6 +850,9 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -1183,7 +1195,20 @@ fn display_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebu
         return fb;
     }
     let mut p = DisplayProperties::new(era, Choice::plain());
+    // The Settings tab (2026-12-12), the last tab, showing the colours drawn with.
+    p.set_colors(theme.depth);
     match which {
+        // The Settings tab as it comes up: the colours' list with the keyboard, everything else
+        // grayed; "-list": the list open, the pointer on 16 Colors.
+        "display-settings" | "display-settings-list" => {
+            let last = p.pages.len() - 1;
+            p.show_page(last);
+            p.focus = bevel_core::display::form::Part::ColorList;
+            p.show_keys = true;
+            if which == "display-settings-list" {
+                p.color_drop = Some(0);
+            }
+        }
         "display-wallpaper" => {
             let name = match era {
                 Era::Win95 => "Bubbles",
@@ -2356,7 +2381,7 @@ fn scenes() -> Vec<Scene> {
         );
         add(
             "bevel95-settings-theme",
-            "Bevel95 Settings, Theme page (brief 123): the five looks, the colors, the size and how it is drawn",
+            "Bevel95 Settings, Theme page (brief 123; since 2026-12-12 the look in a drop-down list, the colors in Display Properties' Settings tab): the look, the size and how it is drawn",
             properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1),
         );
         if era == Era::Win2000 {
@@ -2367,7 +2392,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey, the Windows 7 group's thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero unticked (Basic), so the glass's colour and Transparency grey (the colour kept), the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
@@ -2465,6 +2490,16 @@ fn scenes() -> Vec<Scene> {
                 add(state, caption, display_scene(theme, era, &fonts, state));
             }
         }
+        add(
+            "display-settings",
+            "Display Properties' Settings tab (2026-12-12): the colours' list in the look's own words (16, 256, True Color), with the keyboard; everything else as the Reference PC showed it, grayed; the monitor in the desktop color",
+            display_scene(theme, era, &fonts, "display-settings"),
+        );
+        add(
+            "display-settings-list",
+            "The Settings tab's colours' list open, the first entry highlighted",
+            display_scene(theme, era, &fonts, "display-settings-list"),
+        );
         add(
             "display-own-picture",
             "Display Properties with a picture of the person's own chosen with Browse... (a test picture): in the list by its name where Windows' order puts it, on the monitor scaled as each Windows scaled its pictures",
@@ -3012,7 +3047,8 @@ fn reduced_color_scenes(depth: Depth) -> Vec<Scene> {
             start_menu_scene(theme, era, &fonts),
         );
         add("colors-menu", "16 Colors: the bar's menu, Bevel95, with the Colors submenu open", bar_submenu_scene(theme, era, &fonts, Some(BarEntry::Colors)));
-        add("bevel95-settings", "16 Colors: Bevel95 Settings, Theme page, with 16 Colors chosen", properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1));
+        add("bevel95-settings", "16 Colors: Bevel95 Settings, Theme page", properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1));
+        add("display-settings", "16 Colors: Display Properties' Settings tab with 16 Colors chosen", display_scene(theme, era, &fonts, "display-settings"));
         add("properties", "16 Colors: Taskbar Properties", properties_scene(theme, era, &fonts, properties::Sheet::Taskbar, 0));
         add("run", "16 Colors: Run (98 and 2000: a plain title bar)", dialog_scene(theme, &fonts, DialogKind::Run, era));
         add("about", "16 Colors: About Bevel95", about_scene(theme, era, &fonts));
@@ -3311,7 +3347,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     let width = 1024 * dpi.quarters() / 4;
     let letters = dpi.letters(false);
     let space = seven::clock_space_for(letters, "3:45 PM", "11/25/2026");
-    let l = seven::layout_with(dpi, width, 0, 2, space, true);
+    let l = seven::layout_with(dpi, width, 0, 2, space, true, 0);
     let side = dpi.tray_icon();
     let pic = |a: &[&str; 16]| icon(a, 2).downscaled(side);
     let bar = seven::SevenBar {
@@ -3322,7 +3358,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
         clock_space: space,
         ..seven::SevenBar::default()
     };
-    let b = overflow::layout(dpi, 3);
+    let b = overflow::layout(dpi, 3, false);
     let gap = 20 * dpi.quarters() / 4;
     let mut screen = Framebuffer::new(width, gap + b.height + l.height, rgb(0x3A6EA5));
     let mut fb = Framebuffer::new(width, l.height, 0);
@@ -3331,7 +3367,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen.blit(&fb, 0, bar_top);
     let (x, y) = overflow::place(seven::overflow_centre(dpi, l.zone), bar_top, b.width, b.height, Rect::new(0, 0, width, screen.height));
     let mut boxed = Framebuffer::new(b.width, b.height, 0);
-    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))]);
+    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))], &[]);
     screen.blit(&boxed, x, y);
     screen
 }
@@ -3633,7 +3669,80 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             caption: "7 bar style at size 4 (2026-12-08): the bar and the Start menu at 200%, enlarged 2x",
             image: seven_size_scene(16, false),
         },
+        Scene {
+            section: "Windows 7 (bar style)",
+            name: "win7-size-4-aero-glass".into(),
+            caption: "7 bar style with Aero at size 4 (2026-12-12) over a made-up backdrop: the 200% bar on its glass, the screen behind reduced to the bar's own pixels, blurred and tinted as at 100% (Sky), enlarged 2x with the bar",
+            image: seven_glass_size_scene(16),
+        },
+        Scene {
+            section: "Windows 7 (bar style)",
+            name: "win7-size-2-75-aero-glass".into(),
+            caption: "The same at size 2.75: the 100% bar on its glass enlarged 2.75x the even way (area average)",
+            image: seven_glass_size_scene(11),
+        },
     ]
+}
+
+/// The 7 bar with Aero (Sky, Enable transparency) at Bevel95's size `quarters` above 2 over a
+/// made-up backdrop, as the bar draws it since 2026-12-12: the screen behind the bar reduced to the
+/// bar's 1x pixels, blurred and tinted as at 100% with the reflection laid at those pixels
+/// (`glass::glass_enlarged`), the bar painted over it at the measured size and enlarged with it.
+fn seven_glass_size_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::glass;
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let (dpi, factor) = bevel_core::seven::enlarged(quarters);
+    let rows = if dpi == bevel_core::seven::Dpi::P100 { theme.bar.height } else { dpi.height() };
+    let width = 640;
+    let (sw, top) = (factor.len(width), factor.len(30));
+    let sh = top + factor.len(rows);
+    // Made-up: tilted bands of four colours and a white line across, where the bar's glass blurs them.
+    let mut screen = Framebuffer::new(sw, sh, 0);
+    for y in 0..sh {
+        for x in 0..sw {
+            let band = [rgb(0x3A6EA5), rgb(0xE8C547), rgb(0x2D8A4E), rgb(0xB03A48)][((x + y / 2) / factor.len(37)) as usize % 4];
+            screen.set(x, y, if (y - top - factor.len(rows) / 3).abs() < factor.len(1) { rgb(0xFFFFFF) } else { band });
+        }
+    }
+    let sky = glass::Colorization::default();
+    let mut g = glass::glass_enlarged(&screen, (0, top), width, rows, factor, &sky);
+    glass::reflect(&mut g, 0, factor.old(top), factor.old_cover(sw), factor.old_cover(sh));
+    let bar = Bar {
+        tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active), task("Notes", &DOCUMENT, TaskState::Normal)],
+        pinned: vec![paint::Pinned { icon: Some(icon(&COMPUTER, 2)), task: None }, paint::Pinned { icon: Some(icon(&MAIL, 2)), task: Some(0) }],
+        big_icons: vec![Some(icon(&MAIL, 2)), Some(icon(&DOCUMENT, 2))],
+        tray: vec![Some(icon(&COMPUTER, 1))],
+        clock: "3:45 PM".into(),
+        clock_widest: WIDEST.into(),
+        date: "12/12/2026".into(),
+        seven_dpi: dpi,
+        seven_glass: Some(g),
+        ..Bar::default()
+    };
+    let mut bar_fb = Framebuffer::new(width, rows, 0);
+    paint::paint_bar(&mut bar_fb, theme, &fonts, &bar);
+    screen.blit(&factor.enlarge(&bar_fb), 0, top);
+    screen
+}
+
+/// 2026-12-12: the enlarged bar's glass is the 100% glass of the screen at the bar's own pixels: at
+/// size 4 over a backdrop of 2x2 blocks, the glass is the 200% bar's glass over the unenlarged
+/// backdrop, pixel for pixel.
+#[test]
+fn the_enlarged_bars_glass_is_the_glass_at_its_own_pixels() {
+    use bevel_core::seven::glass;
+    let mut small = Framebuffer::new(300, 90, 0);
+    for (i, p) in small.pixels.iter_mut().enumerate() {
+        *p = 0xFF00_0000 | ((i as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF);
+    }
+    let big = bevel_core::scale::upscale(&small, 2);
+    let sky = glass::Colorization::default();
+    let (dpi, factor) = bevel_core::seven::enlarged(16);
+    let rows = dpi.height();
+    let top = 90 - rows;
+    assert_eq!(glass::glass_enlarged(&big, (0, 2 * top), 300, rows, factor, &sky), glass::glass(&small, 0, top, 300, rows, &sky));
 }
 
 /// A made-up round picture `side` wide: a disc of `color` with a soft edge one pixel wide (its

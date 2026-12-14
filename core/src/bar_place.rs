@@ -455,9 +455,83 @@ impl Watch {
     }
 }
 
+/// A maximized window left above an older work area's bottom: its visible frame (DWM's, without
+/// the invisible borders) fits the work area on three sides but ends above its bottom. Windows fits
+/// maximized windows again when its own taskbar moves, not when Bevel95's reservation replaces it:
+/// on a 2560x1440 screen (2026-12-09) a maximized Windows Terminal kept ending at row 1392,
+/// Windows' taskbar's top while Bevel95 restarted, 8 rows above the bar. Returns the rows its
+/// window grows by, or `None` when it fits or is not such a window. A window is only ever grown,
+/// never shrunk, and nothing is touched while something is `fullscreen`.
+pub fn stale_maximized(frame: Edges, work: Edges, fullscreen: bool) -> Option<i32> {
+    let three_sides = (frame.left, frame.top, frame.right) == (work.left, work.top, work.right);
+    (!fullscreen && three_sides && frame.bottom < work.bottom).then_some(work.bottom - frame.bottom)
+}
+
+/// How many of the rows of a bar `height` rows tall, its top at `top`, are on the main screen whose
+/// bottom is `screen_bottom`: None when the whole bar is on it (no clip), else that many (0 at
+/// least). The bar's window is clipped to them, its drawing and its input alike (an outside review
+/// of 2026-12-12, finding 36: an auto-hidden bar moved down to leave its strip reached onto a
+/// screen directly below the main one, 28 of an XP bar's 30 rows on it).
+pub fn on_screen_rows(top: i32, height: i32, screen_bottom: i32) -> Option<i32> {
+    let visible = (screen_bottom - top).clamp(0, height.max(0));
+    (visible < height).then_some(visible)
+}
+
+/// The bar window's clip as a region: `(width, rows)` from its top-left corner, or None for the whole
+/// window. Kept and compared whole, so a change of width alone (another screen width, a size) sets a
+/// new region (a review of round 2 of the repairs after an outside review of 2026-12-12: the clip was
+/// remembered by its rows only, and a wider bar kept the narrower region).
+pub fn clip_region(top: i32, height: i32, width: i32, screen_bottom: i32) -> Option<(i32, i32)> {
+    on_screen_rows(top, height, screen_bottom).map(|rows| (width, rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 36: a 30-row XP bar on a 1080-row main screen
+    /// with a screen below it. Hidden to its 2-row strip, only those 2 rows stay (the 28 below are
+    /// clipped, drawing and input); every step of the slide clips to what is on the main screen;
+    /// shown whole, no clip.
+    #[test]
+    fn an_auto_hidden_bar_keeps_off_a_screen_below() {
+        let (height, bottom) = (30, 1080);
+        assert_eq!(on_screen_rows(bottom - 2, height, bottom), Some(2), "the strip");
+        assert_eq!(on_screen_rows(bottom - 15, height, bottom), Some(15), "half way");
+        assert_eq!(on_screen_rows(bottom - height, height, bottom), None, "shown: no clip");
+        assert_eq!(on_screen_rows(bottom - height - 4, height, bottom), None, "higher (a taller work area): whole");
+        assert_eq!(on_screen_rows(bottom + 5, height, bottom), Some(0), "wholly below: nothing left");
+        // The region is its width and rows: the same rows at another width are another region.
+        assert_eq!(clip_region(bottom - 2, height, 1920, bottom), Some((1920, 2)));
+        assert_ne!(clip_region(bottom - 2, height, 1920, bottom), clip_region(bottom - 2, height, 2560, bottom));
+        assert_eq!(clip_region(bottom - height, height, 1920, bottom), None, "shown: no clip, whatever the width");
+    }
+
+    /// That Windows Terminal: its frame 0,0 to 2560,1392 under a work area to 1400 grows by 8;
+    /// one that fits, one on another screen or only half the screen wide is left alone.
+    #[test]
+    fn maximized_windows_left_at_an_older_work_area_are_found() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        let work = e(0, 0, 2560, 1400);
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1392), work, false), Some(8));
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1400), work, false), None);
+        assert_eq!(stale_maximized(e(2560, 0, 4480, 1392), work, false), None);
+        assert_eq!(stale_maximized(e(0, 0, 1280, 1392), work, false), None);
+    }
+
+    /// A maximized window that reaches below the work area is never shrunk to it.
+    #[test]
+    fn maximized_windows_are_never_shrunk() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1440), e(0, 0, 2560, 1400), false), None);
+    }
+
+    /// While something is fullscreen no maximized window is touched, even one left short.
+    #[test]
+    fn maximized_windows_are_left_alone_while_something_is_fullscreen() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1392), e(0, 0, 2560, 1400), true), None);
+    }
     use crate::scale::Scale;
     use crate::theme::{self, BarStyle, Depth, Era};
 

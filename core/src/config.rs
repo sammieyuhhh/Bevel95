@@ -86,6 +86,17 @@ pub struct Config {
     /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
     /// written only when changed.
     pub seven_thick_lines: bool,
+    /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08);
+    /// no, the default, Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
+    /// by name) and `seven_transparency = no` (its Enable transparency box cleared) are Aero's.
+    /// Each written only when changed.
+    pub seven_aero: bool,
+    pub seven_color: crate::seven::glass::Colorization,
+    pub seven_transparency: bool,
+    /// `seven_peek = no`: under Aero the Show desktop button no longer shows the desktop while the
+    /// pointer rests on it (its menu's Peek at desktop cleared; on by default, as Windows 7).
+    /// Written only when changed.
+    pub seven_peek: bool,
     /// `xp_drawn = exact | upscaled` (brief 121): how Windows XP's bar and Start menu are drawn above
     /// size 1: the 1x picture enlarged as ever (`exact`), or from Bevel95's own 4x masters, shrunk
     /// smoothly to the size (`upscaled`, the default since 2026-11-27: the owner, "Make upscaled
@@ -330,6 +341,10 @@ impl Default for Config {
             scale_7: None,
             scale_vista: None,
             seven_thick_lines: false,
+            seven_aero: false,
+            seven_color: crate::seven::glass::Colorization::default(),
+            seven_transparency: true,
+            seven_peek: true,
             xp_upscaled: true,
             xp_folders_own: true,
             icon_style: crate::icon_style::IconStyle::Classic,
@@ -368,7 +383,11 @@ era = win95
 # Under XP: xp_drawn = upscaled (above size 1 drawn from Bevel95's larger pictures, the default)
 # or exact (the 1x pictures enlarged); xp_folders = own (Bevel95's XP folder windows, the default)
 # or windows (Windows' own Explorer; by hand only). Under 7: seven_thick_lines = yes draws the thin
-# lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did).
+# lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did);
+# seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
+# seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
+# lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
+# seven_peek = no: resting on Show desktop no longer peeks at the desktop.
 
 # Colors: true (True Color), 256 (256 Colors: each look as its Windows looked on a 256-color
 # screen) or 16 (16 Colors: as on a 16-color screen, a PC without its display driver).
@@ -629,6 +648,25 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "no" | "false" | "off" | "0" => config.seven_thick_lines = false,
                 _ => warn("seven_thick_lines must be yes or no"),
             },
+            "seven_peek" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_peek = true,
+                "no" | "false" | "off" | "0" => config.seven_peek = false,
+                _ => warn("seven_peek must be yes or no"),
+            },
+            "seven_aero" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_aero = true,
+                "no" | "false" | "off" | "0" => config.seven_aero = false,
+                _ => warn("seven_aero must be yes or no"),
+            },
+            "seven_color" => match crate::seven::glass::Colorization::named(&value) {
+                Some(c) => config.seven_color = c,
+                None => warn("seven_color must be one of Windows 7's sixteen colors, such as sky"),
+            },
+            "seven_transparency" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_transparency = true,
+                "no" | "false" | "off" | "0" => config.seven_transparency = false,
+                _ => warn("seven_transparency must be yes or no"),
+            },
             // 0.1.7 hid Windows XP and 7 unless a person added `later_looks = yes` by hand; since
             // 0.1.8 they are always offered, so the line means nothing now. Kept quiet on
             // purpose (no warning); the file is never rewritten for it.
@@ -666,24 +704,18 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
 }
 
 /// `text` with its `key` line set to `value` (added if missing); every other line,
-/// comments included, is kept as it was.
+/// comments included, is kept as it was. With the key on several lines, the LAST one is set: it is
+/// the one `parse` goes by (an outside review of 2026-12-12, finding 40: the first was set, and the
+/// setting came back at the next start).
 pub fn with_setting(text: &str, key: &str, value: &str) -> String {
-    let mut found = false;
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let setting = line.split('#').next().unwrap_or("");
-            let is_key = setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key));
-            if is_key && !found {
-                found = true;
-                format!("{key} = {value}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if !found {
-        lines.push(format!("{key} = {value}"));
+    let is_key = |line: &str| {
+        let setting = line.split('#').next().unwrap_or("");
+        setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+    };
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match lines.iter().rposition(|line| is_key(line)) {
+        Some(last) => lines[last] = format!("{key} = {value}"),
+        None => lines.push(format!("{key} = {value}")),
     }
     lines.join("\n") + "\n"
 }
@@ -704,6 +736,21 @@ pub fn without_setting(text: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 40: a settings.txt with a setting on two lines (the
+    /// last one counts) gets the change where it counts; comments and other settings stay.
+    #[test]
+    fn a_setting_on_two_lines_is_changed_where_it_counts() {
+        let text = "# Bevel95's settings\nera = win95\nauto_hide = no # mine\nscale = 2\nera = win98\n# the end\n";
+        assert_eq!(parse(text).0.era, Era::Win98, "the last line counts");
+        let changed = with_setting(text, "era", "win2000");
+        assert_eq!(parse(&changed).0.era, Era::Win2000, "and is the one changed");
+        assert_eq!(changed, "# Bevel95's settings\nera = win95\nauto_hide = no # mine\nscale = 2\nera = win2000\n# the end\n");
+        let once = with_setting("era = win95\n", "era", "win98");
+        assert_eq!(once, "era = win98\n");
+        let added = with_setting("# only a comment\n", "era", "win98");
+        assert_eq!(added, "# only a comment\nera = win98\n");
+    }
 
     #[test]
     fn a_setting_can_be_made_absent_again() {
@@ -814,6 +861,10 @@ mod tests {
     fn reads_the_colors() {
         // A settings file from before the setting existed: True Color, as everything was drawn.
         assert_eq!(parse("era = win98\n").0.colors, Depth::TrueColor);
+        // A fresh settings.txt, an empty one and the defaults: True Color (2026-12-12: the choice
+        // left Bevel95 Settings for Display Properties' Settings tab; the default stays).
+        assert_eq!(parse(DEFAULT_FILE).0.colors, Depth::TrueColor);
+        assert_eq!((parse("").0.colors, Config::default().colors), (Depth::TrueColor, Depth::TrueColor));
         assert_eq!(parse("colors = 16\n").0.colors, Depth::Sixteen);
         assert_eq!(parse("COLORS = True  # as today\n").0.colors, Depth::TrueColor);
         assert_eq!(parse("colors = 256\n").0.colors, Depth::TwoFiftySix);
@@ -886,6 +937,15 @@ mod tests {
         assert_eq!(parse("icon_style = classic\n").0.icon_style, IconStyle::Classic);
         let (c, w) = parse("icon_style = shiny\n");
         assert!(c.icon_style == IconStyle::Classic && w.len() == 1);
+    }
+
+    /// Windows 7's Peek at desktop: on unless switched off.
+    #[test]
+    fn reads_whether_show_desktop_peeks() {
+        assert!(parse("era = win98\n").0.seven_peek && Config::default().seven_peek);
+        assert!(!parse("seven_peek = no\n").0.seven_peek);
+        let (c, w) = parse("seven_peek = maybe\n");
+        assert!(c.seven_peek && w.len() == 1);
     }
 
     #[test]

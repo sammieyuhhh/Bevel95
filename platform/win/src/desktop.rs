@@ -43,7 +43,6 @@ use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::text::{Font, Fonts};
 use bevel_core::theme::{Era, Theme};
 use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
     InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, SetDIBitsToDevice,
@@ -434,8 +433,7 @@ fn run() {
         // included) that this window filling the screen is no fullscreen app.
         SetPropW(hwnd, mark.as_ptr(), 1 as HANDLE);
         // "Peek at desktop" turns windows into glass; the desktop it peeks at stays ours.
-        let yes: i32 = 1;
-        DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&yes as *const i32).cast(), 4);
+        crate::peek::keep(hwnd);
         DESKTOP.store(hwnd as usize, Ordering::SeqCst);
         // A desktop made again (after Windows' taskbar and back, Explorer's restart, a slow first
         // start) shows the 3.1 icons last handed over at once: they are kept, never taken.
@@ -1975,7 +1973,9 @@ pub(crate) fn start_asked(target: String, asked: bevel_core::elevate::Verb) {
 
 /// What an icon's `id` is, as the log may show it (decisions.md, "No private text in the log"):
 /// the look's own icons by their fixed names, anything else (a path with the person's file or
-/// folder name) by its kind only (`log::path_kind`: "a folder", "a .txt file").
+/// folder name) by its kind only (`log::target_kind`: "a folder", "a .txt file"; never
+/// `path_kind`, which names the rest of a path inside a portable folder, and a portable copy kept
+/// on the desktop makes every desktop item such a path: the fifth round, item 7).
 fn item_kind(id: &str) -> String {
     match id {
         "::my-computer" => String::from("My Computer"),
@@ -1985,7 +1985,7 @@ fn item_kind(id: &str) -> String {
         "::windows-explorer" => String::from("Windows Explorer"),
         "::my-network-places" => String::from("My Network Places"),
         _ if id.starts_with("::") => String::from("one of the desktop's own icons"),
-        _ => crate::log::path_kind(std::path::Path::new(id)),
+        _ => crate::log::target_kind(std::path::Path::new(id)),
     }
 }
 

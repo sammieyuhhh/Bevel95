@@ -64,6 +64,13 @@ const STORED: [(&str, i32, bool, crate::art::Pic); 19] = [
     ("Verdana", 21, true, crate::art::pic("letters/verdana-21px-bold", crate::art::ANY)),
 ];
 
+/// The share of the colour (of 255) Windows 7 lays a ClearType pixel onto glass with, by its red,
+/// green and blue levels (0..=6 each) as `r + 2g + b` (`Font::draw_composited`): measured on an
+/// Aero preview's title at 175 and 200% (2026-12-09). 13 and 15 were never seen: between their
+/// neighbours (PROVISIONAL).
+const COMPOSITED: [u8; 25] =
+    [0, 18, 39, 56, 72, 86, 101, 114, 127, 138, 149, 159, 170, 177, 184, 193, 202, 205, 212, 219, 224, 230, 240, 245, 255];
+
 /// Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100, 125, 150, 175 and
 /// 200% (12, 15, 18, 21, 24 px), drawn by the owner's Windows 7 Reference PC itself and stored with
 /// their coverage levels (`Font::new_smooth`; made by `core/tests/seven_letters.rs`), and the
@@ -90,6 +97,55 @@ pub fn segoe(px: i32, italic: bool) -> &'static Font {
         let (_, italic, bytes) = STORED_CLEARTYPE[k];
         match Font::from_stored_smooth(&bytes, if italic { "Segoe UI Italic" } else { "Segoe UI" }) {
             Ok(font) => Font { em: EmPx(STORED_CLEARTYPE[k].0), ..font },
+            Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+        }
+    })
+}
+
+const STORED_BOLD: [(i32, crate::art::Pic); 5] = [
+    (12, crate::art::pic("letters/segoe-ui-bold-12px-cleartype", crate::art::ANY)),
+    (15, crate::art::pic("letters/segoe-ui-bold-15px-cleartype", crate::art::ANY)),
+    (18, crate::art::pic("letters/segoe-ui-bold-18px-cleartype", crate::art::ANY)),
+    (21, crate::art::pic("letters/segoe-ui-bold-21px-cleartype", crate::art::ANY)),
+    (24, crate::art::pic("letters/segoe-ui-bold-24px-cleartype", crate::art::ANY)),
+];
+
+/// Windows 7's Segoe UI Bold with ClearType at `px` (as `segoe`: 12..24, the nearest lower size),
+/// printable ASCII only: drawn by the contributor's Windows 7 VM itself (GDI, CreateFont weight 700, white on
+/// black; 2026-12-09) and stored with their coverage levels as the regular ones.
+pub fn segoe_bold(px: i32) -> &'static Font {
+    static READ: [std::sync::OnceLock<Font>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    let k = STORED_BOLD.iter().rposition(|&(p, _)| p <= px.max(12)).expect("12 px is stored");
+    READ[k].get_or_init(|| match Font::from_stored_smooth(&STORED_BOLD[k].1, "Segoe UI Bold") {
+        Ok(font) => font,
+        Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+    })
+}
+
+/// Windows 7's caption letters: Segoe UI 9 pt with ClearType as the contributor's Windows 7 VM's GDI draws it
+/// (black on white; 2026-12-10), the caption title's advances measured on the contributor's VM's sheet.
+pub fn segoe_caption() -> &'static Font {
+    static READ: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        const BYTES: crate::art::Pic = crate::art::pic("letters/segoe-ui-12px-gdi-cleartype", crate::art::ANY);
+        match Font::from_stored_smooth(&BYTES, "Segoe UI") {
+            Ok(font) => font,
+            Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+        }
+    })
+}
+
+/// Windows 7's dialog letters: Tahoma 8 pt (11 px) with ClearType, as the contributor's Windows 7 VM's GDI draws
+/// MS Shell Dlg 2 (black on white; 2026-12-10), regular or bold; their advances are
+/// the aliased Tahoma 11's, so a layout made with one holds with the other.
+pub fn tahoma_cleartype(bold: bool) -> &'static Font {
+    static READ: [std::sync::OnceLock<Font>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    READ[usize::from(bold)].get_or_init(|| {
+        const REGULAR: crate::art::Pic = crate::art::pic("letters/tahoma-11px-cleartype", crate::art::ANY);
+        const BOLD: crate::art::Pic = crate::art::pic("letters/tahoma-11px-bold-cleartype", crate::art::ANY);
+        let (bytes, name) = if bold { (BOLD, "Tahoma Bold") } else { (REGULAR, "Tahoma") };
+        match Font::from_stored_smooth(&bytes, name) {
+            Ok(font) => Font { dialog: true, ..font },
             Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
         }
     })
@@ -193,6 +249,11 @@ pub struct Font {
     /// The pixels per em the letters were drawn at (the stored faces' size; 0 where not known, then
     /// taken from the cell): what a character the font lacks is fetched beside (`extra`).
     em: EmPx,
+    /// Windows 7's dialog letters as its DrawText lays them (measured on the contributor's VM's Taskbar and Start
+    /// Menu Properties): nothing left of where the text starts (clipped to the text's rectangle,
+    /// so the first letter's ClearType edge left of it is not drawn), and where two letters' boxes
+    /// meet their levels add up (to 6) rather than the larger one being kept.
+    dialog: bool,
 }
 
 /// A font's pixels per em. Not part of the letters' equality: two fonts with the same letters are
@@ -350,19 +411,22 @@ pub fn split_access_key(label: &str) -> (String, Option<usize>) {
 /// a keyboard of either kind finds both), and Greek final sigma is sigma (a word typed in
 /// capitals, then continued, still finds it). One character in, one character out.
 pub fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{0130}' | '\u{0131}' => 'i',
-            '\u{03C2}' => '\u{03C3}',
-            c => {
-                let mut lower = c.to_lowercase();
-                match (lower.next(), lower.next()) {
-                    (Some(l), None) => l,
-                    _ => c,
-                }
+    text.chars().map(fold_char).collect()
+}
+
+/// `fold` of one character (a search can fold as it goes, without a folded copy of the text).
+pub fn fold_char(c: char) -> char {
+    match c {
+        '\u{0130}' | '\u{0131}' => 'i',
+        '\u{03C2}' => '\u{03C3}',
+        c => {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some(l), None) => l,
+                _ => c,
             }
-        })
-        .collect()
+        }
+    }
 }
 
 /// Whether two names are the same name to Windows' file system, case aside: letter by letter,
@@ -422,7 +486,7 @@ impl Font {
         if glyphs.binary_search_by_key(&FALLBACK, |g| g.ch).is_err() {
             return Err(format!("{name}: needs a '{FALLBACK}' glyph"));
         }
-        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new(), em: EmPx(0) })
+        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new(), em: EmPx(0), dialog: false })
     }
 
     /// Smoothed letters (`gray`): `glyphs` with, per glyph, its ink box's share of ink (0..=255),
@@ -798,7 +862,7 @@ impl Font {
             return self.draw_gray(fb, x, y, text, color);
         }
         if self.is_smooth() {
-            return self.draw_smooth(fb, x, y, text, color);
+            return self.draw_smooth(fb, x, y, text, color, x);
         }
         let mut pen = x;
         for (ch, _) in extra::groups(text) {
@@ -818,7 +882,17 @@ impl Font {
     /// `draw` for ClearType letters: the whole line's coverage first (where two letters' boxes
     /// meet, each channel keeps the larger level), then laid over what `fb` holds, channel by
     /// channel (`cleartype::blend`).
-    fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
+    /// Windows 7's dialog letters clipped at `clip` rather than where the text starts (a list box's
+    /// row: the first letter's ClearType edge left of the pen shows inside the row). Other fonts
+    /// draw as `draw` does.
+    pub fn draw_clipped(&self, fb: &mut Framebuffer, clip: i32, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        if !self.gray.is_empty() || !self.is_smooth() {
+            return self.draw(fb, x, y, text, color);
+        }
+        self.draw_smooth(fb, x, y, text, color, clip)
+    }
+
+    fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32, clip: i32) -> i32 {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
         for (ch, _) in extra::groups(text) {
@@ -835,7 +909,7 @@ impl Font {
                     if k != [0, 0, 0] {
                         let e = cover.entry((pen + g.ink_x + col, y + row)).or_default();
                         for c in 0..3 {
-                            e[c] = e[c].max(k[c]);
+                            e[c] = if self.dialog { (e[c] + k[c]).min(6) } else { e[c].max(k[c]) };
                         }
                     }
                 }
@@ -843,10 +917,50 @@ impl Font {
             pen += g.advance;
         }
         for ((px, py), k) in cover {
-            if px >= 0 && py >= 0 && px < fb.width && py < fb.height {
+            if px >= if self.dialog { clip.max(0) } else { 0 } && py >= 0 && px < fb.width && py < fb.height {
                 let back = fb.get(px, py);
                 fb.set(px, py, crate::cleartype::blend(back, color, k));
             }
+        }
+        pen - x
+    }
+
+    /// ClearType letters as Windows 7 draws them onto glass (an Aero preview's title): one share of
+    /// `color` a pixel, read off its red, green and blue levels by `COMPOSITED[r + 2g + b]`
+    /// (measured on the Windows 7 VM over two backdrops, 2026-12-09; where two letters' boxes
+    /// meet, each channel keeps the larger level first). Other fonts draw as `draw`.
+    pub fn draw_composited(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        if self.levels.is_empty() {
+            return self.draw(fb, x, y, text, color);
+        }
+        let mut pen = x;
+        let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
+        for (ch, _) in extra::groups(text) {
+            let pick = self.pick(ch);
+            let (g, l) = match &pick {
+                Pick::Own(i) => (&self.glyphs[*i], &self.levels[*i]),
+                Pick::Extra(e) => (&e.glyph, &e.levels),
+                Pick::Nothing => continue,
+            };
+            for row in 0..self.height {
+                for col in 0..g.ink_w {
+                    let p = ((row * g.ink_w + col) * 3) as usize;
+                    if l[p..p + 3] != [0, 0, 0] {
+                        let e = cover.entry((pen + g.ink_x + col, y + row)).or_default();
+                        for c in 0..3 {
+                            e[c] = e[c].max(l[p + c]);
+                        }
+                    }
+                }
+            }
+            pen += g.advance;
+        }
+        let (w, h) = (fb.width, fb.height);
+        for ((px, py), k) in cover.into_iter().filter(|((px, py), _)| *px >= 0 && *py >= 0 && *px < w && *py < h) {
+            let a = u32::from(COMPOSITED[usize::from(k[0] + 2 * k[1] + k[2]).min(24)]);
+            let back = fb.get(px, py);
+            let mix = |s: u32| ((((back >> s) & 255) * (255 - a) + ((color >> s) & 255) * a + 127) / 255) << s;
+            fb.set(px, py, (back & 0xFF00_0000) | mix(16) | mix(8) | mix(0));
         }
         pen - x
     }

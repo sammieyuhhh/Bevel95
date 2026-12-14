@@ -52,10 +52,22 @@ impl Stamp {
     fn of(i: document::Identity) -> Stamp {
         Stamp { len: i.len, written: i.written, volume: i.volume, index: i.index }
     }
+
+    /// As the document module compares versions (`Identity::same_version`; the links do not count).
+    fn identity(self) -> document::Identity {
+        document::Identity { len: self.len, written: self.written, volume: self.volume, index: self.index, links: 1 }
+    }
 }
 
-fn stamp_of(path: &str) -> Option<Stamp> {
-    document::identity(Path::new(path)).map(Stamp::of)
+/// A saved file's identity, read back (an antivirus may hold the new file for a moment).
+fn stamp_read_back(path: &str) -> Option<document::Identity> {
+    for _ in 0..5 {
+        if let Some(i) = document::identity(Path::new(path)) {
+            return Some(i);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    document::identity(Path::new(path))
 }
 
 /// What comes after the text is left (once saved or not).
@@ -202,7 +214,9 @@ fn hold(busy: bool) {
     }
 }
 
-fn busy() -> bool {
+/// Whether a file window, a reading or a saving runs (the window is held): nothing may change the
+/// text meanwhile, also not the Replace window, which stays usable beside the held window.
+pub(crate) fn busy() -> bool {
     BUSY.with(Cell::get)
 }
 
@@ -264,12 +278,20 @@ fn folder_of(path: &str) -> Option<String> {
 fn open_window() {
     let Some(ask) = ask("Open", "", None) else { return };
     hold(true);
-    let started = off_thread::run("notepad open window", move || file_window::open(&ask), |chosen| match chosen {
-        Some(path) => read(path),
-        None => hold(false),
-    });
+    let started = off_thread::run("notepad open window", move || file_window::open(&ask), chosen_to_open);
     if !started {
         hold(false);
+    }
+}
+
+/// The Open window's answer, with the window still held for it: a file chosen is read under that
+/// same hold (`read_held`), Cancel gives the window back. Before, the chosen file went to `read`,
+/// which returned at once because the window was still held, and nothing ever gave it back: the
+/// window stayed disabled for good (an outside review of 2026-12-12, finding 3).
+fn chosen_to_open(chosen: Option<String>) {
+    match chosen {
+        Some(path) => read_held(path),
+        None => hold(false),
     }
 }
 
@@ -334,6 +356,12 @@ pub fn read(path: String) {
         return;
     }
     hold(true);
+    read_held(path);
+}
+
+/// `read`, by one who already holds the window (the Open window's answer); the hold is given back
+/// when the reading ends, whatever its answer, or at once when it cannot start.
+fn read_held(path: String) {
     kit::update::<Notepad>(|p| p.form.set_reading(true));
     show_title();
     let ansi = pc_ansi();
@@ -396,7 +424,7 @@ pub fn save(after: Option<After>) {
     match encode(format) {
         // Whether another program changed the file since it was read or saved is checked on the
         // saving thread (the review of 2026-12-02, finding 13: never on the window's thread).
-        Ok(bytes) => write_checked(path, bytes, format, after, stamp),
+        Ok(bytes) => write_checked(path, bytes, format, after, stamp.map_or(How::Plain, How::Expecting)),
         Err(c) => {
             let _ = c;
             message(&format!(
@@ -426,23 +454,38 @@ pub fn save_as(after: Option<After>) {
     }
     let name = kit::with::<Notepad, _>(|p| p.form.path.as_deref().and_then(|s| Path::new(s).file_name().map(|n| n.to_string_lossy().into_owned()))).flatten();
     let Some(ask) = ask("Save As", &name.unwrap_or_else(|| "*.txt".into()), Some("txt")) else { return };
+    // A read-only file's own file, which Save As never writes over: whether the chosen file may be
+    // that file is asked on the window's thread of its own, not Notepad's.
+    let protected = kit::with::<Notepad, _>(|p| p.form.read_only.and(p.form.path.clone()).map(|own| (own, p.stamp.map(|s| (s.volume, s.index))))).flatten();
     hold(true);
-    let started = off_thread::run("notepad save window", move || file_window::save(&ask), move |chosen| {
+    // What the chosen name holds right after the window closed (`document::look_at_chosen`): a name
+    // chosen as new is then written only as a new file, an existing one only while it is the
+    // version agreed to (fifth round, item 3).
+    let work = move || {
+        file_window::save(&ask).map(|path| {
+            let same = protected.as_ref().map_or(SameFile::Other, |(own, opened)| may_be_same_file(own, *opened, &path));
+            let found = document::look_at_chosen(Path::new(&path));
+            (path, same, found)
+        })
+    };
+    let started = off_thread::run("notepad save window", work, move |chosen| {
         hold(false);
-        let Some(path) = chosen else { return };
+        let Some((path, same_as_protected, found)) = chosen else { return };
         // The window's path exactly as it gave it; a name Windows cannot keep is refused.
         if document::bad_name(&path) {
             return message(&bad_name_message(&path));
         }
-        let Some((format, read_only, own)) = kit::with::<Notepad, _>(|p| (p.form.format, p.form.read_only, p.form.path.clone())) else { return };
-        if read_only.is_some() && own.as_deref().is_some_and(|o| bevel_core::text::same_name(o, &path)) {
-            message(&format!("The {path} file was opened read-only, so Notepad does not save over it.\n\nChoose another name."));
+        let Some((format, read_only)) = kit::with::<Notepad, _>(|p| (p.form.format, p.form.read_only)) else { return };
+        if read_only.is_some()
+            && let Some(words) = protected_refusal(same_as_protected, &path)
+        {
+            message(&words);
             return;
         }
         let utf8 = Format { encoding: Encoding::Utf8 { mark: false }, line_end: format.line_end };
         let format = if read_only.is_some() { utf8 } else { format };
         match encode(format) {
-            Ok(bytes) => write(path, bytes, format, after),
+            Ok(bytes) => write_checked(path, bytes, format, after, How::Chosen(found)),
             Err(_) => match encode(utf8) {
                 Ok(bytes) => {
                     // Said, as Save says it (the review's smaller points).
@@ -450,7 +493,7 @@ pub fn save_as(after: Option<After>) {
                         "The text holds characters that {} cannot hold, so Notepad saves it as UTF-8.",
                         format.encoding.name()
                     ));
-                    write(path, bytes, utf8, after)
+                    write_checked(path, bytes, utf8, after, How::Chosen(found))
                 }
                 Err(_) => message("Notepad could not save this text."),
             },
@@ -461,82 +504,148 @@ pub fn save_as(after: Option<After>) {
     }
 }
 
-/// Writes `bytes` to `path` (a temporary name, then put in place); on success the title names it,
-/// the text is unchanged from now on, and `after` follows; on a failure the old file is as it was,
-/// a message says so, and `after` does not follow.
-fn write(path: String, bytes: Vec<u8>, format: Format, after: Option<After>) {
-    write_checked(path, bytes, format, after, None);
+/// Whether `chosen` may be the very file `own` (a read-only file's own file, never written over):
+/// the same name, or the same file on the disk by another spelling (a junction, a short name, a
+/// mapped drive: their volume and file number), or a file whose identity cannot be read to tell
+/// (an outside review of 2026-12-12, finding 12: only the spelling was compared). A chosen file
+/// that does not exist is never the own one.
+///
+/// `opened` is the own file's volume and number as taken from the handle that READ it (the
+/// window's stamp): the file is compared by that, wherever it is now. Before, the own file's
+/// identity was read again by its path at Save As, so a file another program had renamed or moved
+/// meanwhile had "no original" and its new name could be written over (an outside review of
+/// 2026-12-12, fifth round, item 2). Only when the opening could not note an identity is the path
+/// asked again, as before.
+fn may_be_same_file(own: &str, opened: Option<(u32, u64)>, chosen: &str) -> SameFile {
+    if bevel_core::text::same_name(own, chosen) {
+        return SameFile::Same;
+    }
+    let chosen_identity = document::identity(Path::new(chosen));
+    if let Some(opened) = opened {
+        return match chosen_identity {
+            Some(b) if (b.volume, b.index) == opened => SameFile::Same,
+            Some(_) => SameFile::Other,
+            None if !Path::new(chosen).exists() => SameFile::Other,
+            None => SameFile::CannotTell,
+        };
+    }
+    match (document::identity(Path::new(own)), chosen_identity) {
+        (Some(a), Some(b)) if (a.volume, a.index) == (b.volume, b.index) => SameFile::Same,
+        (Some(_), Some(_)) => SameFile::Other,
+        (_, None) if !Path::new(chosen).exists() => SameFile::Other,
+        // The own file gone from its path (renamed or moved) with nothing noted at the opening:
+        // the chosen file may be it under its new name.
+        _ => SameFile::CannotTell,
+    }
 }
 
-/// What a save found.
-enum Wrote {
-    /// Saved; the file's new stamp, if it could be read back.
-    Saved(Option<Stamp>),
-    Refused(Refusal),
-    /// Another program changed the file since Notepad read or saved it: not written over.
-    Changed,
-    /// The file's stamp cannot be read now, so whether it changed cannot be told: not written over.
-    Unreadable,
+/// `may_be_same_file`'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SameFile {
+    Same,
+    Other,
+    /// One of the two cannot be read just now (another program holds it): not saved over, and
+    /// said so truly (a review of round 1 of the repairs after an outside review of 2026-12-12).
+    CannotTell,
 }
 
-/// `write`, and with `expected` the file must still carry that stamp (else nothing is written).
-fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<After>, expected: Option<Stamp>) {
+/// What Save As says when it refuses a name for the read-only file's sake (Bevel95's words; the
+/// second PROVISIONAL), or None when it may save there.
+fn protected_refusal(same: SameFile, path: &str) -> Option<String> {
+    match same {
+        SameFile::Other => None,
+        SameFile::Same => Some(format!("The {path} file was opened read-only, so Notepad does not save over it.\n\nChoose another name.")),
+        SameFile::CannotTell => Some(format!(
+            "Notepad cannot read {path} just now (another program may have it open), so it cannot tell whether it is the file opened read-only, and does not save over it.\n\nTry again in a moment, or choose another name."
+        )),
+    }
+}
+
+/// What a save expects to find at its name.
+#[derive(Clone, Copy, Debug)]
+enum How {
+    /// Save of a file read or saved before: it must still carry that stamp.
+    Expecting(Stamp),
+    /// Save As: what the name held when the Save As window closed (`document::write_chosen`).
+    Chosen(document::Chosen),
+    /// Save of a file whose stamp could not be noted: written as before.
+    Plain,
+}
+
+/// Writes `bytes` to `path` (a temporary name, then put in place) as `how` allows; on success the
+/// title names it, the text is unchanged from now on, and `after` follows; on a failure the old
+/// file is as it was, a message says so, and `after` does not follow. With a stamp the file must
+/// still carry it (else nothing is written): `document::write_document_expecting` (an outside
+/// review of 2026-12-12, finding 10): compared under a lock every Bevel95 save of that file takes,
+/// right before the write, and a version another program wrote at the very last moment is kept
+/// beside the name. The text's revision is taken with its bytes (finding 11): only that revision is
+/// marked saved, and what was to follow (New, Open, Exit) follows only when the text did not change
+/// meanwhile.
+fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<After>, how: How) {
+    let Some(revision) = kit::with::<Notepad, _>(|p| p.form.revision()) else { return };
     hold(true);
     let writing = path.clone();
     let started = off_thread::run(
         "notepad save",
-        move || {
-            if let Some(expected) = expected {
-                match stamp_of(&writing) {
-                    None if Path::new(&writing).exists() => return Wrote::Unreadable,
-                    Some(now) if now != expected => return Wrote::Changed,
-                    None => return Wrote::Changed,
-                    Some(_) => {}
-                }
-            }
-            match document::write_document(Path::new(&writing), &bytes) {
-                Ok(()) => {
-                    // Read back; an antivirus may hold the new file for a moment.
-                    let mut stamp = stamp_of(&writing);
-                    for _ in 0..5 {
-                        if stamp.is_some() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(40));
-                        stamp = stamp_of(&writing);
-                    }
-                    Wrote::Saved(stamp)
-                }
-                Err(r) => Wrote::Refused(r),
-            }
+        move || match how {
+            How::Expecting(expected) => document::write_document_expecting(Path::new(&writing), &bytes, expected.identity()),
+            How::Chosen(found) => document::write_chosen(Path::new(&writing), &bytes, found),
+            How::Plain => match document::write_document(Path::new(&writing), &bytes) {
+                Ok(()) => document::Commit::Saved(stamp_read_back(&writing)),
+                Err(r) => document::Commit::Refused(r),
+            },
         },
         move |result| {
             hold(false);
+            let mut kept = None;
             let result = match result {
-                Wrote::Saved(stamp) => Ok(stamp),
-                Wrote::Refused(r) => Err(r),
-                Wrote::Changed => {
+                document::Commit::Saved(stamp) => Ok(stamp.map(Stamp::of)),
+                document::Commit::SavedBesideAChange { kept: name, stamp } => {
+                    kept = Some(name);
+                    Ok(stamp.map(Stamp::of))
+                }
+                document::Commit::Refused(r) => Err(r),
+                document::Commit::Changed if matches!(how, How::Chosen(_)) => {
+                    log("Notepad: the file chosen in Save As changed on the disk after it was chosen; it was not written over");
+                    return message(&format!("The {path} file was changed by another program after you chose it, so Notepad has not written over it.\n\nUse Save As again to choose."));
+                }
+                document::Commit::Changed => {
                     log("Notepad: the file changed on the disk since it was read; Save did not write over it");
                     return message(&format!("The {path} file has been changed by another program since Notepad read it.\n\nTo keep both, use Save As to save this text under another name."));
                 }
-                Wrote::Unreadable => {
-                    log("Notepad: the file's date could not be read before saving; Save did not write over it");
+                document::Commit::Appeared => {
+                    return message(&format!("Another program made a file named {path} after you chose that name, so Notepad has not written over it.\n\nUse Save As again to choose whether to replace it."));
+                }
+                document::Commit::Unknown => {
+                    log("Notepad: whether the file changed could not be told before saving; Save did not write over it");
                     return message(&format!("Notepad cannot read the {path} file just now, so it cannot tell whether another program changed it. The file has not been changed.\n\nTry again in a moment, or use Save As to save this text under another name."));
                 }
             };
             match result {
                 Ok(stamp) => {
+                    let changed_meanwhile = kit::with::<Notepad, _>(|p| p.form.revision() != revision).unwrap_or(false);
                     kit::update::<Notepad>(|p| {
-                        p.form.saved_as(&path, format);
+                        p.form.saved_revision_as(&path, format, revision);
                         p.stamp = stamp;
                         p.settings.folder = folder_of(&path);
                     });
                     show_title();
+                    if let Some(kept) = &kept {
+                        let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+                        message(&format!(
+                            "Another program changed the {name} file just as Notepad saved it. Your text is saved under that name, and the other program's version is kept beside it as '{kept}'."
+                        ));
+                    }
                     if stamp.is_none() {
                         log("Notepad: a saved file's date could not be read back");
                         message(&format!("The {path} file is saved, but Notepad could not read it back to note its date, so it will not notice if another program changes it before the next Save."));
                     }
-                    if let Some(after) = after {
+                    if changed_meanwhile {
+                        log("Notepad: the text changed while it was being saved; it stays marked as changed and nothing follows the save");
+                        if after.is_some() {
+                            message("The text was changed while Notepad saved it. The changes made since are not saved yet: save again before you go on.");
+                        }
+                    } else if let Some(after) = after {
                         go(after);
                     }
                 }
@@ -589,4 +698,116 @@ pub fn work_failed() {
 pub fn from_command_line() -> Option<String> {
     let arg = std::env::args_os().skip(1).filter_map(|a| a.into_string().ok()).find(|a| !a.starts_with("--") && !a.is_empty())?;
     std::path::absolute(&arg).ok().and_then(|p| p.into_os_string().into_string().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+
+    fn answers_in() {
+        let mut msg = MSG::default();
+        while off_thread::waiting() {
+            // SAFETY: this thread's own message loop.
+            unsafe {
+                GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// File > Open's answer comes while the window is held for the Open window: a chosen file is
+    /// read and the window given back after, a file that cannot be read gives it back too, and so
+    /// does Cancel (an outside review of 2026-12-12, finding 3: a chosen file left the window
+    /// disabled for good). No Notepad window here: the hold is the flag alone.
+    #[test]
+    fn the_open_windows_answer_always_gives_the_window_back() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-open-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        // (Not ".txt" names: `install::tests::remove_knows_every_data_file` takes those for data files.)
+        let file = dir.join("a.text");
+        std::fs::write(&file, b"some words\r\n").unwrap();
+        let cases = [("a file chosen", Some(file.to_string_lossy().into_owned())), ("a file gone", Some(dir.join("gone.text").to_string_lossy().into_owned())), ("Cancel", None)];
+        for (what, chosen) in cases {
+            hold(true);
+            let reads = chosen.is_some();
+            chosen_to_open(chosen);
+            if reads {
+                assert!(off_thread::waiting(), "{what}: the file is being read");
+            }
+            answers_in();
+            assert!(!busy(), "{what}: the window is given back");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read-only file's own file is found by Save As under another spelling too (an outside review
+    /// of 2026-12-12, finding 12: only the spelling was compared): the same file through ".." here,
+    /// as through a junction; a file that does not exist, or another file, is not it.
+    #[test]
+    fn save_as_finds_a_read_only_files_own_file_by_any_spelling() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-same-file-test");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let own = dir.join("own.text");
+        std::fs::write(&own, b"bytes that would not come back").unwrap();
+        let other = dir.join("other.text");
+        std::fs::write(&other, b"x").unwrap();
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let own_s = s(own.clone());
+        let spelled = format!("{}\\sub\\..\\own.text", dir.display());
+        assert!(!bevel_core::text::same_name(&own_s, &spelled), "the names differ");
+        // As the window has it: the stamp taken by the reading (none here: the path is asked).
+        assert_eq!(may_be_same_file(&own_s, None, &spelled), SameFile::Same, "the same file by another spelling");
+        assert_eq!(may_be_same_file(&own_s, None, &own_s), SameFile::Same);
+        assert_eq!(may_be_same_file(&own_s, None, &s(other.clone())), SameFile::Other, "another file");
+        assert_eq!(may_be_same_file(&own_s, None, &s(dir.join("new.text"))), SameFile::Other, "a new file");
+        // Held by another program: not known, and said so, not "opened read-only" (a review of
+        // round 1 of the repairs after an outside review of 2026-12-12).
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&other).unwrap();
+            assert_eq!(may_be_same_file(&own_s, None, &s(other.clone())), SameFile::CannotTell);
+            let words = protected_refusal(SameFile::CannotTell, "C:\\x\\other.text").unwrap();
+            assert!(words.contains("cannot read") && !words.contains("was opened read-only, so"));
+        }
+        assert_eq!(protected_refusal(SameFile::Other, "x"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fifth round's item 2: a file opened read-only is renamed, and then moved, by another
+    /// program while Notepad shows it; Save As to its new name is still refused. The file is read
+    /// by Notepad's own reading (`read_file`, which takes the stamp from its handle, as File > Open
+    /// does), then renamed on the disk; Save As's check goes by that stamp. Before, the check read
+    /// the identity again by the old path, found nothing there and allowed the overwrite.
+    #[test]
+    fn a_read_only_file_renamed_meanwhile_is_still_not_saved_over() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-renamed-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let own = dir.join("own.text");
+        // A NUL byte: decoding cannot give it back, so the file opens read-only.
+        std::fs::write(&own, b"text\0more").unwrap();
+        let (decoded, stamp) = read_file(&s(&own), &Ansi::cp1252()).unwrap_or_else(|_| panic!("read"));
+        assert!(decoded.unfaithful.is_some(), "opened read-only");
+        let opened = stamp.map(|st| (st.volume, st.index));
+        assert!(opened.is_some(), "the reading noted the file's identity");
+        let renamed = dir.join("renamed.text");
+        std::fs::rename(&own, &renamed).unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&renamed)), SameFile::Same, "renamed: still the protected file");
+        let moved = dir.join("elsewhere").join("moved.text");
+        std::fs::rename(&renamed, &moved).unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&moved)), SameFile::Same, "moved: still the protected file");
+        assert!(protected_refusal(SameFile::Same, &s(&moved)).is_some(), "Save As refuses it");
+        // The old path itself is free now: a new file there is another file.
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&own)), SameFile::Same, "the old name is still refused by its spelling");
+        let other = dir.join("other.text");
+        std::fs::write(&other, b"x").unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&other)), SameFile::Other, "another file may be replaced");
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&dir.join("new.text"))), SameFile::Other, "a new name");
+        // Without a stamp and with the original gone from its path: not told, so refused.
+        assert_eq!(may_be_same_file(&s(&own), None, &s(&moved)), SameFile::CannotTell);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

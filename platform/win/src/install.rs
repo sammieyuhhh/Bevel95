@@ -291,7 +291,7 @@ const LEGACY_FILES: &str = include_str!("../../../tools/legacy-files.txt");
 /// The files Bevel95 and its programs write into the data folder, which Remove deletes (and
 /// with them gone, the folder itself goes; files the owner put there stay, and so does it).
 /// docs/files.md lists the same.
-const DATA_FILES: [&str; 30] = [
+const DATA_FILES: [&str; 31] = [
     "settings.txt",
     // Program Manager's groups and window (the Windows 3.1 look, `bevel_core::progman::state`).
     "progman.txt",
@@ -302,6 +302,7 @@ const DATA_FILES: [&str; 30] = [
     "folders.txt",
     "undo.txt",
     "task-order.txt",
+    "seven-order.txt",
     "often.txt",
     "style-failed.txt",
     "quick-launch.txt",
@@ -939,7 +940,7 @@ fn refused_for(shell: ShellUser) -> bool {
 ///
 /// # Safety
 /// `process` must be a valid process handle.
-unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+pub(crate) unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::OpenProcessToken;
@@ -1188,11 +1189,7 @@ pub fn finish_install(args: &[String]) -> u32 {
     }
     // The art file in place must be the one this bar was built for (the installer put both in
     // place; one it could not write leaves the bar without its pictures, said here).
-    let art_fits = fs::File::open(dir.join(package::ART)).ok().and_then(|f| {
-        let mut head = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(f, bevel_core::art_file::format::HEADER as u64), &mut head).ok()?;
-        bevel_core::art_file::format::fingerprint_in(&head)
-    }) == Some(bevel_core::art_file::EXPECTED.fingerprint);
+    let art_fits = installed_art_fits(&dir.join(package::ART), |bytes| bevel_core::art_file::check(bytes).is_ok());
     if !art_fits {
         ok = false;
         log("setup: after the installer, bevel95.dat is not the one this bar was built for; the old art files are kept and the bar is not started");
@@ -1232,6 +1229,14 @@ pub fn finish_install(args: &[String]) -> u32 {
         }
     }
     if ok { 0 } else { FINISH_FAILED }
+}
+
+/// Whether the art file at `path`, read whole, is good by `check` (the normal reader: length,
+/// layout and the contents' fingerprint, `art_file::check`), not only by its header's (an outside
+/// review of 2026-12-12, finding 39: a cut or damaged body behind a good header passed, and the old
+/// art files were cleared before any program found the damage). One that cannot be read is not.
+fn installed_art_fits(path: &Path, check: impl Fn(&[u8]) -> bool) -> bool {
+    fs::read(path).is_ok_and(|bytes| check(&bytes))
 }
 
 /// After the bar was asked to start (`start_bar`): whether a bar window shows within 10 s. What can
@@ -3165,6 +3170,35 @@ pub(crate) fn save_shortcut(link: &Path, target: &Path, arguments: &str, descrip
 mod tests {
     use super::*;
 
+    /// An outside review of 2026-12-12, finding 39: an art file whose header is the expected one but
+    /// whose body was cut or damaged does not pass the check after the installer (the old check read
+    /// the header's fingerprint only), so the old art files are kept and the bar is not started. A
+    /// made-up art file in a scratch folder; nothing is installed.
+    #[test]
+    fn a_damaged_art_file_behind_a_good_header_does_not_pass() {
+        use bevel_core::art_file::format;
+        // Two pictures of 8 bytes each after the index (each entry: place and length).
+        let mut contents: Vec<u8> = [32u64, 8, 40, 8].iter().flat_map(|v| v.to_le_bytes()).collect();
+        contents.extend(1u8..=16);
+        let good = format::file("test", 2, &contents);
+        let expected = format::fingerprint(&contents);
+        let check = |bytes: &[u8]| format::read(bytes, expected, 2).is_ok();
+        let dir = std::env::temp_dir().join(format!("bevel95-art-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("art-test.bin");
+        fs::write(&path, &good).unwrap();
+        assert!(installed_art_fits(&path, check), "a good file");
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 0xFF;
+        fs::write(&path, &damaged).unwrap();
+        assert_eq!(format::fingerprint_in(&damaged), Some(expected), "its header is still the expected one (the old check passed)");
+        assert!(!installed_art_fits(&path, check), "a damaged body");
+        fs::write(&path, &good[..good.len() - 10]).unwrap();
+        assert!(!installed_art_fits(&path, check), "a cut body");
+        assert!(!installed_art_fits(&dir.join("none.bin"), check), "no file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Issue 6 and the review before 0.1.5 (B1): when Setup's own window cannot be shown, a first
     /// run is asked "Install?" (Yes installs with the defaults; since 2026-12-03 nothing else is
     /// offered after its No); every other answer, and a closed box (IDCANCEL, or 0 when the box
@@ -4839,13 +4873,20 @@ mod tests {
             assert!(files.contains(&line.as_str()), "{line}");
         }
         assert!(files.iter().all(|l| !l.contains(".txt") && !l.contains('*')), "no data file, no wildcard");
-        // The uninstaller deletes exactly the program files (and the old art files), then the two
-        // folders if empty: never a data file, never a whole folder.
+        // The uninstaller deletes exactly the program files, then the two folders if empty: never a
+        // data file, never a whole folder, never a wildcard. The old art files go before, by name
+        // (`DeleteOldArtFiles`, `IsOldArtName`: the core's `is_old_file_name`; an outside review of
+        // 2026-12-12, finding 15: the wildcard bevel95.old.*.dat took a copy the person kept).
         let deletes: Vec<&str> = iss.split("\n[UninstallDelete]\n").nth(1).unwrap().split("\n[").next().unwrap().lines().filter(|l| !l.starts_with(';') && !l.trim().is_empty()).collect();
+        assert!(deletes.iter().all(|l| !l.contains('*') && !l.contains('?')), "no wildcard");
+        assert!(iss.contains("    usUninstall:\n      begin\n        PrepareUninstall;\n        DeleteOldArtFiles;\n      end;"));
+        for named in ["bevel95.old.dat", "bevel95.old.<16 hex digits>.dat", "bevel95.old.<1 to 10 digits>.dat", "bevel95.old.other.dat"] {
+            assert!(iss.contains(named), "{named}");
+        }
+        assert!(iss.contains("Hex := Length(Middle) = 16;") && iss.contains("Digits := (Length(Middle) >= 1) and (Length(Middle) <= 10);"));
         let mut expected = vec![
             r#"Type: files; Name: "{app}\bevel95.exe""#.to_string(),
             r#"Type: files; Name: "{app}\bevel95.dat""#.to_string(),
-            r#"Type: files; Name: "{app}\bevel95.old.*.dat""#.to_string(),
             r#"Type: files; Name: "{app}\restore-taskbar.exe""#.to_string(),
         ];
         expected.extend(start_menu::companions().map(|(_, file)| format!(r#"Type: files; Name: "{{app}}\programs\{file}""#)));
@@ -4857,7 +4898,7 @@ mod tests {
             assert!(iss.contains(&format!("NoteIfLeft(Result, 'programs\\{file}');")), "{file}");
         }
         assert!(iss.contains("NoteIfLeft(Result, 'restore-taskbar.exe');"));
-        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: AfterTheFiles;"));
+        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("        PrepareUninstall;\n") && iss.contains("usPostUninstall: AfterTheFiles;"));
         // The review of 2026-12-06. M1: a missing program, or one that cannot start, leads to the
         // question (No the default; silent: No) after the folder test, never to a dead end. S1: 0 counts
         // only with the answer's "prepared" line; an older program's 2 has its own words. S3: program

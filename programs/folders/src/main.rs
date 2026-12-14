@@ -155,7 +155,7 @@ static WM_TREE_ROWS: Private = Private::new("Bevel95.Folders.TreeRows");
 /// `LOCKED_FLAG` when it is locked by BitLocker).
 static WM_UNREADABLE: Private = Private::new("Bevel95.Folders.Unreadable");
 const LOCKED_FLAG: isize = 0x1_0000;
-/// A reader has files' own pictures for window `wparam` (`PICTURES`).
+/// Files' own pictures for window `wparam`, with the pending batch's number in `lparam`.
 static WM_PICTURES: Private = Private::new("Bevel95.Folders.Pictures");
 /// The resource watch's timer.
 const WATCH_TIMER: usize = 1;
@@ -278,9 +278,12 @@ fn read_bin(era: Era, kinds: &mut HashMap<(String, bool), shell::Kind>) -> Optio
 
 /// What readers found, by window id and the reader's generation (`Generations`).
 static SNAPSHOTS: Mutex<Vec<(usize, u64, Snapshot)>> = Mutex::new(Vec::new());
-/// Files' own pictures read after their names showed, by window id and reader generation: (item
-/// id, picture).
-static PICTURES: Mutex<Vec<(usize, u64, PictureUpdates)>> = Mutex::new(Vec::new());
+
+#[derive(Default)]
+struct PendingPictures {
+    notice: Option<isize>,
+    updates: PictureUpdates,
+}
 
 /// Each window's readers by generation: a window whose reader is started again (the look changed,
 /// Refresh) keeps its id, so what an earlier reader still delivers is told apart by its
@@ -289,12 +292,15 @@ static PICTURES: Mutex<Vec<(usize, u64, PictureUpdates)>> = Mutex::new(Vec::new(
 struct Generations {
     next: u64,
     current: HashMap<usize, u64>,
+    next_notice: isize,
+    pictures: HashMap<usize, PendingPictures>,
 }
 
 impl Generations {
     /// A new reader of window `id`: its generation, from now on the window's current one.
     fn start(&mut self, id: usize) -> u64 {
         self.next += 1;
+        self.pictures.remove(&id);
         self.current.insert(id, self.next);
         self.next
     }
@@ -305,14 +311,65 @@ impl Generations {
 
     fn forget(&mut self, id: usize) {
         self.current.remove(&id);
+        self.pictures.remove(&id);
+    }
+
+    /// A new listing already carries the pictures of unchanged files from the reader's
+    /// `known`. A picture still waiting for a file that changed belongs to the old listing.
+    fn new_listing(&mut self, id: usize, generation: u64) -> bool {
+        if !self.is_current(id, generation) {
+            return false;
+        }
+        self.pictures.remove(&id);
+        true
+    }
+
+    /// Append in reader order. One posted message covers all batches until the window takes
+    /// them. If posting failed, the next batch tries again. False stops a superseded reader.
+    fn queue_pictures(
+        &mut self,
+        id: usize,
+        generation: u64,
+        updates: PictureUpdates,
+        post: impl FnOnce(isize) -> bool,
+    ) -> bool {
+        if !self.is_current(id, generation) {
+            return false;
+        }
+        let pending = self.pictures.entry(id).or_default();
+        if pending.updates.is_empty() {
+            pending.updates = updates;
+        } else {
+            pending.updates.extend(updates);
+        }
+        if pending.notice.is_none() {
+            self.next_notice = self.next_notice.wrapping_add(1);
+            if post(self.next_notice) {
+                pending.notice = Some(self.next_notice);
+            }
+        }
+        true
+    }
+
+    /// An old notice can still be ahead of a new listing's WM_ITEMS in the queue. It must
+    /// never take the pictures meant for that listing before its names have arrived.
+    fn take_pictures(&mut self, id: usize, notice: isize) -> Option<PictureUpdates> {
+        if self.pictures.get(&id)?.notice != Some(notice) {
+            return None;
+        }
+        self.pictures.remove(&id).map(|p| p.updates)
     }
 }
 
 static GENERATIONS: Mutex<Option<Generations>> = Mutex::new(None);
 
+fn with_readers<R>(f: impl FnOnce(&mut Generations) -> R) -> Option<R> {
+    GENERATIONS.lock().ok()?.as_mut().map(f)
+}
+
 /// Whether reader `generation` is window `id`'s current one.
 fn is_current(id: usize, generation: u64) -> bool {
-    GENERATIONS.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|g| g.is_current(id, generation)))
+    with_readers(|g| g.is_current(id, generation)).unwrap_or(false)
 }
 
 /// Takes window `id`'s entries out of `all`, giving back the current reader's (the last) and
@@ -339,6 +396,9 @@ enum StartedBy {
     Person,
     LookChange,
 }
+
+/// How the reader of a tab brought to the front is started: by the person (`switch_tab`).
+const TAB_BROUGHT_FORWARD: StartedBy = StartedBy::Person;
 
 /// Whether a reader tells that its drive cannot be read: once, and only when the person's own
 /// doing started it (finding 1 of the review of 2026-11-23: a look change asked again).
@@ -880,7 +940,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                 if let Ok(mut all) = SNAPSHOTS.lock() {
                     // A newer reader of this window took over: this one's reading goes nowhere
                     // (and never replaces the newer one's).
-                    if !is_current(id, generation) {
+                    if !with_readers(|g| g.new_listing(id, generation)).unwrap_or(false) {
                         break;
                     }
                     all.retain(|(i, ..)| *i != id);
@@ -1008,14 +1068,12 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     checked.insert(key);
                 }
                 if !updates.is_empty() {
-                    if let Ok(mut all) = PICTURES.lock() {
-                        if !is_current(id, generation) {
-                            break;
-                        }
-                        all.push((id, generation, updates));
+                    let message = WM_PICTURES.id();
+                    // SAFETY: an asynchronous notice to our own window, carrying only numbers.
+                    let post = |notice| unsafe { PostMessageW(hub as HWND, message, id, notice) != 0 };
+                    if !with_readers(|g| g.queue_pictures(id, generation, updates, post)).unwrap_or(false) {
+                        break;
                     }
-                    // SAFETY: posting to the program's own window.
-                    unsafe { PostMessageW(hub as HWND, WM_PICTURES.id(), id, 0) };
                 }
                 if !first_screen_told && (!on_screen || pending.is_empty()) {
                     first_screen_told = true;
@@ -1189,19 +1247,12 @@ fn window_of(id: usize) -> Option<HWND> {
 }
 
 /// Files' own pictures reach their windows (nothing moves; the rows on screen were read first).
-fn pictures_ready() {
-    let all = PICTURES.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
-    // An earlier reader's pictures (the window's reader started again since) are dropped.
-    for (id, _, updates) in all.into_iter().filter(|&(id, g, _)| is_current(id, g)) {
-        let Some(hwnd) = window_of(id) else { continue };
-        kit::scope::<FolderHost, _>(hwnd, || {
-            kit::update::<FolderHost>(|h| {
-                if h.id == id {
-                    h.form.view.set_pictures(updates);
-                }
-            });
-        });
-    }
+fn pictures_ready(id: usize, notice: isize) {
+    let Some(updates) = with_readers(|g| g.take_pictures(id, notice)).flatten() else { return };
+    let Some(hwnd) = window_of(id) else { return };
+    kit::scope::<FolderHost, _>(hwnd, || {
+        kit::update_parts::<FolderHost>(|h| Some(if h.id == id { h.form.set_pictures(updates) } else { Vec::new() }));
+    });
 }
 
 /// Tells the readers which items each window shows on its screen now.
@@ -1328,10 +1379,17 @@ fn known_facts(shows: &Shows) -> Facts {
     Facts { names, documents, desktops, ..Facts::default() }
 }
 
+thread_local! {
+    /// How many times this thread asked a drive (`drive_of`) or read a place (`read_facts`): the
+    /// tests' seam that a window's thread asks none (`title_of`).
+    static DRIVE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A drive's kind and label, as My Computer reads them (`read_my_computer`). `ask_lock`: a drive
 /// that cannot be read is asked whether it is locked by BitLocker (on a reading thread only:
 /// false on a window's thread, the review before 0.1.3, B4).
 fn drive_of(root: &Path, ask_lock: bool) -> Option<(DriveKind, String)> {
+    DRIVE_ASKS.with(|a| a.set(a.get() + 1));
     let letter = root.to_string_lossy().chars().next()?.to_ascii_uppercase();
     let w = wide(&format!("{letter}:\\"));
     // SAFETY: a null-terminated root path.
@@ -1364,6 +1422,7 @@ fn drive_of(root: &Path, ask_lock: bool) -> Option<(DriveKind, String)> {
 /// Reads what a window needs to know of `shows` (on a thread of its own: it asks drives, lists
 /// the folder and resolves names), and keeps the known folders and names for `known_facts`.
 fn read_facts(shows: &Shows) -> Facts {
+    DRIVE_ASKS.with(|a| a.set(a.get() + 1));
     if let Shows::Folder(p) = shows
         && test_named(p)
         && SLOW_READING.load(Ordering::SeqCst)
@@ -1440,24 +1499,20 @@ fn title_from(era: Era, shows: &Shows, facts: &Facts) -> (String, Small) {
     }
 }
 
-/// `title_from` with the place read now, on the calling thread (the places menu and the address
-/// list, which a person opens in a window already shown).
+/// `title_from` with what is known of the place already (the places menu and the address list,
+/// which a person opens in a window already shown): the names kept when each place was read on
+/// a reading thread (`NAMES`), else the place's own name or a drive's letter. Nothing is asked of
+/// a drive here, on the window's thread (an outside review of 2026-12-12, finding 8: a drive root
+/// in Back's or Forward's list asked GetVolumeInformationW, and a network drive that is away held
+/// every window of the program for its timeout).
+///
+/// Nor is the shell asked for My Documents here: a known folder is verified on the disk, and one
+/// redirected to a network share that is away held the window's thread just the same (found again
+/// in the fifth round of the repairs, item 8b: the earlier test only read this function's text for
+/// four names and missed `shell::documents_folder`). Until a reading thread has noted it, My
+/// Documents shows by its folder's own name.
 fn title_of(era: Era, shows: &Shows) -> (String, Small) {
-    title_from(era, shows, &read_facts_names(shows))
-}
-
-/// Only the names `title_from` needs (no listing, no space). On a window's thread: no drive is
-/// asked whether it is locked (`drive_of(.., false)`).
-fn read_facts_names(shows: &Shows) -> Facts {
-    let mut facts = known_facts(shows);
-    if let Shows::Folder(p) = shows {
-        let named = if p.parent().is_none() { Named { drive: drive_of(p, false), display: None } } else { Named { drive: None, display: shell::display_name(&p.to_string_lossy()) } };
-        facts.names.insert(shows.key(), named);
-        if facts.documents.is_none() {
-            facts.documents = shell::documents_folder();
-        }
-    }
-    facts
+    title_from(era, shows, &known_facts(shows))
 }
 
 /// What the program was asked to open: My Computer's id, or a folder (a drive's root ends in "\").
@@ -1777,7 +1832,7 @@ fn bin_told(hwnd: HWND, outcome: recycle::Outcome, verb: bevel_core::folder::bin
     let message = match outcome {
         Outcome::Gone { asked, found } => {
             log(&format!("Recycle Bin: {verb:?} refused: {} of {asked} item(s) went elsewhere meanwhile", asked - found));
-            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
             Some(bin::gone_message(era, asked - found, verb))
         }
         Outcome::Failed(hr) if hr < 0 => Some(match verb {
@@ -1838,8 +1893,10 @@ fn bin_delete(hwnd: HWND, by_keyboard: bool) {
 /// the window's thread: only if it holds exactly what the question named is it emptied (Windows'
 /// own emptying, SHEmptyRecycleBin without its second question, a counted file job, its progress
 /// window owned by this window); if anything came, went or was replaced, nothing is emptied and
-/// the question is asked again with what it holds now (the review of 2026-12-06, finding 1). This
-/// deletes every item of the Recycle Bin for good, those of every drive.
+/// the question is asked again with what it holds now (the review of 2026-12-06, finding 1). The
+/// window's list may be short of an item the shell could not name; Yes reads the Recycle Bin again
+/// WHOLE (`recycle::read_whole`), so such an item makes it "changed" or, unreadable, stops with a
+/// message, and only the drives whose items were named are emptied (fifth round, item 1).
 fn bin_empty(hwnd: HWND, by_keyboard: bool) {
     let Some(items) = kit::with::<FolderHost, _>(|h| h.form.view.items.iter().map(|i| (i.id.clone(), i.name.clone())).collect::<Vec<_>>()) else { return };
     ask_empty_of(hwnd, items, by_keyboard);
@@ -1866,11 +1923,21 @@ fn ask_empty_of(hwnd: HWND, items: Vec<(String, String)>, by_keyboard: bool) {
                     answer
                 },
                 move |answer| {
-                    if let recycle::EmptyAnswer::Changed(now) = answer
-                        && kit::windows::<FolderHost>().contains(&hwnd)
-                    {
-                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
-                        ask_empty_of(hwnd, now, false);
+                    if !kit::windows::<FolderHost>().contains(&hwnd) {
+                        return;
+                    }
+                    match answer {
+                        recycle::EmptyAnswer::Changed(now) => {
+                            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
+                            ask_empty_of(hwnd, now, false);
+                        }
+                        // Not read whole at Yes (fifth round, item 1): nothing emptied, and said so.
+                        recycle::EmptyAnswer::Unread => {
+                            if let Some(place) = confirm_place(hwnd) {
+                                confirm::show_message(place, recycle::UNREAD_TITLE, recycle::UNREAD_TEXT);
+                            }
+                        }
+                        recycle::EmptyAnswer::Emptied(_) => {}
                     }
                 },
             );
@@ -2371,6 +2438,7 @@ fn wait_for_asked() {
             ASKED.with(|a| a.borrow_mut().clear());
             return;
         }
+        let _event = bevel_winkit::perf::event(&msg, true);
         // SAFETY: a message this thread just took.
         unsafe {
             TranslateMessage(&msg);
@@ -4997,7 +5065,7 @@ fn new_tab(hwnd: HWND, shows: Shows) {
     let same = kit::with::<FolderHost, _>(|h| h.shows == shows).unwrap_or(false);
     if same {
         // The same place: a reader of its own (the one copied was stopped).
-        restart_reader(hwnd);
+        restart_reader(hwnd, StartedBy::LookChange);
     } else {
         IN_NEW_TAB.with(|t| t.set(true));
         navigate(hwnd, Some(shows.clone()), Go::New);
@@ -5020,8 +5088,10 @@ fn new_tab(hwnd: HWND, shows: Shows) {
 }
 
 /// A new window id and a reader for the place the tab in front shows (it came to the front),
-/// the title bar, the task button's picture and the tree following it.
-fn restart_reader(hwnd: HWND) {
+/// the title bar, the task button's picture and the tree following it. `by`: a tab the person
+/// brought to the front is their own doing (a drive that cannot be read says so, or Windows' unlock
+/// window comes); a reading again after a command or for a copied tab is not (said once already).
+fn restart_reader(hwnd: HWND, by: StartedBy) {
     let Some((era, _)) = the_look() else { return };
     let started = kit::with::<FolderHost, _>(|h| {
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
@@ -5052,7 +5122,7 @@ fn restart_reader(hwnd: HWND) {
     unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
     kit::set_program_icons::<FolderHost>(&icon, &icon);
     kit::update::<FolderHost>(|_| {});
-    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), StartedBy::LookChange);
+    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), by);
     // Its place's facts read again too: a reading that came while it was behind was dropped
     // (its id was another; the early review's finding 4). One reading out per tab and place.
     let tab = kit::with::<FolderHost, _>(|h| h.tab).unwrap_or(0);
@@ -5096,7 +5166,10 @@ fn switch_tab(hwnd: HWND, tab: u64) {
     .unwrap_or(false);
     if switched {
         front_changes(hwnd);
-        restart_reader(hwnd);
+        // The person's own doing: a drive that cannot be read (its earlier answer dropped while
+        // the tab was behind) is said again in this tab (an outside review of 2026-12-12, finding
+        // 30: classed as a look change, the tab came back empty without Retry or unlock).
+        restart_reader(hwnd, TAB_BROUGHT_FORWARD);
     }
 }
 
@@ -5765,6 +5838,13 @@ fn finish_rename(hwnd: HWND, by_keyboard: bool) {
         });
         return;
     };
+    // Another window's rename is asking its question now: this one waits, its box as it is with
+    // the name typed (an outside review of 2026-12-12, finding 29: the second question replaced
+    // the first, whose rename was left asking for ever).
+    if another_rename_asks(hwnd) {
+        log("folders: another window's rename is asking its question; this rename waits");
+        return;
+    }
     // A name that would be a path ("..\x", "C:\x", "a/b") or that Windows refuses: the look's
     // message, and the box opens again (the safety review of 2026-11-18, suspected 3).
     if bevel_core::rename_warning::bad_name(&typed) {
@@ -5826,6 +5906,14 @@ fn end_rename(hwnd: HWND) {
 static PENDING_RENAMED: Mutex<Vec<Renamed>> = Mutex::new(Vec::new());
 /// A finished rename: the window, the tab, the old id, the new id, the name shown.
 type Renamed = (usize, u64, String, String, String);
+
+/// Whether a rename question of another window than `hwnd` (one still open) waits for its answer,
+/// or any extension warning of this program does (a Properties window's).
+fn another_rename_asks(hwnd: HWND) -> bool {
+    let asking = ASKING.with(Cell::get);
+    let other = !asking.is_null() && asking != hwnd && kit::windows::<FolderHost>().contains(&asking);
+    other || confirm::rename_warning_waiting()
+}
 
 /// The extension warning's answer: Yes renames; No opens the box again (the look's rule).
 fn rename_answered(yes: bool) {
@@ -6272,7 +6360,7 @@ unsafe fn hub_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             0
         }
         m if m == WM_PICTURES.id() => {
-            pictures_ready();
+            pictures_ready(wparam, lparam);
             0
         }
         m if m == WM_UNREADABLE.id() => {
@@ -6954,6 +7042,8 @@ fn main() {
     kit::after_each_message(after_message);
     log("folders: started");
     bevel_winkit::log::watch_gui_resources();
+    // One session across the gaps between the last window closing and another opening.
+    let _session = bevel_winkit::perf::Session::start();
     open_arg(&arg);
     loop {
         // The first window opens once its place is read (`ask`): until then there is none.
@@ -7030,6 +7120,41 @@ mod bin_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The titles in Back's and Forward's lists and the address list are made on the window's
+    /// thread from what is known already: nothing there asks a drive or the shell (an outside
+    /// review of 2026-12-12, finding 8: a network drive that was away held every window), and an
+    /// unread drive shows its letter.
+    ///
+    /// By behaviour (the fifth round, item 8b; the test before read `title_of`'s text for four
+    /// names and missed `shell::documents_folder`, which Windows verifies on the disk): with
+    /// nothing read yet, the titles of a drive that is not there, a network place that cannot
+    /// answer (192.0.2.1 is a documentation address: nothing answers there) and a plain folder are
+    /// made without one ask of a drive (`DRIVE_ASKS`) or of Windows' shell
+    /// (`shell::asked_on_this_thread`), at once; what a reading thread noted is used.
+    #[test]
+    fn a_title_on_the_windows_thread_asks_no_drive() {
+        use std::path::PathBuf;
+        let era = bevel_core::theme::Era::Win98;
+        *super::KNOWN.lock().unwrap() = None;
+        *super::NAMES.lock().unwrap() = None;
+        let (drives, shell) = (super::DRIVE_ASKS.with(std::cell::Cell::get), bevel_winkit::shell::asked_on_this_thread());
+        let started = std::time::Instant::now();
+        let places = ["Q:\\", "\\\\192.0.2.1\\share\\letters", "C:\\Users\\someone\\Documents"];
+        let titles: Vec<String> = places.iter().map(|p| super::title_of(era, &super::Shows::Folder(PathBuf::from(p))).0).collect();
+        assert_eq!(titles, ["Q:\\", "letters", "Documents"]);
+        // The same for the history's own entries (Back's and Forward's lists build them so).
+        for p in places {
+            let _ = super::title_of(era, &super::Shows::of_place(&bevel_core::folder::history::Place::Folder(p.into())));
+        }
+        assert_eq!(super::DRIVE_ASKS.with(std::cell::Cell::get), drives, "no drive asked");
+        assert_eq!(bevel_winkit::shell::asked_on_this_thread(), shell, "Windows' shell not asked");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+        // What a reading thread noted is used: My Documents by its place (98).
+        *super::KNOWN.lock().unwrap() = Some((Some(PathBuf::from(places[2])), Vec::new()));
+        assert_eq!(super::title_of(era, &super::Shows::Folder(PathBuf::from(places[2]))).0, "My Documents");
+        *super::KNOWN.lock().unwrap() = None;
+    }
+
     /// XP's task pane's file links go through the menus' own commands (Make a new folder, Rename,
     /// Delete as File's; the parent as Up); Move and Copy through the drops' move and copy.
     #[test]
@@ -7260,6 +7385,13 @@ mod tests {
         assert!(!again.tell());
         // Refresh afterwards is the person's doing again.
         assert!(Unreadable::new(StartedBy::Person).tell());
+        // A tab brought back to the front (its earlier answer dropped while it was behind) tells
+        // it again (an outside review of 2026-12-12, finding 30), and `switch_tab` starts its reader
+        // so (read in the source: a tab needs a window).
+        assert!(Unreadable::new(super::TAB_BROUGHT_FORWARD).tell());
+        let source = include_str!("main.rs");
+        let switch = source.split("fn switch_tab(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(switch.contains("restart_reader(hwnd, TAB_BROUGHT_FORWARD)"));
     }
 
     /// The look changed, then Refresh: what each earlier reader of the window still delivers (a
@@ -7286,6 +7418,62 @@ mod tests {
         // A closed window's readers are all earlier ones.
         g.forget(7);
         assert!(!g.is_current(7, refreshed));
+    }
+
+    #[test]
+    fn picture_batches_merge_in_order_and_only_for_the_notified_window() {
+        use super::{Generations, Picture};
+        let mut g = Generations::default();
+        let (a, b) = (g.start(7), g.start(8));
+        let mut notices = Vec::new();
+        for (id, generation, name) in [(7, a, "first"), (8, b, "other"), (7, a, "second")] {
+            assert!(g.queue_pictures(id, generation, vec![(name.into(), Picture::Folder)], |notice| {
+                notices.push(notice);
+                true
+            }));
+        }
+        assert_eq!(notices.len(), 2);
+        assert!(g.take_pictures(8, notices[0]).is_none());
+        let first = g.take_pictures(7, notices[0]).unwrap();
+        assert_eq!(first.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+        assert!(g.take_pictures(7, notices[0]).is_none());
+        assert_eq!(g.take_pictures(8, notices[1]).unwrap()[0].0, "other");
+    }
+
+    #[test]
+    fn a_late_picture_notice_cannot_take_a_new_listings_batch() {
+        use super::{Generations, Picture};
+        let mut g = Generations::default();
+        let batch = || vec![("same name".into(), Picture::Folder)];
+        let mut notices = Vec::new();
+        let mut post = |n| {
+            notices.push(n);
+            true
+        };
+        let old = g.start(7);
+        assert!(g.queue_pictures(7, old, batch(), &mut post));
+        let current = g.start(7);
+        assert!(g.queue_pictures(7, current, batch(), &mut post));
+        // A newer listing from the same reader can also replace the file at that path.
+        assert!(g.new_listing(7, current));
+        assert!(g.queue_pictures(7, current, batch(), &mut post));
+        assert!(!g.new_listing(7, old));
+        assert!(!g.queue_pictures(7, old, batch(), &mut post));
+        assert_eq!(notices.len(), 3);
+        assert!(g.take_pictures(7, notices[0]).is_none());
+        assert!(g.take_pictures(7, notices[1]).is_none());
+        assert_eq!(g.take_pictures(7, notices[2]).unwrap().len(), 1);
+
+        let mut retried = 0;
+        assert!(g.queue_pictures(7, current, batch(), |_| false));
+        assert!(g.queue_pictures(7, current, batch(), |n| {
+            retried = n;
+            true
+        }));
+        assert_ne!(retried, 0);
+        g.forget(7);
+        assert!(g.take_pictures(7, retried).is_none());
+        assert!(!g.queue_pictures(7, current, batch(), |_| true));
     }
 
     /// A drive whose last reading found it locked by BitLocker gets Unlock Drive... on its menu,
