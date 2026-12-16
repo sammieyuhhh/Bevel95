@@ -53,6 +53,9 @@ pub struct Config {
     /// without the line: the look decides (`quick_launch::on_by_default`: 98 and 2000 yes, 95 no).
     /// Its line is written only when the person changes it.
     pub quick_launch: Option<bool>,
+    /// The Desktop toolbar shows (the bar's Toolbars menu; Windows 98 and 2000). Off without the line;
+    /// its line is written only when the person changes it.
+    pub desktop_band: bool,
     /// The look's mouse pointers over the whole screen while Bevel95 runs (`pointers = yes | no`;
     /// `core::system_pointers`). `None`, a file without the line: on, unless the person has a pointer
     /// scheme of their own (`system_pointers::decide`). Written only when the person changes it.
@@ -328,6 +331,7 @@ impl Default for Config {
             battery_percent: false,
             update_check: true,
             quick_launch: None,
+            desktop_band: false,
             pointers: None,
             windows_display_settings: false,
             monitor_lines: crate::monitor_lines::Strength::Off,
@@ -472,6 +476,9 @@ monitor_lines = off
 # Quick Launch, the small icons right of the Start button: quick_launch = yes or no. Without such
 # a line each look decides (Windows 98 and 2000 yes, Windows 95 no).
 
+# The Desktop toolbar, your desktop's icons beside the Quick Launch icons (Windows 98 and 2000;
+# the bar's Toolbars menu): desktop_band = yes or no. Without such a line it is off.
+
 # The look's mouse pointers over the whole screen while Bevel95 runs: pointers = yes or no. Without
 # such a line they are on, unless you chose a pointer scheme of your own in Windows. Windows' larger
 # or colored pointers (its accessibility settings) are always left alone.
@@ -587,6 +594,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.windows_display_settings = true,
                 "no" | "false" | "off" | "0" => config.windows_display_settings = false,
                 _ => warn("windows_display_settings must be yes or no"),
+            },
+            "desktop_band" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.desktop_band = true,
+                "no" | "false" | "off" | "0" => config.desktop_band = false,
+                _ => warn("desktop_band must be yes or no"),
             },
             "quick_launch" => match value.as_str() {
                 "yes" | "true" | "on" | "1" => config.quick_launch = Some(true),
