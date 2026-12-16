@@ -804,6 +804,11 @@ impl App {
     }
 
     /// The Quick Launch band as last laid out (1x), while it shows.
+    /// Where the Desktop toolbar is in the bar (1x pixels), while it shows.
+    pub fn desktop_rect(&self) -> Option<Rect> {
+        self.layout.as_ref()?.desktop
+    }
+
     pub fn quick_band(&self) -> Option<&bevel_core::quick_launch::Layout> {
         self.layout.as_ref()?.quick.as_ref()
     }
@@ -1552,6 +1557,7 @@ fn settings_at(path: &std::path::Path) -> Config {
     }
     // Today's icons in the old style or not (by hand only: `icon_style`).
     bevel_core::icon_style::set_style(settings.icon_style);
+    bevel_core::desktop_band::ON.store(settings.desktop_band, Ordering::Relaxed);
     settings
 }
 
@@ -4805,6 +4811,120 @@ fn status_changed(ticks: u32) -> bool {
     .unwrap_or(false)
 }
 
+/// What the Desktop toolbar holds, in order: (id, name, 16x16 picture). The look's own icons first, then
+/// the owner's desktop items (those whose small picture has been read).
+pub fn desktop_band_items(era: bevel_core::theme::Era) -> Vec<(String, String, bevel_core::fb::Icon)> {
+    use bevel_core::desktop_icons::{Picture, System};
+    use bevel_core::window_icons::{icon, ClassicWindow};
+    let mut items = vec![
+        (System::MyDocuments.id().to_string(), System::MyDocuments.name().to_string(), icon(era, ClassicWindow::MyDocuments)),
+        (System::MyComputer.id().to_string(), System::MyComputer.name().to_string(), icon(era, ClassicWindow::MyComputer)),
+    ];
+    if let Some(net) = bevel_core::icons::target_icon(era, bevel_core::start::Target::Network) {
+        items.push(("::network".to_string(), "My Network Places".to_string(), net));
+    }
+    items.push((System::RecycleBin.id().to_string(), System::RecycleBin.name().to_string(), icon(era, ClassicWindow::RecycleBin)));
+    // The desktop's items are read for the band too, even with the classic desktop hidden.
+    if !BAND_READING.swap(true, Ordering::SeqCst) {
+        crate::desktop_items::start(era);
+    }
+    for item in crate::desktop_items::band_items() {
+        let small = match &item.picture {
+            Picture::Shell(shell) => shell.small.clone(),
+            Picture::Own(own) => own.as_ref().map(|big| big.downscaled(16)),
+            Picture::Folder => Some(icon(era, ClassicWindow::Folder)),
+            Picture::Kind(kind) => bevel_core::file_kinds::picture_or_plain(era, bevel_core::colors16::Depth::TrueColor, *kind, &item.id, true),
+            _ => None,
+        };
+        if let Some(small) = small {
+            items.push((item.id, item.name, small));
+        }
+    }
+    items
+}
+
+/// `desktop_items` read the desktop and its items changed: the Desktop toolbar shows them.
+pub fn desktop_items_changed() {
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    if !bar.is_null() {
+        // SAFETY: a repaint asked of our own window; allowed from another thread.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
+}
+
+/// The Desktop toolbar's icon the left button went down on (`-1`: none); it opens on the release.
+static DESKTOP_PRESS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Whether the desktop's items are being read for the Desktop toolbar yet.
+static BAND_READING: AtomicBool = AtomicBool::new(false);
+
+/// A press on the Desktop toolbar: an icon opens what it stands for; the "»" opens the list of the
+/// icons left out (`list_was_open`: the press closed it, so it only closes). True when it was the band's.
+fn press_desktop_band(bar: HWND, x: i32, y: i32, list_was_open: bool) -> bool {
+    use bevel_core::desktop_band::Hit;
+    DESKTOP_PRESS.store(-1, Ordering::SeqCst);
+    let Some((hit, _)) = desktop_hit(x, y) else {
+        return false;
+    };
+    match hit {
+        Hit::Icon(i) => DESKTOP_PRESS.store(i as i32, Ordering::SeqCst),
+        Hit::Chevron if !list_was_open => popup::open_desktop_list(bar),
+        Hit::Chevron => {}
+    }
+    // SAFETY: our own window.
+    unsafe { InvalidateRect(bar, null(), 0) };
+    true
+}
+
+/// The left button let go: over the Desktop toolbar's icon it went down on, that opens. True when the
+/// press was the band's.
+fn release_desktop_band(x: i32, y: i32) -> bool {
+    use bevel_core::desktop_band::Hit;
+    let pressed = DESKTOP_PRESS.swap(-1, Ordering::SeqCst);
+    if pressed < 0 {
+        return false;
+    }
+    if let Some((Hit::Icon(i), Some(id))) = desktop_hit(x, y)
+        && i as i32 == pressed
+    {
+        desktop::open_item(id);
+    }
+    true
+}
+
+/// What is under the point (window pixels) on the Desktop toolbar, and for an icon the desktop item
+/// it stands for.
+fn desktop_hit(x: i32, y: i32) -> Option<(bevel_core::desktop_band::Hit, Option<String>)> {
+    use bevel_core::desktop_band::Hit;
+    with_app(|app| {
+        let band = app.desktop_rect()?;
+        let items = desktop_band_items(app.era);
+        let scale = app.bar_scale();
+        let hit = bevel_core::desktop_band::hit(app.band_look(), &app.fonts(), band.x, band.w, items.len(), false, scale.old(x), scale.old(y))?;
+        let id = match hit {
+            Hit::Icon(i) => items.get(i).map(|item| item.0.clone()),
+            Hit::Chevron => None,
+        };
+        Some((hit, id))
+    })
+    .flatten()
+}
+
+/// The Desktop toolbar (display only so far; its icons are the standard desktop ones). Shown in
+/// the looks that have it while the environment variable BEVEL95_DESKTOP_BAND is set.
+fn desktop_band(look: bevel_core::quick_launch::BandLook) -> Option<bevel_core::paint::DesktopBand> {
+    use bevel_core::quick_launch::BandLook;
+    let BandLook::Classic(era) = look else { return None };
+    if !bevel_core::desktop_band::available(look) || !(bevel_core::desktop_band::ON.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("BEVEL95_DESKTOP_BAND").is_some()) {
+        return None;
+    }
+    let icons: Vec<_> = desktop_band_items(era).into_iter().map(|(_, _, icon)| icon).collect();
+    if icons.is_empty() {
+        return None;
+    }
+    Some(bevel_core::paint::DesktopBand { icons, title: false })
+}
+
 fn paint_bar(bar: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: paired BeginPaint/EndPaint on our own window.
@@ -5000,6 +5120,7 @@ fn paint_bar(bar: HWND) {
             } else {
                 None
             },
+            desktop_band: desktop_band(app.band_look()),
             ..Bar::default()
         };
         // Windows 7's slots (brief 114): Quick Launch's shortcuts pinned, a running program in its
@@ -5544,6 +5665,15 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         BarCommand::QuickLaunch => {
             let on = with_app(|app| app.quick_launch_on()).unwrap_or(false);
             set_quick_launch(!on);
+        }
+        BarCommand::DesktopBand => {
+            use std::sync::atomic::Ordering;
+            let on = bevel_core::desktop_band::ON.load(Ordering::Relaxed);
+            bevel_core::desktop_band::ON.store(!on, Ordering::Relaxed);
+            save_setting("desktop_band", if on { "no" } else { "yes" });
+            let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+            // SAFETY: our own window.
+            unsafe { InvalidateRect(bar, null(), 0) };
         }
         BarCommand::QuickLaunchClose => set_quick_launch(false),
         BarCommand::QuickLaunchOpen => quick_launch::open_folder(),
@@ -6406,6 +6536,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let list_open = popup::window_list_open();
             // The same for Windows 2000's Quick Launch list: a press on its "»" only closes it.
             let quick_list_was_open = popup::quick_list_open();
+            let desktop_list_was_open = popup::desktop_list_open();
             popup::close(false);
             // The bar never takes the focus, so a click on it does not reach the volume
             // control as a click elsewhere would (Windows' own taskbar did take it): it closes
@@ -6456,6 +6587,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let at = cursor();
                     popup::open_language_menu(bar, front_now.unwrap_or(0), at.x, at.y);
                 }
+                return 0;
+            }
+            // The Desktop toolbar's icons and its "»".
+            if press_desktop_band(bar, x, y, desktop_list_was_open) {
                 return 0;
             }
             // The band's grip, its arrows, its "»".
@@ -6620,6 +6755,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
             set_pointer_down(bar, false);
+            // The Desktop toolbar's icon the button went down on opens now.
+            if release_desktop_band(x, y) {
+                return 0;
+            }
             // Under the 7 style, a notification icon dragged and let go: where it lands
             // (`tray_drag`, GitHub issue 13); its program hears no release.
             if crate::tray_drag::release(cursor()) {
