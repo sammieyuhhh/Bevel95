@@ -29,6 +29,13 @@ pub struct Snapshot {
 }
 
 static LATEST: Mutex<Option<Snapshot>> = Mutex::new(None);
+/// A copy of the owner's items for the Desktop toolbar (the desktop takes `LATEST` when it is new).
+static BAND: Mutex<Vec<Item>> = Mutex::new(Vec::new());
+
+/// The owner's items as last read, for the Desktop toolbar.
+pub fn band_items() -> Vec<Item> {
+    BAND.lock().map(|b| b.clone()).unwrap_or_default()
+}
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Read again now (Refresh, or a new item made by the desktop's menu).
@@ -161,6 +168,13 @@ fn run() {
             }
             if last.as_ref().map(|(s, _)| s.len()) != Some(seen.len()) {
                 log(&format!("desktop: {} items of the owner's", seen.len()));
+            }
+            if let Ok(mut band) = BAND.lock() {
+                let changed = band.len() != files.len() || band.iter().zip(&files).any(|(a, b)| a.id != b.id || a.name != b.name);
+                band.clone_from(&files);
+                if changed {
+                    crate::bar::desktop_items_changed();
+                }
             }
             if let Ok(mut latest) = LATEST.lock() {
                 let hidden = seen.iter().filter(|s| s.hidden()).map(|s| s.path.to_string_lossy().into_owned()).collect();
