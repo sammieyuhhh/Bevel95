@@ -58,6 +58,26 @@ pub fn layout(look: BandLook, fonts: &Fonts, x: i32, width: i32, count: usize, t
     Layout { icons, chevron }
 }
 
+/// What is at a point of the band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// The icon with this index.
+    Icon(usize),
+    /// The "»" that opens the icons left out.
+    Chevron,
+}
+
+/// The part of the band at (`px`, `py`), bar pixels; `x`, `width`, `count`, `title` as in `layout`.
+#[allow(clippy::too_many_arguments)]
+pub fn hit(look: BandLook, fonts: &Fonts, x: i32, width: i32, count: usize, title: bool, px: i32, py: i32) -> Option<Hit> {
+    let l = layout(look, fonts, x, width, count, title);
+    if l.chevron.is_some_and(|c| px >= c.x && px < c.x + c.w && py >= c.y && py < c.y + c.h) {
+        return Some(Hit::Chevron);
+    }
+    // An icon's button is 23 wide, 2 to 26 high, the icon in the middle of it.
+    l.icons.iter().position(|r| px >= r.x - 3 && px < r.x + r.w + 4 && (2..26).contains(&py)).map(Hit::Icon)
+}
+
 /// Paints over a 28-high taskbar framebuffer.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(fb: &mut Framebuffer, look: BandLook, theme: &Theme, fonts: &Fonts, x: i32, width: i32, items: &[Icon], title: bool) {
@@ -86,5 +106,64 @@ pub fn paint(fb: &mut Framebuffer, look: BandLook, theme: &Theme, fonts: &Fonts,
                 fb.fill(Rect::new(r.x + mark + dx, r.y + 3 + row as i32, 2, 1), c.text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::Font;
+
+    fn fonts() -> (Font, Font) {
+        (
+            Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap(),
+            Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap(),
+        )
+    }
+
+    const LOOK: BandLook = BandLook::Classic(Era::Win2000);
+
+    #[test]
+    fn only_the_98_and_2000_looks_have_it() {
+        assert!(available(BandLook::Classic(Era::Win98)));
+        assert!(available(LOOK));
+        assert!(!available(BandLook::Classic(Era::Win95)));
+    }
+
+    #[test]
+    fn icons_that_fit_are_all_shown_and_the_rest_go_behind_the_chevron() {
+        let (regular, bold) = fonts();
+        let f = Fonts { regular: &regular, bold: &bold };
+        let all = layout(LOOK, &f, 0, 200, 4, false);
+        assert_eq!((all.icons.len(), all.chevron), (4, None));
+        let some = layout(LOOK, &f, 0, 100, 9, false);
+        assert!(some.icons.len() < 9, "not all of nine fit in 100 pixels");
+        let chevron = some.chevron.expect("icons are left out");
+        // The chevron sits at the band's end and no shown icon runs under it.
+        assert_eq!(chevron.x + chevron.w, 100);
+        assert!(some.icons.iter().all(|r| r.x + r.w <= chevron.x));
+    }
+
+    #[test]
+    fn a_point_finds_its_icon_the_chevron_or_nothing() {
+        let (regular, bold) = fonts();
+        let f = Fonts { regular: &regular, bold: &bold };
+        let l = layout(LOOK, &f, 50, 100, 9, false);
+        let first = l.icons[0];
+        assert_eq!(hit(LOOK, &f, 50, 100, 9, false, first.x + 5, first.y + 5), Some(Hit::Icon(0)));
+        let last = l.icons[l.icons.len() - 1];
+        assert_eq!(hit(LOOK, &f, 50, 100, 9, false, last.x + 2, 10), Some(Hit::Icon(l.icons.len() - 1)));
+        let c = l.chevron.unwrap();
+        assert_eq!(hit(LOOK, &f, 50, 100, 9, false, c.x + 3, c.y + 3), Some(Hit::Chevron));
+        // Above the band's buttons, and left of the band: nothing.
+        assert_eq!(hit(LOOK, &f, 50, 100, 9, false, first.x + 5, 0), None);
+        assert_eq!(hit(LOOK, &f, 50, 100, 9, false, 20, 10), None);
+    }
+
+    #[test]
+    fn other_looks_have_nothing_to_click() {
+        let (regular, bold) = fonts();
+        let f = Fonts { regular: &regular, bold: &bold };
+        assert_eq!(hit(BandLook::Classic(Era::Win95), &f, 0, 100, 4, false, 20, 10), None);
     }
 }
