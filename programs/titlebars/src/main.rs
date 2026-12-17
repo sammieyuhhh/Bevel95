@@ -65,6 +65,19 @@ fn bounds(hwnd: HWND) -> Option<(RECT, i32)> {
             (&raw mut r).cast(),
             size_of::<RECT>() as u32,
         );
+        // The visible frame lies inside the window's own rectangle; if the two ever disagree (another DPI
+        // setting, an odd window) the smaller one is right, so the bar is never wider than its window.
+        let mut outer: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut outer) == 0 {
+            return None;
+        }
+        r.left = r.left.max(outer.left);
+        r.top = r.top.max(outer.top);
+        r.right = r.right.min(outer.right);
+        r.bottom = r.bottom.min(outer.bottom);
+        if r.right <= r.left || r.bottom <= r.top {
+            return None;
+        }
         let mut client = POINT { x: 0, y: 0 };
         // Apps that draw their own title bar (browsers, etc.) start their client area at the top.
         let mut cloaked = 0u32;
@@ -445,8 +458,17 @@ fn run() {
 
 /// A window changed somewhere: only top-level windows matter, and not our own bars.
 unsafe extern "system" fn event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32) {
-    // SAFETY: a query.
-    if object != 0 || child != 0 || hwnd.is_null() || unsafe { !GetParent(hwnd).is_null() } {
+    if object != 0 || child != 0 || hwnd.is_null() {
+        return;
+    }
+    // Only a real child window is of no interest. An owned dialog (the owner is not its parent here) is a
+    // top-level window; a window being destroyed has no parent any more and still counts.
+    // SAFETY: queries.
+    let child_window = unsafe {
+        let parent = GetAncestor(hwnd, GA_PARENT);
+        !parent.is_null() && parent != GetDesktopWindow()
+    };
+    if child_window {
         return;
     }
     if OVERLAYS.with(|o| o.try_borrow().is_ok_and(|o| o.values().any(|v| v.hwnd == hwnd))) {
@@ -519,6 +541,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         let id = target as isize;
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_GETMINMAXINFO => {
+                // Windows would otherwise keep a narrow window's bar at the system's minimum width.
+                let info = lp as *mut MINMAXINFO;
+                (*info).ptMinTrackSize = POINT { x: 1, y: 1 };
+            }
             WM_LBUTTONDOWN => {
                 let button = OVERLAYS.with(|o| {
                     let mut o = o.borrow_mut();
@@ -623,7 +650,7 @@ fn main() {
         settings_changed();
         // Told when windows are created, moved, shown, hidden, renamed, minimized or focused; the
         // calls come back through this thread's message loop, nothing is put into other programs.
-        for (from, to) in [(0x0003, 0x0017), (0x8000, 0x800C)] {
+        for (from, to) in [(0x0003, 0x0017), (0x8000, 0x800C), (0x8017, 0x8018)] {
             SetWinEventHook(from, to, null_mut(), Some(event), 0, 0, 0);
         }
         SetTimer(null_mut(), 1, SLOW, Some(slow));
