@@ -154,6 +154,8 @@ pub enum Kind {
     /// Windows 2000's list of the Quick Launch icons left out (its "»"): entry i starts the icon
     /// `targets[i]`, by what it is, and only while it is still on the band.
     QuickList(Vec<crate::quick_launch::Target>),
+    /// The Desktop toolbar's "»" list: entry i opens the desktop item `ids[i]`.
+    DesktopList(Vec<String>),
     /// A live test's long menu (`open_test_long_menu`), by its folders' indices from the top: its
     /// entries start nothing.
     Test(Vec<usize>),
@@ -253,6 +255,11 @@ impl Popup {
     /// Windows 2000's Quick Launch list (its "»" is drawn pushed in while it is open).
     pub fn is_quick_list(&self) -> bool {
         matches!(self.kind, Kind::QuickList(_))
+    }
+
+    /// The Desktop toolbar's "»" list.
+    pub fn is_desktop_list(&self) -> bool {
+        matches!(self.kind, Kind::DesktopList(_))
     }
 
     /// A menu whose opening changes how the bar looks (the Start button, the "»"): the bar is
@@ -365,6 +372,32 @@ pub fn open_quick_list(bar: HWND, all: bool) {
         return;
     };
     open_root(bar, Kind::QuickList(targets), menu, MenuStyle::Cascade, At::Chevron(at));
+}
+
+/// Opens the list of the Desktop toolbar's icons that do not fit, above its "»".
+pub fn open_desktop_list(bar: HWND) {
+    let Some((ids, menu, at)) = with_app(|app| {
+        let band = app.desktop_rect()?;
+        let items = crate::bar::desktop_band_items(app.era);
+        let shown = bevel_core::desktop_band::layout(app.band_look(), &app.fonts(), band.x, band.w, items.len(), false).icons.len();
+        if shown >= items.len() {
+            return None;
+        }
+        let chevron = Rect::new(band.x + band.w - 12, band.y + 2, 12, 22);
+        let at = app.on_screen(chevron);
+        let all_names: Vec<String> = items.iter().map(|i| i.1.clone()).collect();
+        let (ids, entries): (Vec<_>, Vec<_>) = items.into_iter().skip(shown).map(|(id, name, icon)| (id, (name, Some(icon)))).unzip();
+        Some((ids, bevel_core::quick_launch::list_menu(entries, &all_names), at))
+    })
+    .flatten() else {
+        return;
+    };
+    open_root(bar, Kind::DesktopList(ids), menu, MenuStyle::Cascade, At::Chevron(at));
+}
+
+/// Whether the Desktop toolbar's list is open.
+pub fn desktop_list_open() -> bool {
+    with_app(|app| app.menus.first().is_some_and(Popup::is_desktop_list)).unwrap_or(false)
 }
 
 /// Whether Windows 2000's Quick Launch list is open.
@@ -886,7 +919,7 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, (layout, rect)
     let Some(hwnd) = create(bar, rect, false, layered) else {
         return;
     };
-    let start = matches!(kind, Kind::Start | Kind::XpStart(..) | Kind::SevenStart(..) | Kind::QuickList(_));
+    let start = matches!(kind, Kind::Start | Kind::XpStart(..) | Kind::SevenStart(..) | Kind::QuickList(_) | Kind::DesktopList(_));
     let mut menu = menu;
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
@@ -1712,6 +1745,8 @@ enum Action {
     Desktop(bevel_core::desktop::DesktopCommand, u32),
     /// An entry of the menu on a Quick Launch icon, and the icon.
     QuickItem(crate::quick_launch::Target, bevel_core::quick_launch::IconEntry),
+    /// A row of the Desktop toolbar's list: opens that desktop item.
+    DesktopItem(String),
     /// A language of Windows 7's language menu, for the window that was in front.
     Language(u64, isize),
 }
@@ -2008,6 +2043,10 @@ fn choose(level: usize, index: usize) {
             Some(target) => Action::QuickItem(target, bevel_core::quick_launch::IconEntry::Open),
             None => return,
         },
+        Kind::DesktopList(ids) => match ids.get(index) {
+            Some(id) => Action::DesktopItem(id.clone()),
+            None => return,
+        },
         // Handled above (it starts nothing).
         Kind::Test(_) => return,
         Kind::Language(front, languages) => match languages.get(index) {
@@ -2108,6 +2147,11 @@ fn choose(level: usize, index: usize) {
         Action::QuickItem(target, entry) => {
             let menus = vanish();
             crate::bar::quick_item_command(&target, entry);
+            destroy(menus);
+        }
+        Action::DesktopItem(id) => {
+            let menus = vanish();
+            crate::desktop::open_item(id);
             destroy(menus);
         }
         // Run, Shut Down and the like: the bar carries them out once the menu is gone.
