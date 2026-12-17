@@ -55,10 +55,7 @@ const GUTTER: Pic = Pic::new(3, 1, crate::art::pic_exactly::<{ 3 * 4 }>("seven/p
 const ITEM: Pic = Pic::new(7, 21, crate::art::pic_exactly::<{ 7 * 84 * 4 }>("seven/popup-item-980-pm", Look::Win7));
 const SEPARATOR: Pic = Pic::new(1, 6, crate::art::pic_exactly::<{ 6 * 4 }>("seven/popup-separator-981-pm", Look::Win7));
 const CHECK_BACK: Pic = Pic::new(7, 7, crate::art::pic_exactly::<{ 7 * 21 * 4 }>("seven/popup-check-back-978-pm", Look::Win7));
-const CHECKS: [Pic; 2] = [
-    Pic::new(16, 16, crate::art::pic_exactly::<{ 16 * 64 * 4 }>("seven/popup-check-96-pm", Look::Win7)),
-    Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 72 * 4 }>("seven/popup-check-120-pm", Look::Win7)),
-];
+const CHECK: Pic = Pic::new(16, 16, crate::art::pic_exactly::<{ 16 * 64 * 4 }>("seven/popup-check-96-pm", Look::Win7));
 const ARROW: Pic = Pic::new(9, 9, crate::art::pic_exactly::<{ 9 * 18 * 4 }>("seven/popup-arrow-982-pm", Look::Win7));
 const CLOSE: Pic = Pic::new(11, 10, crate::art::pic_exactly::<{ 11 * 20 * 4 }>("seven/popup-close-983-pm", Look::Win7));
 const MAXIMIZE: Pic = Pic::new(11, 10, crate::art::pic_exactly::<{ 11 * 20 * 4 }>("seven/popup-maximize-984-pm", Look::Win7));
@@ -87,12 +84,7 @@ pub const TIP_TEXT: u32 = 0xFF57_5757;
 /// Vista's unavailable entries' letters (Menu part 8, states 4 to 6) and how far its shortcut
 /// texts end before the menu's right edge (the window menu's "Alt+F4").
 pub const VISTA_DISABLED: u32 = 0xFF80_8080;
-const VISTA_SHORTCUT_RIGHT: i32 = 9;
-
-/// A value measured at 100..200% (`table[q - 4]`), carried on past 200% by its last step.
-const fn measured(q: i32, table: [i32; 5]) -> i32 {
-    if q <= 8 { table[(q - 4) as usize] } else { table[4] + (table[4] - table[3]) * (q - 8) }
-}
+pub(crate) const VISTA_SHORTCUT_RIGHT: i32 = 9;
 
 /// Lays state `state` of `pic` as a nine-grid (margins left, right, top, bottom) over `r`.
 fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, i32)) {
@@ -114,7 +106,7 @@ fn at_size(fb: &mut Framebuffer, pic: Pic, state: i32, x: i32, y: i32) {
 }
 
 /// The row in a font's cell where capital letters start, and how tall they are.
-fn capitals(font: &Font) -> (i32, i32) {
+pub(crate) fn capitals(font: &Font) -> (i32, i32) {
     let g = font.glyph('H');
     let rows: Vec<i32> = (0..font.height).filter(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize])).collect();
     (rows.first().copied().unwrap_or(0), rows.len() as i32)
@@ -122,7 +114,7 @@ fn capitals(font: &Font) -> (i32, i32) {
 
 /// The top of a line of letters whose capitals are centred in `h` rows from `y` (the odd row
 /// below), moved down by `dy`.
-fn text_top(font: &Font, y: i32, h: i32, dy: i32) -> i32 {
+pub(crate) fn text_top(font: &Font, y: i32, h: i32, dy: i32) -> i32 {
     let (top, cap) = capitals(font);
     y + (h - cap - 1) / 2 - top + dy
 }
@@ -144,7 +136,7 @@ fn draw_label(fb: &mut Framebuffer, font: &Font, x: i32, y: i32, label: &str, co
 
 // ---- popup menus ----
 
-/// Every length of a popup menu at a scale.
+/// Every length of a popup menu at 96 DPI (measured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geo {
     pub dpi: Dpi,
@@ -160,27 +152,15 @@ pub struct Geo {
 
 impl Geo {
     pub const fn of(dpi: Dpi) -> Geo {
-        let q = dpi.quarters();
-        let check = if q <= 4 { 16 } else { 18 };
+        let check = 16;
         let gutter = check + 12;
-        Geo {
-            dpi,
-            border: 3,
-            gutter,
-            check,
-            item_h: measured(q, [22, 24, 27, 32, 34]),
-            sep_h: 8,
-            text_x: 3 + gutter + 4,
-            extra_w: measured(q, [90, 94, 98, 102, 104]),
-        }
+        Geo { dpi, border: 3, gutter, check, item_h: 22, sep_h: 8, text_x: 3 + gutter + 4, extra_w: 90 }
     }
 }
 
-/// The letters' place in an entry, relative to capitals centred in it: measured per scale on the
-/// owner's captures (`probe_popup_letters`; past 200% the 200% one).
-fn text_dy(q: i32) -> i32 {
-    [0, 1, 2, 2, 2][((q - 4).clamp(0, 4)) as usize]
-}
+/// The letters' place in an entry, relative to capitals centred in it: measured on the Reference
+/// PC's captures (`probe_popup_letters`).
+pub(crate) const TEXT_DY: i32 = 0;
 
 /// Where a popup menu's entries go at `dpi`: each entry across the menu inside its border.
 pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
@@ -192,7 +172,7 @@ pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
         .map(|e| {
             let (text, shortcut) = e.parts();
             let label = font.measure(&split_access_key(text).0);
-            label + shortcut.map_or(0, |s| font.measure(s) + 4 * dpi.quarters())
+            label + shortcut.map_or(0, |s| font.measure(s) + 16)
         })
         .max()
         .unwrap_or(0);
@@ -213,15 +193,17 @@ pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
 
 /// Paints a popup menu (`fb` as `layout` makes it).
 pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
+    // (kept only while a recording runs: the menu drawn from its masters above size 1; Vista's from
+    // its own, `menu.vista`, since 2026-12-15)
+    crate::seven4::popup::note(|| crate::seven4::popup::Recorded::Popup { menu: menu.clone(), layout: l.clone(), dpi });
     let g = Geo::of(dpi);
-    let q = dpi.quarters();
     let font = dpi.letters(false);
     let (w, h) = (l.width, l.height);
     nine(fb, BORDER, 0, Rect::new(0, 0, w, h), (1, 1, 1, 1));
     let inner = Rect::new(g.border, g.border, w - 2 * g.border, h - 2 * g.border);
     nine(fb, FACE, 0, inner, (0, 0, 0, 0));
     nine(fb, GUTTER, 0, Rect::new(g.border, g.border, g.gutter, inner.h), (0, 2, 0, 0));
-    let check = CHECKS[if q <= 4 { 0 } else { 1 }];
+    let check = CHECK;
     for (i, (e, r)) in menu.entries.iter().zip(&l.rects).enumerate() {
         if e.kind == EntryKind::Separator && menu.vista {
             // Vista's separator picture stretched across from the gutter (its own height, 6).
@@ -272,7 +254,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             _ => TEXT,
         };
         let (text, shortcut) = e.parts();
-        let y = text_top(font, r.y, r.h, text_dy(q));
+        let y = text_top(font, r.y, r.h, TEXT_DY);
         draw_label(fb, font, g.text_x, y, text, color, menu.show_keys);
         if let Some(s) = shortcut {
             let right = if menu.vista { VISTA_SHORTCUT_RIGHT } else { g.border + 22 };
@@ -303,10 +285,8 @@ pub struct ListGeo {
 }
 
 impl ListGeo {
-    pub fn of(dpi: Dpi) -> ListGeo {
-        let q = dpi.quarters();
-        let s = |v: i32| v * q / 4;
-        ListGeo { pad: s(9), pitch: s(33), hot_h: s(34), left: s(13), right: s(12), icon: 4 * q, icon_x: s(7), gap: s(5), least: s(119) }
+    pub fn of(_dpi: Dpi) -> ListGeo {
+        ListGeo { pad: 9, pitch: 33, hot_h: 34, left: 13, right: 12, icon: 16, icon_x: 7, gap: 5, least: 119 }
     }
 }
 
@@ -319,7 +299,7 @@ pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
     let font = dpi.letters(false);
     let widest = menu.entries.iter().map(|e| font.measure(&split_access_key(&e.label).0)).max().unwrap_or(0);
     // (the room right of the letters for Windows' close button: 7, 14, 7; PROVISIONAL)
-    let entry_w = (g.icon_x + g.icon + g.gap + widest + 28 * dpi.quarters() / 4).max(g.least);
+    let entry_w = (g.icon_x + g.icon + g.gap + widest + 28).max(g.least);
     let width = g.left + entry_w + g.right;
     let rects: Vec<Rect> = (0..menu.entries.len() as i32).map(|k| Rect::new(g.left, g.pad + k * g.pitch, entry_w, g.hot_h)).collect();
     let height = 2 * g.pad + g.pitch * menu.entries.len() as i32;
@@ -331,6 +311,7 @@ pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
     if menu.vista {
         return vista_list_paint(fb, menu, l);
     }
+    crate::seven4::popup::note(|| crate::seven4::popup::Recorded::List { menu: menu.clone(), layout: l.clone(), dpi });
     let g = ListGeo::of(dpi);
     let font = dpi.letters(false);
     nine(fb, LIST_FACE, 0, Rect::new(0, 0, l.width, l.height), (2, 2, 2, 2));
@@ -353,8 +334,8 @@ pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
 /// two Notepads): entries 26 apart with no room above and below, the picture 12 in and centred in
 /// its entry, the letters 7 after it; 25 right of the longest name (PROVISIONAL: one capture).
 const VISTA_LIST_PITCH: i32 = 26;
-const VISTA_LIST_ICON_X: i32 = 12;
-const VISTA_LIST_TEXT_GAP: i32 = 7;
+pub(crate) const VISTA_LIST_ICON_X: i32 = 12;
+pub(crate) const VISTA_LIST_TEXT_GAP: i32 = 7;
 const VISTA_LIST_RIGHT: i32 = 25;
 
 fn vista_list_layout(menu: &Menu) -> MenuLayout {
@@ -367,6 +348,7 @@ fn vista_list_layout(menu: &Menu) -> MenuLayout {
 }
 
 fn vista_list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout) {
+    crate::seven4::popup::note(|| crate::seven4::popup::Recorded::List { menu: menu.clone(), layout: l.clone(), dpi: Dpi::P100 });
     let font = Dpi::P100.letters(false);
     nine(fb, VISTA_LIST_FACE, 0, Rect::new(0, 0, l.width, l.height), (2, 3, 2, 3));
     for (i, (e, r)) in menu.entries.iter().zip(&l.rects).enumerate() {
@@ -387,9 +369,8 @@ fn vista_list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout) {
 /// A tooltip's size for `text` at `dpi` (measured at 100%: the letters' width and 12, 21 high;
 /// other scales the letters' size and these times the scale, PROVISIONAL).
 pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
-    let q = dpi.quarters();
     let font = dpi.letters(false);
-    (font.measure(text) + 12 * q / 4, 21 * q / 4)
+    (font.measure(text) + 12, 21)
 }
 
 /// The bar's own tooltips (Start, a pinned program, Show desktop, the hidden icons' arrow) are a
@@ -397,7 +378,7 @@ pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
 /// (the Windows 7 VM, 2026-12-10; other scales a pixel times the scale, PROVISIONAL).
 pub fn bar_tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
     let (w, h) = tooltip_size(dpi, text);
-    (w + dpi.quarters() / 4, h - dpi.quarters() / 4)
+    (w + 1, h - 1)
 }
 
 /// Paints a tooltip for `text` filling `fb` (made `tooltip_size`) over `behind` (the colour its
@@ -412,6 +393,7 @@ pub fn tooltip_size_vista(text: &str) -> (i32, i32) {
 /// letters in 575757 (TooltipStyle) 6 in.
 pub fn tooltip_paint_vista(fb: &mut Framebuffer, text: &str, behind: u32) {
     let (w, h) = (fb.width, fb.height);
+    crate::seven4::popup::note(|| crate::seven4::popup::Recorded::VistaTip { text: text.to_string(), size: (w, h) });
     let font = Dpi::P100.letters(false);
     for y in 0..h {
         for x in 0..w {
@@ -424,6 +406,7 @@ pub fn tooltip_paint_vista(fb: &mut Framebuffer, text: &str, behind: u32) {
 
 pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
     let (w, h) = (fb.width, fb.height);
+    crate::seven4::popup::note(|| crate::seven4::popup::Recorded::Tip { text: text.to_string(), size: (w, h), dpi });
     let font = dpi.letters(false);
     for y in 0..h {
         for x in 0..w {
@@ -431,7 +414,7 @@ pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
         }
     }
     nine(fb, TIP, 0, Rect::new(0, 0, w, h), (4, 4, 4, 4));
-    font.draw(fb, 6 * dpi.quarters() / 4, text_top(font, 0, h, 0), text, TIP_TEXT);
+    font.draw(fb, 6, text_top(font, 0, h, 0), text, TIP_TEXT);
 }
 
 #[cfg(test)]
@@ -447,16 +430,14 @@ mod tests {
         Menu::new(entries)
     }
 
-    /// The owner's Windows 7 at 100..200%: the bar's menu, the list of three windows and the clock's
-    /// tooltip are Windows' own sizes.
+    /// The Reference PC's Windows 7 at 100%: the bar's menu, the list of three windows and the clock's
+    /// tooltip are Windows' own sizes (the 125..200% sizes went on 2026-12-15).
     #[test]
     fn sizes_follow_the_owners_pc() {
-        let want = [(233, 206), (274, 222), (316, 246), (352, 286), (394, 302)];
-        for (q, w) in (4..=8).zip(want) {
-            let l = layout(&bar_menu(), Dpi::from_quarters(q).unwrap());
-            assert_eq!((l.width, l.height), w, "{q}");
-            assert!(l.rects.iter().all(|r| r.x == 3 && r.right() == l.width - 3));
-        }
+        let l = layout(&bar_menu(), Dpi::P100);
+        assert_eq!((l.width, l.height), (233, 206));
+        assert!(l.rects.iter().all(|r| r.x == 3 && r.right() == l.width - 3));
+        assert_eq!(TEXT_DY, 0);
         let list = Menu::new(["Libraries", "Computer", "Computer"].map(|n| MenuEntry::item(n, None)).to_vec());
         let l = list_layout(&list, Dpi::P100);
         assert_eq!((l.width, l.height), (144, 117));

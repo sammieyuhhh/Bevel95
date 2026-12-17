@@ -52,47 +52,43 @@ pub const ALL_TEXT: u32 = 0xFF00_0000;
 pub const RIGHT_TEXT: u32 = 0xFFFF_FFFF;
 pub const HINT_TEXT: u32 = 0xFF6D_6D6D;
 pub const SHUT_TEXT: u32 = 0xFFFF_FFFF;
+/// Shut down's letters while the menu searches, over the light search band (StartPanelPriv part 38's
+/// text colour; part 37's is `SHUT_TEXT`): black, as the Windows 7 Basic capture shows them.
+pub const SHUT_SEARCH_TEXT: u32 = 0xFF00_0000;
+/// How much wider DWM's window for the menu is than its picture (491 for 411): its reflection
+/// follows that window's middle.
+pub const DWM_WIDER: i32 = 80;
 
-/// A value measured at 100..200% (`table[q - 4]`), carried on past 200% by its last step.
-const fn measured(q: i32, table: [i32; 5]) -> i32 {
-    if q <= 8 { table[(q - 4) as usize] } else { table[4] + (table[4] - table[3]) * (q - 8) }
-}
-
-/// Every length of the menu at a scale, in the screen's own pixels. Formulas where the five
-/// measured scales show one (marked), tables for what follows Segoe UI's own widths.
+/// Every length of the menu at 96 DPI (Windows 7's 100%, measured on the Reference PC; every size is
+/// it times the size since 2026-12-15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geo {
     pub dpi: Dpi,
-    /// The left part (frame, pane, the two columns between the panes): 261 at 100% (formula:
-    /// 261 × the scale, rounded down: 326, 391, 456, 522 measured).
+    /// The left part (frame, pane, the two columns between the panes): 261.
     pub left_w: i32,
-    /// The right part (the right column and its 2-column edge): 150 × the scale, rounded down.
+    /// The right part (the right column and its 2-column edge): 150.
     pub right_w: i32,
     pub width: i32,
     /// The white pane's width (the left part less the frame's 9 and the 2 between the panes).
     pub pane_w: i32,
-    /// A program's picture (Windows' large icon: 8 per quarter) and the left rows' pitch (+6).
+    /// A program's picture (Windows' large icon, 32) and the left rows' pitch (+6).
     pub icon: i32,
     pub pitch: i32,
-    /// The right column's entries' pitch (8 per quarter + 3).
+    /// The right column's entries' pitch (the icon + 3).
     pub entry_pitch: i32,
-    /// All Programs' rows below the line (30 + 7.5 per quarter, rounded down: 37, 45, 52, 60).
+    /// All Programs' rows below the line (30).
     pub all_h: i32,
-    /// The search box and the Shut down button (22 + 13.5 per quarter, rounded down: 35, 49, 62, 76);
-    /// the search band is it and 32 (12 above, 20 below).
+    /// The search box and the Shut down button (22); the search band is it and 32 (12 above, 20
+    /// below).
     pub box_h: i32,
     pub band_h: i32,
-    /// All Programs opened in place (brief 120): a row's picture (Windows' small icon: 4 per
-    /// quarter), the rows' pitch (measured: 19, 24, 29, 34, 36), how far a folder's rows stand
-    /// further in (the tree view's rule: the picture and 3; 19 at 100% measured), and
-    /// the scroll bar's width (Windows' 17 at the scale, rounded: 21, 26, 30, 34).
+    /// All Programs opened in place (brief 120): a row's picture (Windows' small icon, 16), the
+    /// rows' pitch (19 measured), how far a folder's rows stand further in (the tree view's rule:
+    /// the picture and 3), and the scroll bar's width (Windows' 17).
     pub small: i32,
     pub list_pitch: i32,
     pub indent: i32,
     pub scroll_w: i32,
-    /// How wide the theme pictures' one-pixel margin lines are drawn (`seven::thick_lines`: 1 as
-    /// Windows 7; Bevel95's own option draws them 2 or 3 wide).
-    pub thick: i32,
     /// Aero's pictures, to be laid over DWM's glass (`SevenMenu::aero`).
     pub aero: bool,
     /// The menu's first row in its window: 0, or under Aero with the tile `tile_above` (the tile
@@ -102,10 +98,7 @@ pub struct Geo {
 
 impl Geo {
     pub const fn of(dpi: Dpi) -> Geo {
-        let q = dpi.quarters();
-        let left_w = 261 * q / 4;
-        let right_w = 150 * q / 4;
-        let box_h = 22 + 27 * (q - 4) / 2;
+        let (left_w, right_w, box_h) = (261, 150, 22);
         Geo {
             dpi,
             left_w,
@@ -115,15 +108,13 @@ impl Geo {
             icon: dpi.icon(),
             pitch: dpi.icon() + 6,
             entry_pitch: dpi.icon() + 3,
-            all_h: 30 + 15 * (q - 4) / 2,
+            all_h: 30,
             box_h,
             band_h: box_h + 32,
-            small: 4 * q,
-            // (past 200% the picture and 4, as at 200%: PROVISIONAL)
-            list_pitch: if q <= 8 { measured(q, [19, 24, 29, 34, 36]) } else { 4 * q + 4 },
-            indent: 4 * q + 3,
-            scroll_w: (17 * q + 2) / 4,
-            thick: 1,
+            small: 16,
+            list_pitch: 19,
+            indent: 19,
+            scroll_w: 17,
             aero: false,
             top: 0,
         }
@@ -145,39 +136,31 @@ impl Geo {
         FIRST_ROW + 10 * self.pitch + 1 + self.all_h + self.band_h
     }
 
-    /// The user tile's frame side: explorer.exe's 64, 80, 96, 128, the largest not above the scale.
+    /// The user tile's frame side: explorer.exe's 64.
     pub const fn tile(&self) -> i32 {
-        match self.dpi.quarters() {
-            8.. => 128,
-            6 | 7 => 96,
-            5 => 80,
-            _ => 64,
-        }
+        64
     }
 
-    /// The right column's first entry's top while the tile shows (75 at 100%, 93 and 112 at 125
-    /// and 150% measured; 18.5 per quarter, rounded down, PROVISIONAL past 150%: Windows at 175
-    /// and 200% had no room for the tile on the owner's screen).
+    /// The right column's first entry's top while the tile shows (75 measured).
     pub const fn first_entry(&self) -> i32 {
-        75 + 37 * (self.dpi.quarters() - 4) / 2
+        75
     }
 
-    /// Under Aero the tile stands this far above the menu (28 at 100%, 56 at 200%: Windows' own
-    /// window for it, measured 2026-12-09 on Windows 7 Ultimate at 96 and 192 DPI) and the right
-    /// column's first entry starts at `aero_first_entry` (44 and 88; PROVISIONAL between).
+    /// Under Aero the tile stands this far above the menu (28: Windows' own window for it,
+    /// measured 2026-12-09 on Windows 7 Ultimate at 96 DPI) and the right column's first entry
+    /// starts at `aero_first_entry` (44).
     pub const fn tile_above(&self) -> i32 {
-        7 * self.dpi.quarters()
+        28
     }
 
     pub const fn aero_first_entry(&self) -> i32 {
-        11 * self.dpi.quarters()
+        44
     }
 
     /// The Shut down button's width with its frame (787) and its arrow part's (767): measured
-    /// (Windows fits the button to "Shut down" in Segoe UI at the scale).
+    /// (Windows fits the button to "Shut down" in Segoe UI).
     pub const fn shut_widths(&self) -> (i32, i32) {
-        let q = self.dpi.quarters();
-        (measured(q, [73, 87, 105, 120, 138]), measured(q, [23, 29, 35, 40, 46]))
+        (73, 23)
     }
 }
 
@@ -267,8 +250,6 @@ pub struct SevenMenu {
     /// The user tile shows above the right column (Windows leaves it out when the column has no
     /// room for it: the owner's 175% and 200%).
     pub tile: bool,
-    /// Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4; Windows 7 never did this).
-    pub thick: bool,
     /// Windows Vista's Start menu instead (2026-12-09): the same entries' model, laid out and painted
     /// by `vista_start` (at 100% only); `false` for Windows 7's.
     pub vista: bool,
@@ -281,6 +262,9 @@ pub struct SevenMenu {
     /// The menu searching (`super::search`): the results in one pane across the menu, the text in
     /// the box; the right column and the user tile gone.
     pub search: Option<super::search::Search>,
+    /// The search box's caret (2026-12-16): drawn where it stands while it shows (at rest: at the
+    /// box's start, before the hint; searching: among the typed text). Never shown in Vista's menu.
+    pub caret: super::search::Caret,
 }
 
 impl Default for SevenMenu {
@@ -300,11 +284,11 @@ impl Default for SevenMenu {
             height: MEASURED_H,
             dpi: Dpi::P100,
             tile: true,
-            thick: false,
             vista: false,
             arrow_entry: None,
             aero: false,
             search: None,
+            caret: super::search::Caret::default(),
         }
     }
 }
@@ -419,9 +403,9 @@ pub(crate) fn list_layout(g: &Geo, list: &List, line_row: i32) -> ListParts {
         let down = Rect::new(bar.x, bar.bottom() - button, bar.w, button);
         let track = (down.y - up.bottom()).max(0);
         // Windows' rule for the thumb (its MulDiv rounding to the nearest): the track's share of a
-        // page (at least 8 per quarter: PROVISIONAL), its place the rows above it.
+        // page (at least 8: PROVISIONAL), its place the rows above it.
         let mul_div = |a: i32, b: i32, c: i32| ((2 * a as i64 * b as i64 + c as i64) / (2 * c as i64)) as i32;
-        let len = mul_div(track, page as i32, total as i32).max(2 * g.dpi.quarters()).min(track);
+        let len = mul_div(track, page as i32, total as i32).max(8).min(track);
         let rows = (total - page) as i32;
         let at = up.bottom() + mul_div(track - len, top as i32, rows);
         ListScroll { bar, up, down, thumb: Rect::new(bar.x, at, bar.w, len), page, total }
@@ -471,7 +455,6 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
         return crate::vista_start::layout(menu, bar_top);
     }
     let mut g = Geo::of(menu.dpi);
-    g.thick = super::thick_lines(menu.dpi, menu.thick);
     g.aero = menu.aero;
     g.top = if menu.aero && menu.tile { g.tile_above() } else { 0 };
     let h = menu.height + g.top;
@@ -488,7 +471,7 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
     };
     let (entry_rows, separators) = entries_from(&g, &menu.right, first);
     let t = g.tile();
-    let tile_y = if menu.aero { 0 } else { (70 * menu.dpi.quarters() / 4 - t) / 2 };
+    let tile_y = if menu.aero { 0 } else { (70 - t) / 2 };
     let tile = if menu.tile { Rect::new(g.left_w + (g.right_w - t) / 2, tile_y, t, t) } else { Rect::default() };
     let (shut_w, arrow_w) = g.shut_widths();
     let shut_x = g.left_w + 5;
@@ -598,70 +581,28 @@ const ALL_HOT: Pic = Pic::new(5, 23, crate::art::pic_exactly::<{ 5 * 115 * 4 }>(
 const RIGHT_HOT: Pic = Pic::new(73, 30, crate::art::pic_exactly::<{ 73 * 30 * 4 }>("seven/menu-right-hot-pm", Look::Win7));
 pub(super) const SHUT: Pic = Pic::new(24, 24, crate::art::pic_exactly::<{ 24 * 72 * 4 }>("seven/menu-shutdown-787-pm", Look::Win7));
 const SHUT_ARROW: Pic = Pic::new(23, 24, crate::art::pic_exactly::<{ 23 * 72 * 4 }>("seven/menu-shutdown-arrow-767-pm", Look::Win7));
-const GLYPHS: [Pic; 3] = [
-    Pic::new(6, 9, crate::art::pic_exactly::<{ 6 * 27 * 4 }>("seven/menu-shutdown-glyph-96-pm", Look::Win7)),
-    Pic::new(7, 11, crate::art::pic_exactly::<{ 7 * 33 * 4 }>("seven/menu-shutdown-glyph-120-pm", Look::Win7)),
-    Pic::new(8, 13, crate::art::pic_exactly::<{ 8 * 39 * 4 }>("seven/menu-shutdown-glyph-144-pm", Look::Win7)),
-];
-const ALL_ARROWS: [Pic; 3] = [
-    Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 18 * 4 }>("seven/menu-all-programs-arrow-96-pm", Look::Win7)),
-    Pic::new(23, 23, crate::art::pic_exactly::<{ 23 * 23 * 4 }>("seven/menu-all-programs-arrow-120-pm", Look::Win7)),
-    Pic::new(29, 29, crate::art::pic_exactly::<{ 29 * 29 * 4 }>("seven/menu-all-programs-arrow-144-pm", Look::Win7)),
-];
-const SUBMENU_ARROWS: [Pic; 2] = [
-    Pic::new(4, 7, crate::art::pic_exactly::<{ 4 * 7 * 4 }>("seven/menu-submenu-arrow-96-pm", Look::Win7)),
-    Pic::new(5, 9, crate::art::pic_exactly::<{ 5 * 9 * 4 }>("seven/menu-submenu-arrow-120-pm", Look::Win7)),
-];
-const TILES: [Pic; 4] = [
-    Pic::new(64, 64, crate::art::pic_exactly::<{ 64 * 64 * 4 }>("seven/menu-tile-64-pm", Look::Win7)),
-    Pic::new(80, 80, crate::art::pic_exactly::<{ 80 * 80 * 4 }>("seven/menu-tile-80-pm", Look::Win7)),
-    Pic::new(96, 96, crate::art::pic_exactly::<{ 96 * 96 * 4 }>("seven/menu-tile-96-pm", Look::Win7)),
-    Pic::new(128, 128, crate::art::pic_exactly::<{ 128 * 128 * 4 }>("seven/menu-tile-128-pm", Look::Win7)),
-];
-const USER_PICTURES: [Pic; 4] = [
-    Pic::new(48, 48, crate::art::pic_exactly::<{ 48 * 48 * 4 }>("seven/menu-user-picture-48", Look::Win7)),
-    Pic::new(60, 60, crate::art::pic_exactly::<{ 60 * 60 * 4 }>("seven/menu-user-picture-60", Look::Win7)),
-    Pic::new(72, 72, crate::art::pic_exactly::<{ 72 * 72 * 4 }>("seven/menu-user-picture-72", Look::Win7)),
-    Pic::new(96, 96, crate::art::pic_exactly::<{ 96 * 96 * 4 }>("seven/menu-user-picture-96", Look::Win7)),
-];
+const GLYPH: Pic = Pic::new(6, 9, crate::art::pic_exactly::<{ 6 * 27 * 4 }>("seven/menu-shutdown-glyph-96-pm", Look::Win7));
+/// Shut down's glyph while the menu searches (part 24's 792: dark, over the light search band).
+const SEARCH_GLYPH: Pic = Pic::new(6, 9, crate::art::pic_exactly::<{ 6 * 27 * 4 }>("seven/menu-search-shutdown-glyph-96-pm", Look::Win7));
+const ALL_ARROW: Pic = Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 18 * 4 }>("seven/menu-all-programs-arrow-96-pm", Look::Win7));
+const SUBMENU_ARROW: Pic = Pic::new(4, 7, crate::art::pic_exactly::<{ 4 * 7 * 4 }>("seven/menu-submenu-arrow-96-pm", Look::Win7));
+const TILE: Pic = Pic::new(64, 64, crate::art::pic_exactly::<{ 64 * 64 * 4 }>("seven/menu-tile-64-pm", Look::Win7));
+const USER_PICTURE: Pic = Pic::new(48, 48, crate::art::pic_exactly::<{ 48 * 48 * 4 }>("seven/menu-user-picture-48", Look::Win7));
 /// The search box with its light ring (SearchBox part 1, 864: 4 states of 23; brief 120, step 5).
 const SEARCH_BOX: Pic = Pic::new(9, 23, crate::art::pic_exactly::<{ 9 * 92 * 4 }>("seven/menu-search-box-864-pm", Look::Win7));
 // All Programs opened in place (brief 120).
-const BACK_ARROWS: [Pic; 3] = [
-    Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 18 * 4 }>("seven/menu-back-arrow-96-pm", Look::Win7)),
-    Pic::new(23, 23, crate::art::pic_exactly::<{ 23 * 23 * 4 }>("seven/menu-back-arrow-120-pm", Look::Win7)),
-    Pic::new(29, 29, crate::art::pic_exactly::<{ 29 * 29 * 4 }>("seven/menu-back-arrow-144-pm", Look::Win7)),
-];
+const BACK_ARROW: Pic = Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 18 * 4 }>("seven/menu-back-arrow-96-pm", Look::Win7));
 pub(super) const LIST_HOT: Pic = Pic::new(7, 74, crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/menu-list-hot-603-pm", Look::Win7));
 const SCROLL_TRACK: Pic = Pic::new(14, 1, crate::art::pic_exactly::<{ 14 * 5 * 4 }>("seven/scroll-track-728-pm", Look::Win7));
 const SCROLL_BUTTON: Pic = Pic::new(17, 17, crate::art::pic_exactly::<{ 17 * 340 * 4 }>("seven/scroll-button-717-pm", Look::Win7));
 const SCROLL_THUMB: Pic = Pic::new(17, 22, crate::art::pic_exactly::<{ 17 * 110 * 4 }>("seven/scroll-thumb-733-pm", Look::Win7));
-/// The arrow glyphs (13, 16, 20 square; 20 states: up 0..3, down 4..7), chosen by the button's
-/// side (Windows' least sizes 17, 21, 26).
-const SCROLL_GLYPHS: [(i32, Pic); 3] = [
-    (17, Pic::new(13, 13, crate::art::pic_exactly::<{ 13 * 260 * 4 }>("seven/scroll-glyph-13-pm", Look::Win7))),
-    (21, Pic::new(16, 16, crate::art::pic_exactly::<{ 16 * 320 * 4 }>("seven/scroll-glyph-16-pm", Look::Win7))),
-    (26, Pic::new(20, 20, crate::art::pic_exactly::<{ 20 * 400 * 4 }>("seven/scroll-glyph-20-pm", Look::Win7))),
-];
-const GRIPPERS: [Pic; 3] = [
-    Pic::new(9, 10, crate::art::pic_exactly::<{ 9 * 50 * 4 }>("seven/scroll-gripper-96-pm", Look::Win7)),
-    Pic::new(11, 12, crate::art::pic_exactly::<{ 11 * 60 * 4 }>("seven/scroll-gripper-120-pm", Look::Win7)),
-    Pic::new(14, 16, crate::art::pic_exactly::<{ 14 * 80 * 4 }>("seven/scroll-gripper-144-pm", Look::Win7)),
-];
+/// The arrow glyphs (13 square; 20 states: up 0..3, down 4..7).
+const SCROLL_GLYPH: Pic = Pic::new(13, 13, crate::art::pic_exactly::<{ 13 * 260 * 4 }>("seven/scroll-glyph-13-pm", Look::Win7));
+const GRIPPER: Pic = Pic::new(9, 10, crate::art::pic_exactly::<{ 9 * 50 * 4 }>("seven/scroll-gripper-96-pm", Look::Win7));
 /// The rows' letters (the tree's: the window text, black).
 pub const LIST_TEXT: u32 = 0xFF00_0000;
 
-const GLASSES: [Pic; 3] = [
-    Pic::new(15, 15, crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/menu-search-glass-4", Look::Win7)),
-    Pic::new(18, 18, crate::art::pic_exactly::<{ 18 * 18 * 4 }>("seven/menu-search-glass-5", Look::Win7)),
-    Pic::new(21, 21, crate::art::pic_exactly::<{ 21 * 21 * 4 }>("seven/menu-search-glass-6", Look::Win7)),
-];
-
-/// Windows' own picture for the scale among those made for 96, 120 and 144 DPI (the largest not
-/// above it).
-fn by_dpi<T: Copy>(dpi: Dpi, pics: &[T]) -> T {
-    pics[((dpi.quarters() - 4) as usize).min(pics.len() - 1)]
-}
+const GLASS: Pic = Pic::new(15, 15, crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/menu-search-glass-4", Look::Win7));
 
 fn px(rgba: &[u8], w: i32, x: i32, y: i32) -> u32 {
     let i = ((y * w + x) * 4) as usize;
@@ -696,43 +637,12 @@ pub fn row_of(d: i32, dn: i32, sn: i32, a: i32, b: i32) -> i32 {
     }
 }
 
-/// `col_of` with the margins drawn `t` times as wide (Bevel95's "Thicker lines at larger sizes").
-pub fn col_t(d: i32, dn: i32, sn: i32, a: i32, b: i32, t: i32) -> i32 {
-    super::stretch_thick(d, dn, sn, a, b, t)
-}
-
-/// `row_of` with the margins drawn `t` times as tall (each of their rows repeated `t` times).
-pub fn row_t(d: i32, dn: i32, sn: i32, a: i32, b: i32, t: i32) -> i32 {
-    if t <= 1 {
-        return row_of(d, dn, sn, a, b);
-    }
-    let (a2, b2) = (a * t, b * t);
-    if d < a2 {
-        (d / t).min(sn - 1)
-    } else if d >= dn - b2 {
-        (sn - b + (d - (dn - b2)) / t).clamp(0, sn - 1)
-    } else {
-        let (sm, dm, k) = (i64::from(sn - a - b), i64::from((dn - a2 - b2).max(1)), i64::from(d - a2));
-        a + ((k * sm + (sm - 1) / 2) / dm).clamp(0, sm - 1) as i32
-    }
-}
-
-/// Lays `pic` (one state) at its own width with each of its rows `t` times (a line drawn thicker).
-fn at_size_thick(fb: &mut Framebuffer, pic: Pic, x: i32, y: i32, t: i32) {
-    for dy in 0..pic.h * t {
-        for sx in 0..pic.w {
-            fb.over_premultiplied(x + sx, y + dy, pic.px(sx, dy / t));
-        }
-    }
-}
-
-/// Lays state `state` of `pic` as a nine-grid (margins left, right, top, bottom, drawn `t` times
-/// as wide) over `r` of `fb`.
-pub(super) fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, i32), t: i32) {
+/// Lays state `state` of `pic` as a nine-grid (margins left, right, top, bottom) over `r` of `fb`.
+pub(super) fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, i32)) {
     for y in 0..r.h {
-        let sy = state * pic.h + row_t(y, r.h, pic.h, m.2, m.3, t);
+        let sy = state * pic.h + row_of(y, r.h, pic.h, m.2, m.3);
         for x in 0..r.w {
-            let sx = col_t(x, r.w, pic.w, m.0, m.1, t);
+            let sx = col_of(x, r.w, pic.w, m.0, m.1);
             fb.over_premultiplied(r.x + x, r.y + y, pic.px(sx, sy));
         }
     }
@@ -740,16 +650,16 @@ pub(super) fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32,
 
 /// A program row under the pointer (795, state 2) over `r`: a Jump List's entry has it too.
 pub(super) fn hot_row(fb: &mut Framebuffer, r: Rect) {
-    nine(fb, ROW_HOT, 2, r, (3, 3, 3, 3), 1);
+    nine(fb, ROW_HOT, 2, r, (3, 3, 3, 3));
 }
 
 /// A box lit as a program row (795, state `state`) over `r`, from its column `from`: a Jump List's
 /// place lights its name and its pin in two boxes that share a column.
 pub(super) fn hot_box(fb: &mut Framebuffer, r: Rect, state: i32, from: i32) {
     for y in 0..r.h {
-        let sy = state * ROW_HOT.h + row_t(y, r.h, ROW_HOT.h, 3, 3, 1);
+        let sy = state * ROW_HOT.h + row_of(y, r.h, ROW_HOT.h, 3, 3);
         for x in from..r.w {
-            fb.over_premultiplied(r.x + x, r.y + y, ROW_HOT.px(col_t(x, r.w, ROW_HOT.w, 3, 3, 1), sy));
+            fb.over_premultiplied(r.x + x, r.y + y, ROW_HOT.px(col_of(x, r.w, ROW_HOT.w, 3, 3), sy));
         }
     }
 }
@@ -780,9 +690,9 @@ pub fn background(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
 /// and 192 DPI, on 1920x1080 and 3024x1644 screens: within 1 outside the letters and pictures).
 pub fn on_glass(l: &MenuLayout, over_black: &Framebuffer, coverage: &[u8], glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) -> (Framebuffer, Vec<u8>) {
     let g = &l.geo;
-    // DWM's window for the menu is 20 columns a quarter wider than its picture (Windows' own: 491
-    // for 411 at 96 DPI); the reflection follows that window's middle.
-    let centre = at.0 as f32 + (g.width + 20 * g.dpi.quarters()) as f32 / 2.0;
+    // DWM's window for the menu is 80 columns wider than its picture (Windows' own: 491 for 411 at
+    // 96 DPI); the reflection follows that window's middle.
+    let centre = at.0 as f32 + (g.width + DWM_WIDER) as f32 / 2.0;
     let reflection = super::glass::window_reflection(centre, 0.75, screen.0, screen.1);
     let mut out = over_black.clone();
     let mut shares = coverage.to_vec();
@@ -838,8 +748,8 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
     if y < g.top {
         return 0;
     }
-    let sx = col_t(x - x0, w, pic.w, m.0, m.1, g.thick);
-    let sy = row_t(y - y0, ph, pic.h, m.2, m.3, g.thick);
+    let sx = col_of(x - x0, w, pic.w, m.0, m.1);
+    let sy = row_of(y - y0, ph, pic.h, m.2, m.3);
     // Basic: the window's shape is cut by the pictures' alpha: the one pixel of them neither
     // opaque nor see-through (781's (2, 1), alpha 2) shows the desktop unchanged in every capture
     // of the contributor's at 100..200% (brief 125), as a shape cut where a picture is not wholly opaque
@@ -849,7 +759,7 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
 }
 
 /// The row in a font's cell where capital letters start, and how tall they are.
-pub(super) fn capitals(font: &Font) -> (i32, i32) {
+pub(crate) fn capitals(font: &Font) -> (i32, i32) {
     let g = font.glyph('H');
     let rows: Vec<i32> = (0..font.height).filter(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize])).collect();
     (rows.first().copied().unwrap_or(0), rows.len() as i32)
@@ -863,9 +773,9 @@ pub(crate) fn text_in(fb: &mut Framebuffer, font: &Font, x: i32, r: Rect, s: &st
 }
 
 /// Where Windows 7 put each line of letters relative to `text_in`'s place, measured on the owner's
-/// captures at 100..200% (brief 120; past 200% the 200% shift, PROVISIONAL): (right, down).
+/// captures at 100% (brief 120): (right, down).
 #[derive(Clone, Copy)]
-enum Line {
+pub(crate) enum Line {
     Program,
     AllPrograms,
     Hint,
@@ -876,46 +786,36 @@ enum Line {
     Back,
 }
 
-fn shift(line: Line, q: i32) -> (i32, i32) {
-    let at = |t: [i32; 5]| t[((q - 4).clamp(0, 4)) as usize];
+pub(crate) fn shift(line: Line) -> (i32, i32) {
     match line {
-        Line::List => (0, at([1, 1, 2, 2, 2])),
-        Line::Back => (0, at([1, 1, 1, 2, 2])),
-        Line::Program => (0, at([0, 1, 1, 2, 2])),
-        Line::AllPrograms => (0, at([1, 1, 1, 2, 2])),
-        Line::Hint => (at([0, 1, 2, 3, 4]), at([0, 1, 2, 2, 2])),
-        Line::Entry => (0, at([1, 1, 2, 2, 2])),
-        Line::ShutDown => (at([0, 0, 1, 2, 3]), at([0, 0, 0, 1, 1])),
+        Line::Program | Line::Hint | Line::ShutDown => (0, 0),
+        Line::List | Line::Back | Line::AllPrograms | Line::Entry => (0, 1),
     }
 }
 
-/// `text_in` at Windows 7's place for `line` at scale `q`.
-#[allow(clippy::too_many_arguments)]
-fn line_in(fb: &mut Framebuffer, font: &Font, line: Line, q: i32, x: i32, r: Rect, s: &str, color: u32) {
-    let (dx, dy) = shift(line, q);
+/// `text_in` at Windows 7's place for `line`.
+fn line_in(fb: &mut Framebuffer, font: &Font, line: Line, x: i32, r: Rect, s: &str, color: u32) {
+    let (dx, dy) = shift(line);
     text_in(fb, font, x + dx, Rect { y: r.y + dy, ..r }, s, color);
 }
 
 /// `line_in` on Aero's glass: the letters as Windows draws them there (one share a pixel,
 /// `Font::draw_composited`), at the same place.
-#[allow(clippy::too_many_arguments)]
-fn line_on_glass(fb: &mut Framebuffer, font: &Font, line: Line, q: i32, x: i32, r: Rect, s: &str, color: u32) {
-    let (dx, dy) = shift(line, q);
+fn line_on_glass(fb: &mut Framebuffer, font: &Font, line: Line, x: i32, r: Rect, s: &str, color: u32) {
+    let (dx, dy) = shift(line);
     let (top, cap) = capitals(font);
     font.draw_composited(fb, x + dx, r.y + dy + (r.h - cap - 1) / 2 - top, s, color);
 }
 
-/// The search box at the scale: the theme's SearchBox picture (864) in `state` as a nine-grid over
-/// the box with its light ring (margins 3, 5, 5, 5; exact at 100..200% on the owner's captures,
-/// brief 120 step 5); then its magnifier at Windows' place for it (measured: 20, 24, 29 columns in from the ring's right edge,
-/// 5, 9, 14, 20, 27 rows below its top).
-fn paint_search_box(fb: &mut Framebuffer, g: &Geo, r: Rect, state: i32) {
-    let q = g.dpi.quarters();
+/// The search box: the theme's SearchBox picture (864) in `state` as a nine-grid over the box with
+/// its light ring (margins 3, 5, 5, 5; exact on the Reference PC's captures, brief 120 step 5); then its
+/// magnifier at Windows' place for it (measured: 20 columns in from the ring's right edge, 5 rows
+/// below its top).
+fn paint_search_box(fb: &mut Framebuffer, _g: &Geo, r: Rect, state: i32) {
     let (x0, y0, w, h) = (r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-    nine(fb, SEARCH_BOX, state, Rect::new(x0, y0, w, h), (3, 5, 5, 5), g.thick);
-    let glass = by_dpi(g.dpi, &GLASSES);
-    let right = measured(q, [20, 24, 29, 29, 29]);
-    let down = measured(q, [5, 9, 14, 20, 27]);
+    nine(fb, SEARCH_BOX, state, Rect::new(x0, y0, w, h), (3, 5, 5, 5));
+    let glass = GLASS;
+    let (right, down) = (20, 5);
     for y in 0..glass.h {
         for x in 0..glass.w {
             fb.set(x0 + w - 1 - right + x, y0 + down + y, glass.px(x, y));
@@ -939,7 +839,6 @@ pub(crate) fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l:
     let mut sub = Framebuffer::new(a.w, a.h, 0xFFFF_FFFF);
     let at = |r: Rect| Rect::new(r.x - a.x, r.y - a.y, r.w, r.h);
     let font = menu.dpi.letters(false);
-    let q = g.dpi.quarters();
     for ((i, r), icon_box) in l.list_rows.iter().zip(&l.list_icons) {
         let row = &list.rows[*i];
         if menu.hot == Some(Hot::ListRow(*i)) {
@@ -947,7 +846,7 @@ pub(crate) fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l:
             if menu.vista {
                 crate::vista_start::paint_hot(&mut sub, at(full));
             } else {
-                nine(&mut sub, LIST_HOT, 0, at(full), (3, 3, 3, 3), g.thick);
+                nine(&mut sub, LIST_HOT, 0, at(full), (3, 3, 3, 3));
             }
         }
         let b = at(*icon_box);
@@ -960,21 +859,21 @@ pub(crate) fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l:
             // (Vista: the cell's top 2 below the row's, measured)
             font.draw(&mut sub, name_x, r.y - a.y + 2, &row.name, LIST_TEXT);
         } else {
-            line_in(&mut sub, font, Line::List, q, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
+            line_in(&mut sub, font, Line::List, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
         }
     }
     if let Some(s) = l.scroll {
-        nine(&mut sub, SCROLL_TRACK, 0, at(s.bar), (10, 3, 0, 0), g.thick);
+        nine(&mut sub, SCROLL_TRACK, 0, at(s.bar), (10, 3, 0, 0));
         let t = at(s.thumb);
-        nine(&mut sub, SCROLL_THUMB, 0, t, (8, 8, 5, 5), g.thick);
-        let grip = by_dpi(g.dpi, &GRIPPERS);
+        nine(&mut sub, SCROLL_THUMB, 0, t, (8, 8, 5, 5));
+        let grip = GRIPPER;
         if t.h >= grip.h + 10 {
             at_size(&mut sub, grip, 0, t.x + (t.w - grip.w) / 2, t.y + (t.h - grip.h) / 2);
         }
-        let glyph = SCROLL_GLYPHS.iter().rev().find(|(least, _)| s.up.w >= *least).map_or(SCROLL_GLYPHS[0].1, |(_, p)| *p);
+        let glyph = SCROLL_GLYPH;
         for (button, state) in [(s.up, 0), (s.down, 4)] {
             let b = at(button);
-            nine(&mut sub, SCROLL_BUTTON, state, b, (8, 8, 8, 8), g.thick);
+            nine(&mut sub, SCROLL_BUTTON, state, b, (8, 8, 8, 8));
             at_size(&mut sub, glyph, state, b.x + (b.w - glyph.w) / 2, b.y + (b.h - glyph.h) / 2);
         }
     }
@@ -992,6 +891,9 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     if menu.vista {
         return crate::vista_start::paint(fb, menu, l);
     }
+    // (the 7 style above size 1 draws it again from the masters: what it was given, kept while a
+    // recording runs; nothing else)
+    crate::seven4::menu::note(menu, l);
     let (font, italic) = (menu.dpi.letters(false), menu.dpi.letters(true));
     let g = &l.geo;
     let h = menu.height + g.top;
@@ -1007,27 +909,26 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         paint_list(fb, menu, list, l);
     }
     let (line, separator) = if g.aero { (AERO_LINE, AERO_SEPARATOR) } else { (LINE, SEPARATOR) };
-    at_size_thick(fb, line, PANE_X + 2 + (g.pane_w - LINE.w) / 2, l.line_row, g.thick);
+    at_size(fb, line, 0, PANE_X + 2 + (g.pane_w - LINE.w) / 2, l.line_row);
     for &row in &l.separators {
-        at_size_thick(fb, separator, g.left_w + (g.right_w - 128) / 2, row, g.thick);
+        at_size(fb, separator, 0, g.left_w + (g.right_w - 128) / 2, row);
     }
     // The user tile: the account's picture (else the stock one) under the frame's glass (3/4 of
     // the frame, an eighth in).
     if l.tile.w > 0 {
         let t = l.tile;
-        let k = TILES.iter().position(|p| p.w == t.w).unwrap_or(0);
-        let inner = USER_PICTURES[k];
+        let inner = USER_PICTURE;
         match &menu.user_picture {
             Some(own) => fb.draw_icon(&own.square(inner.w), t.x + t.w / 8, t.y + t.w / 8),
             None => at_size(fb, inner, 0, t.x + t.w / 8, t.y + t.w / 8),
         }
-        at_size(fb, TILES[k], 0, t.x, t.y);
+        at_size(fb, TILE, 0, t.x, t.y);
     }
     // The part under the pointer (from the owner's PC): a program row (795, hot), All Programs'
     // row (756, hot), a right-column entry (803).
     match menu.hot {
-        Some(Hot::Program(i)) if i < l.program_rows.len() => nine(fb, ROW_HOT, 2, l.program_rows[i], (3, 3, 3, 3), g.thick),
-        Some(Hot::AllPrograms) => nine(fb, ALL_HOT, 1, l.all_programs, (2, 2, 11, 6), g.thick),
+        Some(Hot::Program(i)) if i < l.program_rows.len() => nine(fb, ROW_HOT, 2, l.program_rows[i], (3, 3, 3, 3)),
+        Some(Hot::AllPrograms) => nine(fb, ALL_HOT, 1, l.all_programs, (2, 2, 11, 6)),
         Some(Hot::Right(k)) => {
             // Entry k counts the user's name as 0 and the separators; its row is the
             // `entry_rows` of the items before it.
@@ -1037,43 +938,48 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
                 .filter(|&item| item)
                 .count();
             if let Some(&r) = items_before.checked_sub(1).and_then(|i| l.entry_rows.get(i)) {
-                nine(fb, RIGHT_HOT, 0, r, (3, 3, 3, 3), g.thick);
+                nine(fb, RIGHT_HOT, 0, r, (3, 3, 3, 3));
             }
         }
         _ => {}
     }
     let name_x = PANE_X + 2 + ROW_ICON_IN + g.icon + 6;
-    let submenu = by_dpi(g.dpi, &SUBMENU_ARROWS);
-    let q = g.dpi.quarters();
+    let submenu = SUBMENU_ARROW;
     for (row, r) in menu.programs.iter().zip(&l.program_rows) {
         if let Some(icon) = &row.icon {
             let (ix, iy) = (r.x + ROW_ICON_IN + (g.icon - icon.width) / 2, r.y + ROW_ICON_IN + (g.icon - icon.height) / 2);
             fb.draw_icon(icon, ix, iy);
         }
-        line_in(fb, font, Line::Program, q, name_x, *r, &row.name, PANE_TEXT);
+        line_in(fb, font, Line::Program, name_x, *r, &row.name, PANE_TEXT);
         if row.submenu {
-            let x = g.pane_last() - (16 + (7 * (q - 4) + 1) / 2);
+            let x = g.pane_last() - 16;
             at_size(fb, submenu, 0, x, r.y + (r.h - submenu.h) / 2);
         }
     }
-    let (arrows, line, label) = match menu.list {
-        Some(_) => (&BACK_ARROWS, Line::Back, &menu.back),
-        None => (&ALL_ARROWS, Line::AllPrograms, &menu.all_programs),
+    let (arrow, line, label) = match menu.list {
+        Some(_) => (BACK_ARROW, Line::Back, &menu.back),
+        None => (ALL_ARROW, Line::AllPrograms, &menu.all_programs),
     };
-    let arrow = by_dpi(g.dpi, arrows);
     at_size(fb, arrow, 0, 13, l.all_rows.y + (g.all_h - arrow.h - 1) / 2);
-    line_in(fb, font, line, q, name_x - 2, Rect::new(0, l.all_rows.y, 0, g.all_h - 1), label, ALL_TEXT);
+    line_in(fb, font, line, name_x - 2, Rect::new(0, l.all_rows.y, 0, g.all_h - 1), label, ALL_TEXT);
     // (its fourth state, the caret in it, as the menu opens; while a button is held down the box
     // has lost the focus: its first state, as the owner's capture of Shut down pressed shows)
     paint_search_box(fb, g, l.search_box, if menu.pressed { 0 } else { 3 });
-    line_in(fb, italic, Line::Hint, q, l.search_box.x + 9, l.search_box, &menu.search_hint, HINT_TEXT);
+    line_in(fb, italic, Line::Hint, l.search_box.x + 9, l.search_box, &menu.search_hint, HINT_TEXT);
+    // The caret at the box's start, before the hint (the box has the keyboard as the menu opens;
+    // the hint stays until a character is typed), while it shows.
+    if menu.caret.shown {
+        let b = l.search_box;
+        let r = super::search::caret_rect(b, b.x + super::search::TEXT_IN);
+        fb.vline(r.x, r.y, r.h, super::search::BOX_TEXT);
+    }
     let names = std::iter::once(menu.user.as_str()).chain(menu.right.iter().filter_map(|e| match e {
         RightEntry::Item(s) => Some(s.as_str()),
         RightEntry::Separator => None,
     }));
     let on_right = if g.aero { line_on_glass } else { line_in };
     for (name, r) in names.zip(&l.entry_rows) {
-        on_right(fb, font, Line::Entry, q, g.left_w + 15, *r, name, RIGHT_TEXT);
+        on_right(fb, font, Line::Entry, g.left_w + 15, *r, name, RIGHT_TEXT);
     }
     paint_shut_down(fb, menu, l);
 }
@@ -1099,11 +1005,11 @@ fn paint_searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &super::searc
     paint_search_box(fb, g, l.search_box, if menu.pressed { 0 } else { 3 });
     // The text's capitals on the hint's row (`line_in`, Line::Hint).
     let (font, italic) = (menu.dpi.letters(false), menu.dpi.letters(true));
-    let (_, dy) = shift(Line::Hint, g.dpi.quarters());
+    let (_, dy) = shift(Line::Hint);
     let ((it_top, it_cap), (top, _)) = (capitals(italic), capitals(font));
     let r = l.search_box;
     let base_y = r.y + dy + (r.h - it_cap - 1) / 2 - it_top + it_top - top;
-    ss::paint_box(fb, g, r, base_y, &search.text, &results);
+    ss::paint_box(fb, g, r, base_y, &search.text, menu.caret, &results);
     paint_shut_down(fb, menu, l);
 }
 
@@ -1112,7 +1018,6 @@ fn paint_searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &super::searc
 fn paint_shut_down(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     let g = &l.geo;
     let font = menu.dpi.letters(false);
-    let q = g.dpi.quarters();
     let on_right = if g.aero { line_on_glass } else { line_in };
     let (button, arrow_state) = match menu.hot {
         Some(Hot::ShutDown) if menu.pressed => (2, 2),
@@ -1121,14 +1026,30 @@ fn paint_shut_down(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         Some(Hot::ShutDownArrow) => (1, 1),
         _ => (0, 0),
     };
-    nine(fb, SHUT, button, l.shut_down, (4, 3, 4, 4), g.thick);
-    nine(fb, SHUT_ARROW, arrow_state, l.shut_down_arrow, (1, 4, 4, 4), g.thick);
-    let glyph = by_dpi(g.dpi, &GLYPHS);
+    nine(fb, SHUT, button, l.shut_down, (4, 3, 4, 4));
+    nine(fb, SHUT_ARROW, arrow_state, l.shut_down_arrow, (1, 4, 4, 4));
     let a = l.shut_down_arrow;
-    at_size(fb, glyph, 0, a.x + (a.w - 3 - glyph.w) / 2, a.y + (a.h - glyph.h) / 2);
-    // Its name: in the face below the ring and the button's own top line (at 100% the row measured).
     let face = l.shut_down.inset(1, 2, 1, 1);
-    on_right(fb, font, Line::ShutDown, q, l.shut_down.x + 8, face, &menu.shut_down, SHUT_TEXT);
+    if dark_shut_down(menu) {
+        // Searching: the light band under it, so the theme's other Shut down (parts 38 and 24, the
+        // same button and arrow pictures): the dark glyph a column further right and black letters,
+        // drawn as on any opaque face (the Windows 7 Basic capture `sm-search-c`, every pixel).
+        at_size(fb, SEARCH_GLYPH, 0, a.x + (a.w - 3 - GLYPH.w) / 2 + 1, a.y + (a.h - GLYPH.h) / 2);
+        line_in(fb, font, Line::ShutDown, l.shut_down.x + 8, face, &menu.shut_down, SHUT_SEARCH_TEXT);
+        return;
+    }
+    at_size(fb, GLYPH, 0, a.x + (a.w - 3 - GLYPH.w) / 2, a.y + (a.h - GLYPH.h) / 2);
+    // Its name: in the face below the ring and the button's own top line (the row measured).
+    on_right(fb, font, Line::ShutDown, l.shut_down.x + 8, face, &menu.shut_down, SHUT_TEXT);
+}
+
+/// Whether Shut down is drawn dark (the theme's parts 38 and 24) rather than white (37 and 23): while
+/// the menu searches, its light band standing under the button in place of the right column. Under
+/// Windows 7 Basic and Aero alike (2026-12-16): Basic as its capture shows; Aero from the theme's
+/// data, not seen (no Reference PC shows glass): StartPanelComposited, Aero's class, overrides none of
+/// the four parts, and its search band 814 is as opaque and light as Basic's 784 where Shut down stands.
+pub fn dark_shut_down(menu: &SevenMenu) -> bool {
+    menu.search.is_some()
 }
 
 #[cfg(test)]
@@ -1157,21 +1078,18 @@ mod tests {
         }
     }
 
-    /// The measures of the owner's PC at 100, 125, 150, 175 and 200% (scales.md): widths, panes,
-    /// columns, row pitches, the search box's and Shut down's height, the menu's own height.
+    /// The 96 DPI measures (stage 9, 2026-12-15: the per-size table went, these stay as they were at
+    /// 100%): widths, panes, columns, row pitches, the search box's height, the menu's own height,
+    /// and the constants that replaced the formulas.
     #[test]
-    fn every_measure_follows_the_owners_pc() {
-        let want = [
-            (411, 250, 148, 38, 35, 22, 476),
-            (513, 315, 185, 46, 43, 35, 576),
-            (616, 380, 223, 54, 51, 49, 678),
-            (718, 445, 260, 62, 59, 62, 778),
-            (822, 511, 298, 70, 67, 76, 880),
-        ];
-        for (q, w) in (4..=8).zip(want) {
-            let g = Geo::of(Dpi::from_quarters(q).unwrap());
-            assert_eq!((g.width, g.pane_w, g.right_w - 2, g.pitch, g.entry_pitch, g.box_h, g.natural_height()), w, "{q}");
-        }
+    fn the_96_dpi_values_stay() {
+        let g = Geo::of(Dpi::P100);
+        assert_eq!((g.width, g.pane_w, g.right_w - 2, g.pitch, g.entry_pitch, g.box_h, g.natural_height()), (411, 250, 148, 38, 35, 22, 476));
+        assert_eq!((g.left_w, g.right_w, g.all_h, g.small, g.list_pitch, g.indent, g.scroll_w), (261, 150, 30, 16, 19, 19, 17));
+        assert_eq!((g.tile(), g.first_entry(), g.tile_above(), g.aero_first_entry(), g.shut_widths()), (64, 75, 28, 44, (73, 23)));
+        assert_eq!((shift(Line::Program), shift(Line::Hint), shift(Line::ShutDown)), ((0, 0), (0, 0), (0, 0)));
+        assert_eq!((shift(Line::List), shift(Line::Back), shift(Line::AllPrograms), shift(Line::Entry)), ((0, 1), (0, 1), (0, 1), (0, 1)));
+        assert_eq!(DWM_WIDER, 80);
     }
 
     #[test]
@@ -1209,13 +1127,10 @@ mod tests {
     fn the_menu_stands_on_the_bar_at_the_left() {
         let m = screenshot_menu();
         assert_eq!(layout(&m, 728).place, Rect::new(0, 252, 411, 476)); // the owner's PC, 1024x768
-        let big = SevenMenu { dpi: Dpi::P150, height: 678, ..m };
-        assert_eq!(layout(&big, 712).place, Rect::new(0, 34, 616, 678));
     }
 
     /// The menu at any height is Windows' own assembly: the bottoms hang from the bottom, the top
-    /// rows are the same at every height, the gradients between stretch; at a larger scale the
-    /// one-pixel lines stay one pixel (the frame's columns, the bottom border).
+    /// rows are the same at every height, the gradients between stretch.
     #[test]
     fn the_gradients_stretch_with_the_height_and_the_lines_stay() {
         let g = Geo::of(Dpi::P100);
@@ -1228,36 +1143,25 @@ mod tests {
             }
         }
         assert_ne!(background(&g, 4, 300, 476), background(&g, 4, 300, 700));
-        // At 200% the frame is still 1 + 1 + 5 + 1 + 1 columns: its border, the five equal gradient
-        // columns, the dark line at 8; the bottom border one row.
-        let big = Geo::of(Dpi::P200);
-        assert_eq!(background(&big, 0, 300, 880), BORDER);
-        assert!((3..7).all(|x| background(&big, x, 300, 880) == background(&big, 2, 300, 880)));
-        assert_ne!(background(&big, 8, 300, 880), background(&big, 9, 300, 880));
-        assert_eq!(background(&big, 100, 879, 880), BORDER);
-        assert_ne!(background(&big, 100, 878, 880), BORDER);
     }
 
     /// A short screen: the programs that do not fit go, then the tile, then the right column's lines
-    /// from its bottom; Windows' own counts on the owner's screen at 175% (8 programs, every line)
-    /// and 200% (7 programs).
+    /// from its bottom (Windows' own rule, seen on the Reference PC at 175 and 200%).
     #[test]
     fn the_menu_shortens_to_a_short_screen() {
         let right = screenshot_menu().right;
         assert_eq!(fit(Dpi::P100, 10, &right[..10], 900), (476, 10, 10, true));
-        assert_eq!(fit(Dpi::P150, 10, &right[..10], 712 - 34 + 34), (678, 10, 10, true));
-        let (h, p, r, tile) = fit(Dpi::P175, 10, &right[..10], 704);
-        assert_eq!((h, p, r, tile), (704, 8, 10, false));
-        let (h, p, _, tile) = fit(Dpi::P200, 10, &right[..10], 696);
-        assert_eq!((h, p, tile), (696, 7, false));
+        let (h, p, r, tile) = fit(Dpi::P100, 10, &right[..10], 420);
+        assert!(h <= 420 && p < 10 && !tile && r == 10, "{h} {p} {r} {tile}");
     }
 
-    /// Under Aero (Windows 7 Ultimate at 96 and 192 DPI): the tile stands 28 and 56 rows above the
-    /// menu in its window, the right column's entries start 44 and 88 rows down the menu, the
-    /// programs where Basic's are.
+    /// Under Aero (Windows 7 Ultimate at 96 DPI): the tile stands 28 rows above the menu in its
+    /// window, the right column's entries start 44 rows down the menu, the programs where Basic's
+    /// are.
     #[test]
     fn aeros_tile_stands_above_the_menu() {
-        for (dpi, above, first) in [(Dpi::P100, 28, 44), (Dpi::P200, 56, 88)] {
+        {
+            let (dpi, above, first) = (Dpi::P100, 28, 44);
             let basic = SevenMenu { dpi, ..screenshot_menu() };
             let aero = SevenMenu { aero: true, ..basic.clone() };
             let (b, a) = (layout(&basic, 1000), layout(&aero, 1000));

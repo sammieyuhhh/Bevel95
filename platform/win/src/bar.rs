@@ -282,6 +282,34 @@ const MONITOR_LINES_PAUSE_SECS: u64 = 60;
 /// is no other PowerShell-hosted icon's); every other icon is left alone. Kept as any choice
 /// (`tray_choice::set`); 0 takes the test icon's line away again.
 pub static WM_TEST_ICON_CHOICE: Private = Private::new("Bevel95.Bar.TestIconChoice");
+/// Live tests (2026-12-15, the 7 style drawn from its masters): opens one of the bar's surfaces as
+/// its click or right-click would, without the real pointer (wparam: 1 the box of hidden icons, 2
+/// the volume flyout, 3 the network flyout, 4 the bar's right-click menu at the bar's middle, 5 the
+/// clock's tooltip, 6 the Jump List of the slot holding the window `lparam`, 7 the previews of that
+/// slot's windows (Aero only), 8 Bevel95 Settings on its Theme page, 9 Taskbar Properties; 0 closes
+/// the bar's surfaces, not the two windows; since 2026-12-16: 4 with `lparam` above 0 at that many
+/// pixels left of the bar's right end, 10 the open bar menu's Bevel95 submenu, 11 a Jump List of a
+/// made-up program with `lparam` made-up items, 12 the previews showing slid on to the slot holding
+/// window `lparam`; 13 the Start menu, as a click on Start opens it). Registered by name; it can only open or close
+/// Bevel95's own surfaces, as a click would: nothing it opens acts on anything of the person's
+/// until the person clicks in it (checked 2026-12-15, stage 9's small item).
+/// Since 2026-12-16 (the reviews of the 7 and Vista HD work) only for live tests: the bar answers it,
+/// and registers its name at all, only when it was started with `BEVEL95_TEST_OPEN=1`
+/// (`test_open_on`); any other bar ignores it (another program could otherwise open the flyouts,
+/// take the keyboard's focus and open Settings, and each network flyout opened starts a reading).
+pub static WM_TEST_OPEN: Private = Private::new("Bevel95.Bar.TestOpen");
+
+/// Whether this bar answers `WM_TEST_OPEN`: started with `BEVEL95_TEST_OPEN=1` (read once, as
+/// `perf::enabled` reads its switch).
+fn test_open_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| test_open_switch(std::env::var_os("BEVEL95_TEST_OPEN").as_deref()))
+}
+
+/// The switch's value: exactly "1" turns it on.
+fn test_open_switch(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
 /// The first-launch welcome (`welcome_window`): wParam 0 opens it at a first start (the bar posts
 /// it to itself; it does nothing when no first start is held), 1 opens the owner's trial over the
 /// settings in force (`bevel95.exe --welcome`: nothing is saved unless its OK is pressed). It had
@@ -331,11 +359,83 @@ fn register_messages() {
     WM_TEST_MONITOR_LINES.id();
     WM_PAUSE_MONITOR_LINES.id();
     WM_TEST_ICON_CHOICE.id();
+    // (only a bar started for a live test knows this one's name: `test_open_on`)
+    if test_open_on() {
+        WM_TEST_OPEN.id();
+        log("test messages: Bevel95.Bar.TestOpen answered (BEVEL95_TEST_OPEN=1)");
+    }
     WM_BAR_WELCOME.id();
     WM_APPWIZ.id();
     bevel_winkit::on_top::WM_RAISE_LINES.id();
     // Posted by the keyboard hook's thread at Win+E (2026-12-09): registered before the hook runs.
     keys::WM_EXPLORE.id();
+}
+
+/// `WM_TEST_OPEN`: one of the bar's surfaces opened as its click would open it (live tests).
+fn test_open(bar: HWND, what: usize, lparam: LPARAM) {
+    let placed = with_app(|app| app.placed).unwrap_or_default();
+    match what {
+        0 => {
+            crate::tray_box::close(false);
+            crate::seven_volume::close(false);
+            crate::seven_network::close(false);
+            crate::jump_list::close();
+            crate::preview::close();
+            popup::close(false);
+            hide_tip(bar);
+        }
+        7 => {
+            if let Some(index) = with_app(|app| app.groups.iter().position(|g| g.windows.contains(&(lparam as u64)))).flatten() {
+                crate::preview::show(index);
+            }
+        }
+        8 => properties_window::open_settings_on(bevel_core::properties::Page::Theme),
+        9 => properties_window::open_on(bevel_core::properties::Page::TaskbarOptions),
+        1 => crate::tray_box::open(bar),
+        2 => {
+            let _ = crate::seven_volume::open(bar);
+        }
+        3 => {
+            let _ = crate::seven_network::open(bar);
+        }
+        // (lparam: a point that many pixels left of the bar's right end; 0: the bar's middle)
+        4 => {
+            let x = if lparam > 0 { placed.right - lparam as i32 } else { (placed.left + placed.right) / 2 };
+            popup::open(bar, x, placed.top + (placed.bottom - placed.top) / 2, false);
+        }
+        10 => popup::test_open_own_submenu(),
+        13 => popup::open_start(bar, false),
+        // The previews showing slide on to the slot holding window `lparam` (as the pointer resting
+        // there makes them).
+        12 => {
+            if let Some(index) = with_app(|app| app.groups.iter().position(|g| g.windows.contains(&(lparam as u64)))).flatten() {
+                crate::preview::test_slide_to(index);
+            }
+        }
+        // (lparam: how many made-up items; over the bar's middle)
+        11 => {
+            let mid = (placed.left + placed.right) / 2;
+            crate::jump_list::test_open(bar, lparam.clamp(0, 200) as usize, Rect::new(mid - 30, placed.top, 60, placed.bottom - placed.top));
+        }
+        5 => {
+            let text = long_date(with_app(|app| app.clock_offset).unwrap_or(0));
+            let tool = Rect::new(placed.right - 120, placed.top, 120, placed.bottom - placed.top);
+            tip::show(bar, &text, POINT { x: placed.right - 60, y: placed.top + 4 }, tool);
+        }
+        6 => {
+            let slot = with_app(|app| {
+                let index = app.groups.iter().position(|g| g.windows.contains(&(lparam as u64)))?;
+                app.button_rect(index)
+            })
+            .flatten();
+            if let Some(r) = slot
+                && let Some(program) = jump_program(r.x + r.w / 2 - placed.left, r.y + r.h / 2 - placed.top)
+            {
+                crate::jump_list::open(bar, program);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `WM_TEST_ICON_CHOICE`: the test icon's choice set; answers how many icons it was set for.
@@ -452,6 +552,9 @@ pub struct App {
     rehides: u32,
     /// The look back at the screen's work area against the bar's strip (`check_place`).
     place_watch: bevel_core::bar_place::Watch,
+    /// The moment after the bar's own place changed (`bar_place::Settle`): no maximized window counts
+    /// as fullscreen meanwhile, and one left reaching into the strip is fitted back.
+    place_settle: bevel_core::bar_place::Settle,
     ticks: u32,
     /// Open menus, root first.
     pub menus: Vec<popup::Popup>,
@@ -554,8 +657,6 @@ pub struct App {
     /// Properties on the desktop's menu opens Windows' own display settings (Bevel95 Settings,
     /// Desktop page), not Display Properties.
     pub windows_display_settings: bool,
-    /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (`seven_thick_lines`).
-    pub seven_thick_lines: bool,
     /// The 7 style's Aero look (`seven_aero`), its colour (`seven_color`) and Enable transparency
     /// (`seven_transparency`).
     pub seven_aero: bool,
@@ -564,6 +665,20 @@ pub struct App {
     /// Aero's glass behind the bar, as last made.
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
     pub xp_upscaled: bool,
+    /// The 7 style above size 1 drawn sharp from Bevel95's own masters (`seven_drawn`), and its
+    /// letters there Windows 7's own at the size (`seven_letters`; 2026-12-15).
+    pub seven_upscaled: bool,
+    pub seven_smooth_letters: bool,
+    /// The same two of the Vista style (`vista_drawn`, `vista_letters`; 2026-12-15).
+    pub vista_upscaled: bool,
+    pub vista_smooth_letters: bool,
+    /// Other programs' notification pictures at their own larger size, where that is provably the
+    /// same picture (`larger_picture`), as the last paint drawn them: the box of hidden icons draws
+    /// them too.
+    pub tray_larger: Vec<(tray::Key, Icon)>,
+    /// What the store is asked to read for the larger pictures, made again only when what it is
+    /// made from changed (`LargerWanted`, the review of 2026-12-16).
+    pub larger_wanted: LargerWanted,
     /// Quick Launch: whether it shows, its icons, the one under the pointer and the one held down.
     pub ql: quick_launch::State,
     /// Auto hide: how many pixels of the bar are on the screen now, how many it is sliding
@@ -698,27 +813,29 @@ impl App {
         Fonts { regular: &self.regular, bold: &self.bold }
     }
 
-    /// The scale Windows 7's bar is drawn for in the screen's own pixels (brief 116, step 5):
-    /// under the 7 style at Bevel95's sizes 1.25, 1.5 and 2, as Windows 7 drew 125%, 150% and
-    /// 200%; none at other sizes and styles (those keep the enlarging).
-    pub fn seven_native(&self) -> Option<bevel_core::seven::Dpi> {
-        use bevel_core::seven::Dpi;
-        self.seven_menu_dpi().filter(|&d| d != Dpi::P100)
+    /// The 7 style is in force: its Start menu, popups, tooltips, flyouts, box of hidden icons and
+    /// previews are Windows 7's 100% (96 DPI) layout times the size (`bar_scale`), drawn from the
+    /// masters where `seven_drawn = upscaled`, else the 100% picture enlarged (2026-12-15: Windows 7's
+    /// per-size layouts, `seven_menu_dpi` and `seven_factor` went).
+    pub fn seven_style(&self) -> bool {
+        self.bar_style == bevel_core::theme::BarStyle::Seven
     }
 
-    /// The scale Windows 7's Start menu is laid out and drawn for (brief 119): under the 7 style at
-    /// every size, 100% included; none under the other styles. Above 2 it is the measured size whose
-    /// picture is enlarged (`seven::enlarged`, 2026-12-08); up to 2 the size itself, in the screen's
-    /// own pixels.
-    pub fn seven_menu_dpi(&self) -> Option<bevel_core::seven::Dpi> {
-        (self.bar_style == bevel_core::theme::BarStyle::Seven).then(|| bevel_core::seven::enlarged(self.scale.quarters()).0)
+    /// The 7 bar is drawn sharp from its masters (`seven4::bar`): the 7 style above size 1 with
+    /// `seven_drawn = upscaled`, Aero and Basic alike (2026-12-15).
+    pub fn seven_upscaled_now(&self) -> bool {
+        self.bar_style == bevel_core::theme::BarStyle::Seven && self.seven_upscaled && self.scale.quarters() > 4
     }
 
-    /// Under the 7 style above 2 (2026-12-08): how much the measured size's picture is enlarged
-    /// (`seven::enlarged`); 1 everywhere else. Windows 7's Start menu, its popups, tooltips and box
-    /// of hidden icons are enlarged by it; the bar by `bar_scale`.
-    pub fn seven_factor(&self) -> Scale {
-        if self.bar_style == bevel_core::theme::BarStyle::Seven { bevel_core::seven::enlarged(self.scale.quarters()).1 } else { Scale::ONE }
+    /// The Vista bar, its orb's cap, Start menu, menus and tooltips are drawn sharp from their
+    /// masters (`vista4`): the Vista style above size 1 with `vista_drawn = upscaled` (2026-12-15).
+    pub fn vista_upscaled_now(&self) -> bool {
+        self.vista() && self.vista_upscaled && self.scale.quarters() > 4
+    }
+
+    /// The Vista style's letters where it is drawn sharp (`vista_letters`).
+    pub fn vista_letters(&self) -> bevel_core::seven4::bar::Letters {
+        if self.vista_smooth_letters { bevel_core::seven4::bar::Letters::Smooth } else { bevel_core::seven4::bar::Letters::Original }
     }
 
     /// A 7 task button is being dragged (held and moved past the drag threshold).
@@ -726,25 +843,17 @@ impl App {
         self.seven_drag.as_ref().is_some_and(|d| d.grab.is_some())
     }
 
-    /// The bar window's own scale: 1 while Windows 7's bar is drawn at the screen's pixels
-    /// (`seven_native`), the factor its measured picture is enlarged by under 7 above 2 (2026-12-08:
-    /// at 2.75 and 3.25 the 100% bar, so the factor is the whole size over 1), else the size in force
-    /// (popups and other windows always use `scale`).
+    /// The bar window's own scale: the size in force, in every style (since 2026-12-15 the 7 style
+    /// too: its 100% layout times the size; until then Windows 7's own layouts at 1.25 to 2, drawn at
+    /// the screen's pixels, and a measured size enlarged above 2).
     pub fn bar_scale(&self) -> Scale {
-        if self.bar_style == bevel_core::theme::BarStyle::Seven && self.scale.quarters() > 8 {
-            self.seven_factor()
-        } else if self.seven_native().is_some() {
-            Scale::ONE
-        } else {
-            self.scale
-        }
+        self.scale
     }
 
-    /// The scale the bar's live program pictures are drawn at: the final size, except under 7 above
-    /// 2, where they are drawn at the measured size and enlarged with the bar (2026-12-08: the
-    /// whole picture one consistent enlargement), so 1.
+    /// The scale the bar's live program pictures are drawn at: the final size (each picture of the
+    /// box's size on the screen, sharp).
     pub fn final_scale(&self) -> Scale {
-        if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
+        self.bar_scale()
     }
 
     /// The bar is drawn over Aero's glass: the 7 style's Aero look, at every size (2026-12-12). Where
@@ -756,9 +865,9 @@ impl App {
         aero_glass_of(self.bar_style, self.seven_aero)
     }
 
-    /// The bar's height in its own (`bar_scale`) pixels.
+    /// The bar's height in its own (`bar_scale`) pixels: the look's 1x bar (the 7 style's 40).
     pub fn bar_rows(&self) -> i32 {
-        self.seven_native().map_or(self.theme.bar.height, |d| d.height())
+        self.theme.bar.height
     }
 
     /// The folder tree a cascading Start submenu shows.
@@ -840,6 +949,16 @@ impl App {
         match self.classic_of(id) {
             Some(kind) => Some(self.classic_picture(kind, 16)),
             None => self.icons.get(&id).cloned().flatten(),
+        }
+    }
+
+    /// A window's picture for drawing `side` pixels square (a stack's list drawn from the masters
+    /// above size 1): the classic one Bevel95 has for it at that size, else the window's own large
+    /// picture where it is at least that large; None: the small one stands in.
+    pub fn window_icon_at(&self, id: u64, side: i32) -> Option<Icon> {
+        match self.classic_of(id) {
+            Some(kind) => Some(self.classic_picture(kind, side)),
+            None => self.big_window_icons.get(&id).cloned().flatten().filter(|i| i.width >= side),
         }
     }
 
@@ -1200,6 +1319,9 @@ pub fn run() -> u32 {
     let shell_font = font::letters("MS Sans Serif", 11, false);
     audio::init();
     let (volume_muted, volume_level) = audio::Volume::open().map_or((false, 1.0), |v| (v.muted(), v.level()));
+    // The 7 skin's windows of this process lay their parts from the masters by `seven_drawn` (stage 8).
+    bevel_core::aero_controls::set_upscaled(settings.seven_upscaled);
+    bevel_core::aero_controls::set_vista_upscaled(settings.vista_upscaled);
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
             era: settings.era,
@@ -1220,6 +1342,7 @@ pub fn run() -> u32 {
             fullscreen: Fullscreen::default(),
             rehides: 0,
             place_watch: bevel_core::bar_place::Watch::default(),
+            place_settle: bevel_core::bar_place::Settle::default(),
             ticks: 0,
             menus: Vec::new(),
             windows: Vec::new(),
@@ -1273,11 +1396,16 @@ pub fn run() -> u32 {
             battery_percent: settings.battery_percent,
             seven_peek: settings.seven_peek,
             windows_display_settings: settings.windows_display_settings,
-            seven_thick_lines: settings.seven_thick_lines,
             seven_aero: settings.seven_aero,
             seven_color: settings.seven_color,
             seven_transparency: settings.seven_transparency,
             xp_upscaled: settings.xp_upscaled,
+            seven_upscaled: settings.seven_upscaled,
+            seven_smooth_letters: settings.seven_smooth_letters,
+            vista_upscaled: settings.vista_upscaled,
+            vista_smooth_letters: settings.vista_smooth_letters,
+            tray_larger: Vec::new(),
+            larger_wanted: LargerWanted::default(),
             ql: quick_launch::State::new(settings.quick_launch),
             shown_px: 0,
             target_px: 0,
@@ -1729,6 +1857,12 @@ fn same_rect(a: &RECT, b: &RECT) -> bool {
 
 /// Shows our bar: hides the Windows taskbar, reserves the screen edge, appears.
 fn show_ours(bar: HWND) {
+    // What is fullscreen now, before anything changes the work area (Windows' taskbar hidden, the
+    // strip reserved: Windows grows maximized windows with it): a window that already covers the
+    // whole screen is one the bar stays behind, and never one the settle fits to the bar's top (an
+    // outside review of 2026-12-16; `Fullscreen::taken_over`).
+    let (screen_now, _) = primary_monitor();
+    let behind = with_app(|app| app.fullscreen.taken_over(&screen_now)).unwrap_or(false);
     // Bevel95's own notification icon leaves Windows' taskbar first: once the stand-in below
     // is up, it would be taken for an icon of Bevel95's own notification area.
     own_icon::hide(bar);
@@ -1736,10 +1870,7 @@ fn show_ours(bar: HWND) {
     OWED.with(|o| o.set(Owed::default()));
     hide_windows_taskbar();
     appbar::register(bar, WM_APPBAR.id());
-    with_app(|app| {
-        app.ours = true;
-        app.fullscreen = Fullscreen::default();
-    });
+    with_app(|app| app.ours = true);
     keys::set_active(true);
     reposition_anew(bar);
     refresh(bar);
@@ -1748,6 +1879,13 @@ fn show_ours(bar: HWND) {
     if !bar_less {
         // SAFETY: our own window.
         unsafe { ShowWindow(bar, SW_SHOWNA) };
+        if behind {
+            log("a fullscreen app was showing as the bar came; behind it");
+            let options = with_app(|app| app.options).unwrap_or_default();
+            // SAFETY: our own window.
+            unsafe { SetWindowPos(bar, z_order(true, options), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            sync_lines();
+        }
     }
     // The notification area: programs are asked for their icons once the bar is in place (under
     // 3.1 the stand-in takes them and shows none, as 3.1 had none: its strip of no height).
@@ -2376,7 +2514,10 @@ fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
     if let Some(index) = task_at(x, y) {
         let (key, label, windows, slot, icon) = with_app(|app| {
             let g = app.groups.get(index)?;
-            let icon = app.group_style_picture(g, 32).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
+            // (drawn sharp: the program's own picture at the Jump List's final size, read by the store
+            // ahead, `Asker::Larger`; 2026-12-15)
+            let sharp = jump_side(app).and_then(|side| app.group_style_picture(g, side).or_else(|| crate::seven_store::picture_at(&g.key, side)));
+            let icon = sharp.or_else(|| app.group_style_picture(g, 32)).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
             Some((g.key.clone(), g.label.clone(), g.windows.clone(), app.button_rect(index)?, icon))
         })
         .flatten()?;
@@ -2397,8 +2538,16 @@ fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
         Some((links.get(k)?.clone(), app.on_screen(layout.pinned[k])))
     })
     .flatten()?;
-    let icon = crate::seven_store::picture_or_default(&link);
+    let side = with_app(|app| jump_side(app)).flatten();
+    let icon = side.and_then(|side| crate::seven_store::picture_at_or_default(&link, side)).or_else(|| crate::seven_store::picture_or_default(&link));
     Some(crate::jump_list::Program { name: link_name(&link), icon, start: link.clone(), file: None, pinned: Some(link), windows: Vec::new(), slot })
+}
+
+/// The size of a program's picture in its Jump List where it is drawn sharp and larger than the
+/// 32 x 32 the store keeps (the 7 style above size 2): its 16 x 16 box times the size.
+fn jump_side(app: &App) -> Option<i32> {
+    let side = app.bar_scale().len(16);
+    (app.seven_upscaled_now() && side > crate::seven_store::ONE_X).then_some(side)
 }
 
 /// The scroll arrow under a point in the bar window, if the arrows are showing.
@@ -2816,7 +2965,7 @@ fn show_tip(bar: HWND) {
             Hover::Quick(i) => layout.quick.as_ref()?.visible_button(i)?,
             // Windows 7's Start button stands 7 rows above the bar (at 100%): its tooltip ends above it.
             Hover::Start => {
-                let up = 7 * app.seven_menu_dpi().map_or(4, |d| d.quarters()) / 4;
+                let up = 7;
                 Rect::new(layout.start.x, layout.start.y - up, layout.start.w, layout.start.h + up)
             }
             Hover::Pinned(k) => *layout.pinned.get(k)?,
@@ -3124,6 +3273,12 @@ pub fn xp_own_folder(item: bevel_core::xp_start::Item) -> Option<String> {
     }
 }
 
+/// Aero Peek on Show desktop on or off (`seven_peek`: Show desktop's menu, Windows 7's Taskbar tab).
+pub fn set_seven_peek(on: bool) {
+    with_app(|app| app.seven_peek = on);
+    save_setting("seven_peek", if on { "yes" } else { "no" });
+}
+
 /// Whether Windows key + E is Bevel95's (2026-12-09): the setting says classic and the look has
 /// Bevel95's own folder windows (the classic looks; XP with `xp_folders = own`; never 7 or Vista).
 pub fn explore_is_ours(win_e: WinE, style: bevel_core::theme::BarStyle, xp_own: bool) -> bool {
@@ -3164,7 +3319,8 @@ fn explore_my_computer() {
 /// the folder program cannot start). Nothing is read on the bar's thread.
 pub fn xp_explorer() {
     let docs = start_menu::documents_folder().map(|d| d.display().to_string());
-    if start_menu::xp_own_folders()
+    // (Under 7 and Vista never Bevel95's: `own_folders_now`, the person's decision of 2026-12-16.)
+    if start_menu::own_folders_now()
         && let Some(exe) = start_menu::companion_program("folders.exe")
     {
         let mut c = std::process::Command::new(&exe);
@@ -3177,10 +3333,7 @@ pub fn xp_explorer() {
         }
     }
     // Windows' own Explorer, by its whole path, on My Documents with its folder pane.
-    // (System32's parent is the Windows folder, where explorer.exe is)
-    let system = std::path::PathBuf::from(bevel_winkit::shell::system_program("explorer.exe"));
-    let explorer = system.parent().and_then(|s| s.parent()).map_or_else(|| std::path::PathBuf::from("C:\\Windows\\explorer.exe"), |w| w.join("explorer.exe"));
-    let mut c = std::process::Command::new(&explorer);
+    let mut c = std::process::Command::new(start_menu::windows_explorer());
     if let Some(d) = &docs {
         c.arg(format!("/e,{d}"));
     }
@@ -3202,13 +3355,6 @@ pub fn seven_start_action(item: bevel_core::seven_start::Item) {
         Item::Lock => dialogs::lock(),
         _ => {}
     }
-}
-
-/// Vista's Start menu took a typed character (2026-12-09): the search box's job, Quick Search
-/// opens with it typed (the 7 style's search box opens Quick Search too).
-pub fn open_find_typed(ch: char) {
-    open_find();
-    crate::find_window::type_char(ch);
 }
 
 /// The place an entry of XP's Start menu opens (a folder, Windows' own window, the Help page):
@@ -3822,8 +3968,14 @@ fn in_charge_now() -> bool {
 /// row back (`bar_place::Watch::fresh`; the review of 2026-12-08, finding 1). A plain tick and
 /// ABN_POSCHANGED (which the look's own corrections cause) use `reposition`, which does not.
 fn reposition_anew(bar: HWND) {
-    with_app(|app| app.place_watch.fresh());
-    reposition(bar);
+    with_app(|app| {
+        app.place_watch.fresh();
+        // Windows works the work area out again: maximized windows follow it (`bar_place::Settle`;
+        // only when the bar reserves its strip).
+        app.place_settle.begin(bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide));
+    });
+    // The reservation asked for afresh even when the strip is the one last taken (`appbar::reserve`).
+    reposition_with(bar, true);
 }
 
 /// The reservation asked for afresh with the notification area's stand-in down, so that it goes to
@@ -3855,8 +4007,16 @@ fn reserve_afresh(bar: HWND) -> bool {
 /// Windows display scale changes). It reserves its strip of the screen like the real taskbar,
 /// except when it hides itself (Auto hide): then it reserves nothing and sits mostly below
 /// the screen's edge until the pointer comes. Always on top decides whether other windows can
-/// cover it.
+/// cover it. The reservation goes to Windows only when the strip differs from the one last taken
+/// (`appbar::reserve`; a review of 2026-12-15, item 2): this runs at every WM_SETTINGCHANGE,
+/// ABN_POSCHANGED and change of colours, and each pair sends the notification area's stand-in aside.
 fn reposition(bar: HWND) {
+    reposition_with(bar, false);
+}
+
+/// `reposition`; `afresh`: the reservation is asked for again even when unchanged (a new situation:
+/// `reposition_anew`; the look's Reassert).
+fn reposition_with(bar: HWND, afresh: bool) {
     // Switched to Windows' taskbar (Bevel95 Settings, opened from Bevel95's notification icon,
     // may apply a new size or look meanwhile): no space is reserved and nothing is placed until
     // the bar comes back (`show_ours` places it then).
@@ -3921,8 +4081,9 @@ fn reposition(bar: HWND) {
         appbar::remove(bar);
         RECT { left: monitor.left, top: monitor.bottom - shown, right: monitor.right, bottom: monitor.bottom - shown + height }
     } else {
-        appbar::register(bar, WM_APPBAR.id());
-        appbar::place(bar, monitor, height)
+        // One step on the registration Windows has: a new height is ABM_QUERYPOS and ABM_SETPOS
+        // alone, to Explorer itself (`appbar::reserve`; 2026-12-15).
+        appbar::reserve(bar, WM_APPBAR.id(), monitor, height, afresh)
     };
     // Changing the auto-hide setting makes Windows send several "settings changed"
     // messages, each of which re-fits the bar; only log real moves. Whatever moved, the work area
@@ -3930,7 +4091,11 @@ fn reposition(bar: HWND) {
     // blind (2026-12-08).
     let moved = with_app(|app| {
         app.place_watch.soon();
-        !same_rect(&std::mem::replace(&mut app.placed, rc), &rc)
+        let moved = !same_rect(&std::mem::replace(&mut app.placed, rc), &rc);
+        if moved {
+            app.place_settle.begin(bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide));
+        }
+        moved
     })
     .unwrap_or(true);
     if moved {
@@ -4115,8 +4280,10 @@ pub fn set_programs_shown(shown: Shown) {
 /// (`values`: that window's own settings, the rest as they are in effect: `Sheet::merge_changed`).
 /// `style_chosen`: the person chose the look or style in that window (`Sheet::style_chosen`); only
 /// then is a style differing from the saved one written (a 3.1 fallback's classic look is for one
-/// run: an outside review of 2026-12-12, finding 22).
-pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bool) {
+/// run: an outside review of 2026-12-12, finding 22). `size_chosen`: the person chose the size in
+/// that window (`Sheet::size_chosen`): with a change of style it is the new style's
+/// (`properties::size_goes`).
+pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bool, size_chosen: bool) {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     if values.start_with_windows != autostart::is_on() {
         autostart::set(values.start_with_windows);
@@ -4215,8 +4382,6 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         save_setting("windows_display_settings", if windows_display { "yes" } else { "no" });
         log(&format!("the desktop's Properties now opens {}", if windows_display { "Windows' display settings" } else { "Display Properties" }));
     }
-    // Bevel95's own "Thicker lines at larger sizes" under 7 (brief 120, step 4): the bar is
-    // painted anew.
     // XP above size 1: exactly as it was, or upscaled from the masters (brief 121).
     let up = values.xp_upscaled;
     if with_app(|app| std::mem::replace(&mut app.xp_upscaled, up) != up).unwrap_or(false) {
@@ -4227,6 +4392,44 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         // review of 2026-12-12, finding 38: they kept the old way until they were started again).
         bevel_core::luna::set_upscaled(up);
         kit::tell_programs_look_changed();
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
+    // The 7 style above size 1 (2026-12-15): drawn exactly as it was or sharp from the masters, and
+    // its letters there; written only when changed, the bar painted anew.
+    let (up, smooth) = (values.seven_upscaled, values.seven_smooth_letters);
+    let was = with_app(|app| (std::mem::replace(&mut app.seven_upscaled, up), std::mem::replace(&mut app.seven_smooth_letters, smooth)));
+    if let Some((was_up, was_smooth)) = was
+        && (was_up, was_smooth) != (up, smooth)
+    {
+        if was_up != up {
+            save_setting("seven_drawn", if up { "upscaled" } else { "exact" });
+        }
+        if was_smooth != smooth {
+            save_setting("seven_letters", if smooth { "smooth" } else { "original" });
+        }
+        log(&format!("7 above size 1: {}, {} letters", if up { "upscaled" } else { "exact" }, if smooth { "smooth" } else { "original" }));
+        // The 7 skin's windows (the property sheets, Connect to a Network) lay their parts from the
+        // masters by the same choice (stage 8).
+        bevel_core::aero_controls::set_upscaled(up);
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(bar, null(), 0) };
+    }
+    // The Vista style's same two (2026-12-15, its own values): the bar and the orb's cap anew.
+    let (up, smooth) = (values.vista_upscaled, values.vista_smooth_letters);
+    let was = with_app(|app| (std::mem::replace(&mut app.vista_upscaled, up), std::mem::replace(&mut app.vista_smooth_letters, smooth)));
+    if let Some((was_up, was_smooth)) = was
+        && (was_up, was_smooth) != (up, smooth)
+    {
+        if was_up != up {
+            save_setting("vista_drawn", if up { "upscaled" } else { "exact" });
+        }
+        if was_smooth != smooth {
+            save_setting("vista_letters", if smooth { "smooth" } else { "original" });
+        }
+        log(&format!("Vista above size 1: {}, {} letters", if up { "upscaled" } else { "exact" }, if smooth { "smooth" } else { "original" }));
+        // Vista's dress round Bevel95's windows by the same choice (2026-12-16).
+        bevel_core::aero_controls::set_vista_upscaled(up);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -4245,13 +4448,6 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         crate::pointers::retry();
     }
     sync_pointers();
-    let thick = values.seven_thick;
-    if with_app(|app| std::mem::replace(&mut app.seven_thick_lines, thick) != thick).unwrap_or(false) {
-        save_setting("seven_thick_lines", if thick { "yes" } else { "no" });
-        log(&format!("thicker lines at larger sizes: {}", if thick { "on" } else { "off" }));
-        // SAFETY: our own window.
-        unsafe { InvalidateRect(bar, null(), 0) };
-    }
     // The 7 style's Aero look, its colour and transparency (2026-12-08): the bar is painted anew.
     let (aero, color, clear) = (values.seven_aero, values.seven_color, values.seven_transparency);
     let was = with_app(|app| {
@@ -4287,12 +4483,21 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
     if with_app(|app| app.scaling != values.scale.way).unwrap_or(false) {
         set_scaling(bar, values.scale.way);
     }
-    if with_app(|app| app.scale.quarters() != values.scale.quarters()).unwrap_or(false) {
+    // Each style its own size: a change of style takes the new style's, and a size chosen in the
+    // same Apply goes to the new style after the switch (`properties::size_goes`).
+    let style_changes = with_app(|app| app.era != values.era || app.bar_style != values.bar_style || (style_chosen && app.saved_style != values.bar_style))
+        .unwrap_or(false);
+    let size_differs = || with_app(|app| app.scale.quarters() != values.scale.quarters()).unwrap_or(false);
+    let goes = bevel_core::properties::size_goes(style_changes, size_chosen);
+    if goes == bevel_core::properties::SizeGoes::ToCurrent && size_differs() {
         set_size(bar, values.scale);
     }
-    if with_app(|app| app.era != values.era || app.bar_style != values.bar_style || (style_chosen && app.saved_style != values.bar_style)).unwrap_or(false) {
+    if style_changes {
         crate::failsafe::clear();
         set_era(bar, values.era, values.bar_style);
+        if goes == bevel_core::properties::SizeGoes::ToNewStyle && size_differs() {
+            set_size(bar, values.scale);
+        }
     }
     if with_app(|app| app.colors != values.colors).unwrap_or(false) {
         set_colors(bar, values.colors);
@@ -4595,15 +4800,24 @@ fn tick(bar: HWND) {
         // only when Explorer's taskbar answers now (200 ms at most on this thread).
         explorer::ask_again_on_tick(|| explorer::answers(explorer::explorer_tray()), hide_windows_taskbar);
     }
+    // Another appbar changed since the last tick (ABN_POSCHANGED, any number of them): the strip
+    // asked afresh once (`appbar::take_notice`; an outside review of 2026-12-16).
+    if appbar::take_notice() && with_app(|app| app.ours).unwrap_or(false) {
+        reposition_with(bar, true);
+    }
     // Screen size or Windows display scale changed?
     let (now_monitor, now_dpi) = primary_monitor();
     if !same_rect(&now_monitor, &monitor) || now_dpi != dpi {
         reposition_anew(bar);
     }
-    // A fullscreen app (a video, a game) on our screen: step behind it, like the real taskbar.
-    let (changed, fullscreen, options) =
-        with_app(|app| (app.fullscreen.update(&now_monitor), app.fullscreen.is_behind(), app.options))
-            .unwrap_or_default();
+    // A fullscreen app (a video, a game) on our screen: step behind it, like the real taskbar. In the
+    // moment after the bar's own place changed no maximized window counts (`bar_place::Settle`).
+    let (changed, fullscreen, options) = with_app(|app| {
+        app.place_settle.tick();
+        let settling = app.place_settle.active();
+        (app.fullscreen.update(&now_monitor, settling), app.fullscreen.is_behind(), app.options)
+    })
+    .unwrap_or_default();
     if changed {
         log(if fullscreen { "a fullscreen app is showing; stepping behind it" } else { "back on top" });
         // SAFETY: our own window.
@@ -4634,15 +4848,18 @@ fn tick(bar: HWND) {
     crate::monitor_lines::keep_on_top();
 }
 
-/// Maximized windows left above an older work area's bottom grow to the one in force
-/// (`bevel_core::bar_place::stale_maximized`: never shrunk, never while something is fullscreen),
-/// each once for a work area: a program that keeps its own size is not fought.
-fn fit_maximized(work: RECT, fullscreen: bool) {
+/// Maximized windows left above an older work area's bottom grow to the one in force; while the bar's
+/// own place settles, one left reaching into the bar's strip (as large as the whole screen a moment
+/// ago, or at a lower bar's work area) is fitted back to it (`bevel_core::bar_place::refit_maximized`:
+/// only to end at the bar's top, never while something is fullscreen), each once for a work area: a
+/// program that keeps its own size is not fought. Returns how many were fitted now.
+fn fit_maximized(work: RECT, monitor: RECT, fullscreen: bool, settling: bool) -> usize {
     static FITTED: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOOWNERZORDER, SWP_NOZORDER};
     static TIMES: AtomicU32 = AtomicU32::new(0);
     let edges = |r: RECT| bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let mut fitted_now = 0;
     for h in window_list::taskbar_windows() {
         let (mut rect, mut frame) = (RECT::default(), RECT::default());
         // SAFETY: plain queries of a window with valid out-pointers of the sizes given.
@@ -4651,7 +4868,8 @@ fn fit_maximized(work: RECT, fullscreen: bool) {
                 && GetWindowRect(h, &mut rect) != 0
                 && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32) == 0
         };
-        let Some(rows) = read.then(|| bevel_core::bar_place::stale_maximized(edges(frame), edges(work), fullscreen)).flatten() else {
+        let refit = |frame: RECT| bevel_core::bar_place::refit_maximized(edges(frame), edges(work), edges(monitor), fullscreen, settling);
+        let Some(rows) = read.then(|| refit(frame)).flatten() else {
             continue;
         };
         {
@@ -4673,13 +4891,16 @@ fn fit_maximized(work: RECT, fullscreen: bool) {
         if moved == 0 && (n <= 5 || n.is_multiple_of(100)) {
             crate::log::log_win32("SetWindowPos(a maximized window fitted again)");
         }
+        fitted_now += 1;
     }
+    fitted_now
 }
 
 /// One look at the main screen's work area against the bar's window (2026-12-08: maximized
 /// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
 /// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
-/// are read and its answer carried out: the bar's strip given back and reserved afresh, after
+/// are read and its answer carried out: the bar's strip reserved afresh (never given back first, since
+/// 2026-12-15), after
 /// asking Windows' own taskbar to hide itself again when it still reserves its strip
 /// (`explorer::hide`, whose record rules decide whether auto-hide may be switched on; at most once
 /// a run). Called by the tick, which runs only while the bar is Bevel95's and the session is not
@@ -4735,10 +4956,23 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     }
     // The work area agrees with the reserving bar: maximized windows still at an older one fit it
     // again. Not with auto-hide, where programs leave rows free for the hidden bar on purpose.
-    if visible && !options.auto_hide && info.rcWork.bottom == window.top {
-        fit_maximized(info.rcWork, fullscreen);
-    }
-    let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
+    // While the bar's own place settles, one left reaching into the strip is fitted back too.
+    let settling = with_app(|app| app.place_settle.active()).unwrap_or(false);
+    let fitted = if visible && !options.auto_hide && info.rcWork.bottom == window.top {
+        fit_maximized(info.rcWork, info.rcMonitor, fullscreen, settling)
+    } else {
+        0
+    };
+    let Some(step) = with_app(|app| {
+        let step = app.place_watch.step(&facts);
+        // Settled once the work area meets the bar and nothing was left to fit; a window fitted just
+        // now is looked at again soon.
+        app.place_settle.looked(step.action == Action::Agree, fitted);
+        if fitted > 0 {
+            app.place_watch.soon();
+        }
+        step
+    }) else {
         return;
     };
     if let Some(line) = &step.line {
@@ -4749,10 +4983,19 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
             if step.action == Action::Rehide && in_charge_now() {
                 hide_windows_taskbar();
             }
-            // Given back and asked for afresh: Windows works the work area out anew (`reposition`
-            // registers again: the bar reserves, so its own Auto hide is off).
-            appbar::remove(bar);
-            reposition(bar);
+            let whole_screen = with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false);
+            if whole_screen {
+                // 3.1: the bar reserves nothing; its strip stays given back (`reposition`).
+                appbar::remove(bar);
+            } else {
+                // Asked for afresh without giving the strip back first (2026-12-15: that made the
+                // work area the whole screen for a moment, and maximized windows grew over the bar):
+                // the registration renewed (a no-op while Windows has it), then the pair again.
+                appbar::register(bar, WM_APPBAR.id());
+                with_app(|app| app.place_settle.begin(bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide)));
+            }
+            // Asked for again though the strip is the one last taken: Windows did not work it in.
+            reposition_with(bar, true);
         }
         Action::Nothing | Action::Agree | Action::Wait | Action::Leave | Action::GiveUp => {}
     }
@@ -4936,12 +5179,28 @@ fn paint_bar(bar: HWND) {
         // programs'. The battery's only on a PC with a battery, as in Windows 95 to 2000.
         // Under XP's and 7's styles their own pictures (2026-12-03): XP's speaker and network (its
         // battery pictures are 2000's own), 7's at the scale's size.
-        let seven_px = app.seven_native().map_or(16, |d| d.tray_icon());
+        // (drawn from the masters above size 1, 7's own pictures at the final size: 16 x the size)
+        let seven_px = if app.seven_upscaled_now() || app.vista_upscaled_now() { app.bar_scale().len(16) } else { 16 };
         let (network, power, speaker) = {
             use bevel_core::style_pictures as sp;
             match app.bar_style {
                 theme::BarStyle::Xp => (sp::xp_network(&app.network), bevel_core::status::power_icon(app.era, &app.power), sp::xp_speaker(app.volume_muted)),
                 // Vista (2026-12-09): 7's pictures at 16, borrowed (Vista's own not cut yet).
+                // (drawn from the masters above size 1, 2026-12-15, stage 6: `seven4::icons`)
+                theme::BarStyle::Seven if app.seven_upscaled_now() => {
+                    use bevel_core::seven4::icons;
+                    (icons::network(&app.network, seven_px), icons::power(&app.power, seven_px), icons::speaker(app.volume_level, app.volume_muted, seven_px))
+                }
+                // Vista above size 1 drawn from its masters (2026-12-15): Vista's own pictures, drawn
+                // new from its 100% ones, at the final size (at size 1 it still borrows 7's).
+                theme::BarStyle::Vista if app.vista_upscaled_now() => {
+                    use bevel_core::vista4::{TrayPicture, battery_picture, tray_picture};
+                    (
+                        tray_picture(TrayPicture::network(&app.network), seven_px),
+                        battery_picture(&app.power, seven_px),
+                        tray_picture(TrayPicture::speaker(app.volume_level, app.volume_muted), seven_px),
+                    )
+                }
                 theme::BarStyle::Seven | theme::BarStyle::Vista => (
                     sp::seven_network(&app.network, seven_px),
                     sp::seven_power(&app.power, seven_px),
@@ -4986,19 +5245,64 @@ fn paint_bar(bar: HWND) {
         // Windows' volume icon shows the classic speaker (muted or not).
         // The programs' icons are kept at their own size: shrunk to 16 here for the classic
         // looks and XP; under 7 the bar draws each at the scale's size (brief 120).
+        // Drawn sharp (7 or Vista above size 1, 2026-12-15): another program's picture at its own
+        // larger size where that is provably the same picture (`larger_picture`), and the programs'
+        // pictures at the final size for the stack lists and Jump Lists, read off this thread.
+        let sharp = app.seven_upscaled_now() || app.vista_upscaled_now();
+        let side = app.bar_scale().len(16);
+        // The sizes the store is asked for: made again only when what they come from changed
+        // (the groups, the pinned shortcuts, the notification icons, the size: the review of
+        // 2026-12-16; before, every paint copied a name per group, shortcut and icon).
+        let jump = jump_side(app).is_some();
+        let signature = sharp.then(|| {
+            larger_signature(
+                app.groups.iter().map(|g| g.key.as_str()),
+                app.ql.shortcuts.iter().filter(|_| jump).map(|s| s.path.as_path()),
+                // (with its program file: Windows may name it only at a later asking)
+                icons.iter().filter(|i| !i.is_volume()).filter_map(|i| {
+                    let p = i.picture.as_ref()?;
+                    let file = crate::tray_choice::with_program_of(i.hwnd, |f| {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        f.hash(&mut h);
+                        h.finish()
+                    });
+                    Some((i.hwnd, p.width, p.height, file))
+                }),
+                side,
+            )
+        });
+        if app.larger_wanted.stale(signature) {
+            let list = larger_wanted_list(app, &icons, side, jump, sharp);
+            app.larger_wanted.set(signature, list);
+        }
+        let mut larger_found: Vec<(tray::Key, Icon)> = Vec::new();
         let all_pictures: Vec<Option<Icon>> = own
             .iter()
             .map(|(_, icon)| Some(icon.clone()))
             .chain(icons.iter().map(|i| {
                 if i.is_volume() {
                     Some(speaker.clone())
-                } else if app.seven_native().is_some() {
+                } else if sharp {
+                    let given = i.picture.clone()?;
+                    let large = larger_picture(i.hwnd, &given, side);
+                    if let Some(l) = &large {
+                        larger_found.push((i.key(), l.clone()));
+                    }
+                    Some(large.unwrap_or(given))
+                } else if app.bar_style == theme::BarStyle::Seven {
+                    // (whole: the 7 painting shrinks it to 16 itself, the masters' way draws it at its
+                    // final size; Vista's drawn from its masters too, 2026-12-15)
                     i.picture.clone()
                 } else {
                     i.picture.as_ref().map(|p| p.downscaled(16))
                 }
             }))
             .collect();
+        // (an empty list when not drawn sharp: what was wanted is forgotten; the same list again
+        // costs a comparison and no allocation, and still has a failed reading tried again)
+        crate::seven_store::want_sized(crate::seven_store::Asker::Larger, &app.larger_wanted.list);
+        app.tray_larger = larger_found;
         let all_keys: Vec<tray::Key> = own.iter().map(|(key, _)| *key).chain(icons.iter().map(tray::TrayIcon::key)).collect();
         // Which icons are hidden (GitHub issue 13): each other program's icon by the person's
         // choice (`tray_choice`) and the look's own rule. Bevel95's own speaker, network and
@@ -5189,9 +5493,8 @@ fn paint_bar(bar: HWND) {
                 state.task_progress = app.groups.iter().map(|g| g.windows.iter().find_map(|&w| crate::progress::of(w))).collect();
                 state.task_flash = app.groups.iter().map(|g| g.windows.iter().find_map(|&w| crate::progress::flash_of(w))).collect();
             }
-            // Step 5: at 1.25, 1.5 and 2 the bar as Windows 7 drew those scales, not enlarged.
-            state.seven_dpi = app.seven_native().unwrap_or_default();
-            state.seven_thick = app.seven_thick_lines;
+            // The 100% layout at every size (2026-12-15).
+            state.seven_dpi = bevel_core::seven::Dpi::P100;
             // Windows 7's language button, while Windows has several input languages (under Aero
             // only: Windows 7 Basic's bar stays as before Aero came).
             state.language = if app.aero_glass() { crate::language::label() } else { None };
@@ -5284,10 +5587,23 @@ fn paint_bar(bar: HWND) {
         let bar_scale = app.bar_scale();
         // XP above size 1 upscaled (brief 121): the parts with masters drawn again at the size.
         let upscaled = app.bar_style == theme::BarStyle::Xp && app.xp_upscaled && bar_scale.quarters() > 4;
-        let (layout, ops) = if upscaled {
-            bevel_core::xp4::record(|| paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state))
+        // The 7 style above size 1 drawn sharp from its masters (2026-12-15): the 1x painting's
+        // record drawn anew at the size.
+        let seven_sharp = app.seven_upscaled_now();
+        // The Vista style likewise (2026-12-15, `vista4::bar`).
+        let mut vista_record = None;
+        let (layout, ops, seven_record) = if upscaled {
+            let (layout, ops) = bevel_core::xp4::record(|| paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state));
+            (layout, ops, None)
+        } else if seven_sharp {
+            let (layout, rec) = bevel_core::seven4::bar::record(|| paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state));
+            (layout, Vec::new(), rec)
+        } else if app.vista_upscaled_now() {
+            let (layout, rec) = bevel_core::vista4::bar::record(|| paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state));
+            vista_record = rec;
+            (layout, Vec::new(), None)
         } else {
-            (paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state), Vec::new())
+            (paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state), Vec::new(), None)
         };
         app.task_row = layout.scroll.map_or(0, |s| s.row); // within the rows there are now
         // Under 7 above 2 (2026-12-08) the live pictures are drawn at the measured size and
@@ -5305,15 +5621,46 @@ fn paint_bar(bar: HWND) {
             perf::record(Metric::BarPaint, elapsed.saturating_sub(layout));
         }
         let present = perf::timer(Metric::BarPresent);
-        let mut screen = if upscaled { bevel_core::xp4::upscale(&fb, &ops, bar_scale) } else { bar_scale.enlarge(&fb) };
-        // XP's and 7's live pictures at their final size over the enlarged bar (the owner,
-        // 2026-11-25: a deliberate exception to "paint at 1x and enlarge").
-        if final_scale == bar_scale {
-            for (r, icon) in &finals {
-                paint::draw_final_icon(&mut screen, bar_scale, *r, icon);
+        let upscale_time = perf::timer(Metric::BarUpscale);
+        if let Some(rec) = seven_record {
+            // The 7 bar drawn from its masters (2026-12-15) is kept between paints and handed out
+            // without a copy (the review of 2026-12-16): the live pictures are laid over it through
+            // `Shown::over`, which puts back what lay there before the next paint.
+            use bevel_core::seven4::bar::Letters;
+            let letters = if app.seven_smooth_letters { Letters::Smooth } else { Letters::Original };
+            bevel_core::seven4::bar::upscale_shown(rec, bar_scale, letters, |shown| {
+                drop(upscale_time);
+                if final_scale == bar_scale {
+                    for (r, icon) in &finals {
+                        paint::draw_final_icon(shown.over(bar_scale.rect(*r)), bar_scale, *r, icon);
+                    }
+                }
+                let blit_time = perf::timer(Metric::BarBlit);
+                blit(hdc, shown.picture(), width);
+                drop(blit_time);
+            });
+        } else {
+            let mut screen = if upscaled {
+                bevel_core::xp4::upscale(&fb, &ops, bar_scale)
+            } else if let Some(rec) = &vista_record {
+                // (Vista's live pictures drawn each with its button, the dragged one last: an
+                // outside review of 2026-12-16 found a neighbour's laid over the dragged label)
+                bevel_core::vista4::bar::upscale_with(rec, bar_scale, app.vista_letters(), &finals)
+            } else {
+                bar_scale.enlarge(&fb)
+            };
+            drop(upscale_time);
+            // XP's and 7's live pictures at their final size over the enlarged bar (2026-11-25: a
+            // deliberate exception to "paint at 1x and enlarge"); Vista's are drawn already.
+            if final_scale == bar_scale && vista_record.is_none() {
+                for (r, icon) in &finals {
+                    paint::draw_final_icon(&mut screen, bar_scale, *r, icon);
+                }
             }
+            let blit_time = perf::timer(Metric::BarBlit);
+            blit(hdc, &screen, width);
+            drop(blit_time);
         }
-        blit(hdc, &screen, width);
         drop(present);
         // Where the icons and the well are on the screen: for programs that ask where their
         // icon is, and for the stand-in windows (only moved when that changed).
@@ -5396,15 +5743,14 @@ pub fn ask_start_pictures_now() {
 /// screen), the bar's top row and the screen.
 pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key>, i32, i32, Rect)> {
     with_app(|app| {
-        let dpi = app.seven_menu_dpi()?;
         if app.bar_style != theme::BarStyle::Seven || app.tray_hidden.is_empty() {
             return None;
         }
         let arrow = app.layout.as_ref()?.tray_arrow?;
         let s = app.bar_scale();
-        let centre = app.placed.left + s.at(bevel_core::seven::overflow_centre(app.seven_native().unwrap_or_default(), arrow.x));
+        let centre = app.placed.left + s.at(bevel_core::seven::overflow_centre(bevel_core::seven::Dpi::P100, arrow.x));
         let m = app.monitor;
-        Some((dpi, app.seven_factor(), app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+        Some((bevel_core::seven::Dpi::P100, s, app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
     })
     .flatten()
 }
@@ -5414,7 +5760,6 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key
 /// the bar's top and the monitor.
 pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scale, i32, i32, Rect)> {
     with_app(|app| {
-        let dpi = app.seven_menu_dpi()?;
         if app.bar_style != theme::BarStyle::Seven {
             return None;
         }
@@ -5422,7 +5767,7 @@ pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scal
         let r = *app.layout.as_ref()?.tray.get(i)?;
         let centre = app.placed.left + app.bar_scale().at(r.x + (r.w - 1) / 2);
         let m = app.monitor;
-        Some((dpi, app.seven_factor(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+        Some((bevel_core::seven::Dpi::P100, app.bar_scale(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
     })
     .flatten()
 }
@@ -5506,6 +5851,96 @@ pub fn box_press() {
 /// read off the bar's thread) or the window's own large one; those found are put in
 /// `Bar::drawn_later`, so the 1x painting leaves them out. A box with no picture that large keeps
 /// its enlarged 1x one. The classic looks never get here.
+/// Another program's notification picture `given` (its window `hwnd`) for a box `side` square on a
+/// bar drawn sharp (2026-12-15): the same icon at `side` from its program's file, only where that
+/// file's reading at `given`'s own size is `given` pixel for pixel (`bevel_core::larger`); else None
+/// (the painter enlarges `given` smoothly). The sizes wanted go into `wanted` (the store reads them
+/// off this thread and paints the bar again when they arrive); each lookup is by the icon's own
+/// program at this paint, so a late picture can only ever be drawn for the icon it belongs to.
+fn larger_picture(hwnd: isize, given: &Icon, side: i32) -> Option<Icon> {
+    use crate::seven_store::picture_at;
+    let (file, small, side) = larger_sizes(hwnd, given, side)?;
+    bevel_core::larger::proven_larger(given, picture_at(&file, small).as_ref(), picture_at(&file, side).as_ref(), side)
+}
+
+/// The program file of notification icon window `hwnd` and the two sizes `larger_picture` reads it
+/// at (the given picture's own and the box's), when it is a file the store can read.
+fn larger_sizes(hwnd: isize, given: &Icon, side: i32) -> Option<(String, i32, i32)> {
+    let (small, side) = bevel_core::larger::sizes_to_ask(given, side)?;
+    let file = crate::tray_choice::program_of(hwnd);
+    crate::seven_store::is_file(&file).then_some((file, small, side))
+}
+
+/// What the bar asks the store to read for the larger pictures (`seven_store::Asker::Larger`), kept
+/// between paints with the signature of what it was made from (`larger_signature`).
+#[derive(Default)]
+pub struct LargerWanted {
+    signature: Option<u64>,
+    pub list: Vec<(String, i32)>,
+}
+
+impl LargerWanted {
+    /// Whether the list must be made again for `signature` (None: not drawn sharp, the list empty).
+    fn stale(&self, signature: Option<u64>) -> bool {
+        signature != self.signature || (signature.is_none() && !self.list.is_empty())
+    }
+
+    fn set(&mut self, signature: Option<u64>, list: Vec<(String, i32)>) {
+        (self.signature, self.list) = (signature, list);
+    }
+}
+
+/// A signature of everything the larger pictures' list is made from (no allocation): the groups'
+/// keys, the pinned shortcuts (while their Jump Lists want them), each notification icon's window,
+/// picture size and its program file's own signature, the box's side.
+fn larger_signature<'a>(
+    groups: impl Iterator<Item = &'a str>,
+    shortcuts: impl Iterator<Item = &'a std::path::Path>,
+    icons: impl Iterator<Item = (isize, i32, i32, u64)>,
+    side: i32,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    side.hash(&mut h);
+    for g in groups {
+        (1u8, g).hash(&mut h);
+    }
+    for s in shortcuts {
+        (2u8, s).hash(&mut h);
+    }
+    for i in icons {
+        (3u8, i).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The larger pictures' list: each group's program file at 16 and at the box's side, the pinned
+/// shortcuts at the side (their Jump Lists, `jump`), each other program's notification icon's file
+/// at its picture's size and the side; empty when not drawn sharp.
+fn larger_wanted_list(app: &App, icons: &[tray::TrayIcon], side: i32, jump: bool, sharp: bool) -> Vec<(String, i32)> {
+    let mut list = Vec::new();
+    if !sharp {
+        return list;
+    }
+    for g in app.groups.iter().filter(|g| crate::seven_store::is_file(&g.key)) {
+        list.extend([(g.key.clone(), 16), (g.key.clone(), side)]);
+    }
+    if jump {
+        list.extend(app.ql.shortcuts.iter().map(|s| (s.path.display().to_string(), side)));
+    }
+    for i in icons.iter().filter(|i| !i.is_volume()) {
+        if let Some((file, small, big)) = i.picture.as_ref().and_then(|p| larger_sizes(i.hwnd, p, side)) {
+            list.extend([(file.clone(), small), (file, big)]);
+        }
+    }
+    list
+}
+
+/// The larger picture the last paint drew for the notification icon `key` (`App::tray_larger`).
+pub fn larger_tray_picture(key: tray::Key) -> Option<Icon> {
+    with_app(|app| app.tray_larger.iter().find(|(k, _)| *k == key).map(|(_, i)| i.clone())).flatten()
+}
+
 fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)> {
     use bevel_core::paint::LiveIcon;
     use crate::seven_store::{self, Asker};
@@ -5513,6 +5948,11 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
     // small pictures come at the screen's scale and were shrunk crudely; these are averaged.
     // The classic looks never touch the store (brief 115; `seven_store::set_later`).
     if !app.bar_style.is_later() {
+        return Vec::new();
+    }
+    // Vista: only where it is drawn from its masters (2026-12-15); its 1x picture enlarged draws its
+    // own 16 x 16 pictures as ever (size 1 unchanged).
+    if app.vista() && !app.vista_upscaled_now() {
         return Vec::new();
     }
     let boxes = paint::live_icon_boxes(app.theme, &app.fonts(), width_1x, state);
@@ -5532,6 +5972,8 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
             // (`xp_icons`' rule; at size 1 the band's own, as XP drew it), the person's shortcut's
             // own from the store, as a task button's program file.
             LiveIcon::Quick(i) => match app.ql.items.get(i) {
+                // (Vista's built-in icons are drawn by `vista4::bar`: Show desktop from its master)
+                Some(bevel_core::quick_launch::Item::Builtin(_)) if app.vista() => None,
                 Some(bevel_core::quick_launch::Item::Builtin(b)) if side > 16 => {
                     Some(bevel_core::xp_icons::icon(bevel_core::quick_launch::xp_picture(*b), side))
                 }
@@ -5632,11 +6074,7 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         }
         BarCommand::UndoArrange => window_list::undo_arrange(),
         BarCommand::ShowDesktop => quick_launch::show_desktop(),
-        BarCommand::PeekAtDesktop => {
-            let on = !with_app(|app| app.seven_peek).unwrap_or(true);
-            with_app(|app| app.seven_peek = on);
-            save_setting("seven_peek", if on { "yes" } else { "no" });
-        }
+        BarCommand::PeekAtDesktop => set_seven_peek(!with_app(|app| app.seven_peek).unwrap_or(true)),
         BarCommand::TaskManager => window_list::launch(&bevel_winkit::shell::system_program("Taskmgr.exe")),
         // As the 7 box's "Customize..." line.
         BarCommand::CustomizeIcons => {
@@ -5787,10 +6225,11 @@ const SIZE_BACK: isize = 9;
 /// open goes back to the size before, and nothing is saved. It asks every time, also from
 /// another such size.
 fn choose_size(bar: HWND, scale: Scale) {
-    // Faithful sizes go on and are saved at once: the whole ones, under the 7 style every size
-    // (`bar_menu::faithful`; brief 118).
-    let style = with_app(|app| app.bar_style).unwrap_or_default();
-    let faithful = bar_menu::faithful(style, Scale::from_quarters(scale.quarters()));
+    // Faithful sizes go on and are saved at once: the whole ones, under the 7 and Vista styles
+    // drawn from their masters every size (`bar_menu::faithful`; brief 118; drawn exactly, a size
+    // between whole numbers asks as under XP: the review of 2026-12-16).
+    let (style, sharp) = with_app(|app| (app.bar_style, if app.vista() { app.vista_upscaled } else { app.seven_upscaled })).unwrap_or_default();
+    let faithful = bar_menu::faithful(style, Scale::from_quarters(scale.quarters()), sharp);
     if faithful {
         set_size(bar, scale);
         return;
@@ -5880,8 +6319,9 @@ fn set_scaling(bar: HWND, way: bevel_core::scale::Way) {
 fn size_changed(bar: HWND) {
     reposition_anew(bar);
     refresh(bar);
-    // Aero is drawn at 100% only: the new size may have turned it off (the sheets follow in
-    // `look_changed` below).
+    // Aero is on at every size (since 2026-12-12); the check stays for the other ways it turns off
+    // (the sheets follow in `look_changed` below, drawn from the masters above size 1 with
+    // `seven_drawn = upscaled`).
     aero_check(true);
     // Bevel95's other programs take the new size too: they read settings.txt again.
     kit::tell_programs_look_changed();
@@ -7104,6 +7544,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         m if m == WM_TEST_ICON_CHOICE.id() => return test_icon_choice(wparam),
+        // (asked first: without the switch the name is never registered, `test_open_on`)
+        m if test_open_on() && m == WM_TEST_OPEN.id() => {
+            test_open(bar, wparam, lparam);
+            return 0;
+        }
         // Paint's Set As Wallpaper wrote background.txt: read it again and show it.
         m if m == WM_WALLPAPER.id() => {
             crate::display_window::load();
@@ -7239,7 +7684,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_APPBAR.id() => {
             match wparam as u32 {
-                ABN_POSCHANGED if ours() => reposition(bar),
+                // Another appbar came, went or moved (or Windows' taskbar changed): placed as before at
+                // once, and the strip asked afresh ONCE at the next tick however many notices come
+                // (`appbar::noticed`, `take_notice`), never for the bar's own reservation's notice.
+                ABN_POSCHANGED if ours() => {
+                    appbar::noticed();
+                    reposition(bar);
+                }
                 ABN_FULLSCREENAPP => {
                     log(&format!("shell: fullscreen app {}", if lparam != 0 { "opened" } else { "closed" }))
                 }
@@ -7451,6 +7902,60 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
 mod tests {
     use super::*;
 
+    /// The larger pictures' list is made again only when what it comes from changed (the review of
+    /// 2026-12-16): twenty paints with nothing changed make it once; a group, a shortcut, an icon's
+    /// picture size or program, or the size changing the signature makes it again; leaving the
+    /// sharp drawing empties it once.
+    #[test]
+    fn the_larger_pictures_list_is_made_only_when_its_sources_change() {
+        use std::path::Path;
+        let sig = |groups: &[&str], links: &[&str], icons: &[(isize, i32, i32, u64)], side: i32| {
+            larger_signature(groups.iter().copied(), links.iter().map(|l| Path::new(*l)), icons.iter().copied(), side)
+        };
+        let base = sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 1)], 32);
+        assert_eq!(base, sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 1)], 32), "the same sources");
+        for other in [
+            sig(&["C:\\a.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 1)], 32),
+            sig(&["C:\\b.exe", "C:\\a.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 1)], 32),
+            sig(&["C:\\a.exe", "C:\\b.exe"], &[], &[(7, 16, 16, 1)], 32),
+            sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(7, 32, 32, 1)], 32),
+            sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 2)], 32),
+            sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(8, 16, 16, 1)], 32),
+            sig(&["C:\\a.exe", "C:\\b.exe"], &["C:\\l.lnk"], &[(7, 16, 16, 1)], 64),
+        ] {
+            assert_ne!(base, other);
+        }
+        let mut wanted = LargerWanted::default();
+        assert!(!wanted.stale(None), "not sharp from the start: nothing to make");
+        let mut made = 0;
+        for _ in 0..20 {
+            if wanted.stale(Some(base)) {
+                made += 1;
+                wanted.set(Some(base), vec![("C:\\a.exe".into(), 16)]);
+            }
+        }
+        assert_eq!(made, 1, "made once for twenty paints with nothing changed");
+        assert!(wanted.stale(Some(base ^ 1)), "a change makes it again");
+        assert!(wanted.stale(None), "no longer sharp: emptied");
+        wanted.set(None, Vec::new());
+        assert!(!wanted.stale(None) && wanted.list.is_empty());
+    }
+
+    /// `Bevel95.Bar.TestOpen` is answered only by a bar started with `BEVEL95_TEST_OPEN=1`: no
+    /// switch, an empty one or any other value leaves it off (the review of 2026-12-16); and the
+    /// test build itself, started without it, never registers the name.
+    #[test]
+    fn the_test_open_message_needs_its_switch() {
+        use std::ffi::OsStr;
+        assert!(test_open_switch(Some(OsStr::new("1"))));
+        for off in [None, Some(OsStr::new("")), Some(OsStr::new("0")), Some(OsStr::new("yes")), Some(OsStr::new("1 "))] {
+            assert!(!test_open_switch(off), "{off:?}");
+        }
+        if std::env::var_os("BEVEL95_TEST_OPEN").is_none() {
+            assert!(!test_open_on());
+        }
+    }
+
     /// An outside review of 2026-12-12, finding 26, in the order of the events: a task button
     /// pressed while one of Bevel95's menus was in front (the press closes it, so the window seen in
     /// front is none: `tasks::front_seen`); the front changes to the button's window before the
@@ -7474,6 +7979,20 @@ mod tests {
         assert!(release.contains("click_task(bar, index, seen)"), "the snapshot goes to the click");
         let click_body = source.split("fn click_task(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
         assert!(!click_body.contains("press_front"), "the click never reads what the capture's end may have cleared");
+    }
+
+    /// An outside review of 2026-12-16: taking over from Windows' taskbar judges what is fullscreen
+    /// (`Fullscreen::taken_over`, its rule tested in fullscreen.rs) BEFORE Windows' taskbar hides and
+    /// the strip is reserved, and the switch no longer forgets it afterwards. Read in the source: the
+    /// switch needs a desktop.
+    #[test]
+    fn the_switch_judges_fullscreen_before_the_work_area_changes() {
+        let source = include_str!("bar.rs");
+        let body = source.split("fn show_ours(bar: HWND) {").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        let judged = body.find("app.fullscreen.taken_over(").expect("judged");
+        assert!(judged < body.find("hide_windows_taskbar();").unwrap(), "before Windows' taskbar hides");
+        assert!(judged < body.find("reposition_anew(bar)").unwrap(), "before the strip is reserved");
+        assert!(!body.contains("Fullscreen::default()"), "not forgotten afterwards");
     }
 
     /// An outside review of 2026-12-12, finding 38: switching only XP's drawing way (upscaled or

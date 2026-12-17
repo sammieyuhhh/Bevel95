@@ -6,7 +6,7 @@
 //!
 //! Under them, the Wi-Fi networks in range (`wifi::available`, read on a worker thread when the
 //! flyout opens, at once and again after a scan, and after a scan when the refresh button is
-//! pressed; one scan at a time; the last list read shows meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
+//! pressed; one reading at a time, program-wide: `Reading`; the last list read shows meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
 //! connected one); an open network without a profile gets one at once, "Connect automatically"
 //! its connection mode; a secured one without a profile opens "Connect to a Network" (`key_dialog`),
 //! which asks for its key; an 802.1X one opens Windows' own list. A click on the adapter's entry folds its networks away (until the flyout closes); with
@@ -26,7 +26,7 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
@@ -75,8 +75,67 @@ struct Snapshot {
 static LAST: Mutex<network::Readings<Snapshot>> = Mutex::new(network::Readings::new(Snapshot { found: Vec::new(), radio_off: false, denied: false }));
 /// The readings' numbers, as they start reading (after a scan's wait: `readings`).
 static READS: AtomicU64 = AtomicU64::new(0);
-/// A scan and the reading after it are under way (one at a time, program-wide: `scan_now`).
-static SCANNING: AtomicBool = AtomicBool::new(false);
+/// The one "wi-fi list" reading under way, program-wide (`Reading`).
+static READING: Mutex<Reading> = Mutex::new(Reading::IDLE);
+
+/// What a request asks of a reading: the list Windows has now (`first`), a scan and the list after it
+/// (`scan`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ask {
+    first: bool,
+    scan: bool,
+}
+
+impl Ask {
+    fn any(self) -> bool {
+        self.first || self.scan
+    }
+}
+
+/// The readings, one at a time program-wide (the review of 2026-12-16: every opening of the network
+/// flyout started a reading thread of its own, so a flood of openings started threads without
+/// bound). A request while one runs never starts another: one that includes a scan already covers
+/// any request (its list is read after the scan, and the flyout is told); one without a scan leaves
+/// what it does not cover for ONE more reading after it, on the same thread. So at most one thread
+/// reads, and at most one reading waits, however many requests come.
+#[derive(Debug, PartialEq, Eq)]
+struct Reading {
+    /// The reading under way (None: no thread runs).
+    running: Option<Ask>,
+    /// What requests made while it ran still want.
+    after: Ask,
+}
+
+impl Reading {
+    const IDLE: Reading = Reading { running: None, after: Ask { first: false, scan: false } };
+
+    /// A request: the reading to start now on a new thread, or None (one runs: it serves the
+    /// request, or the request waits for one more reading after it).
+    fn request(&mut self, ask: Ask) -> Option<Ask> {
+        if !ask.any() {
+            return None;
+        }
+        match self.running {
+            None => {
+                self.running = Some(ask);
+                Some(ask)
+            }
+            Some(now) if now.scan => None,
+            Some(_) => {
+                self.after.first |= ask.first;
+                self.after.scan |= ask.scan;
+                None
+            }
+        }
+    }
+
+    /// The running reading ended: the next one for the same thread to do, or None (the thread ends).
+    fn finished(&mut self) -> Option<Ask> {
+        let next = std::mem::take(&mut self.after);
+        self.running = next.any().then_some(next);
+        self.running
+    }
+}
 /// The open flyout's window (0: none): a reading published is the newest, so the flyout open when
 /// it is published is told, whichever opening asked for it (a flyout reopened meanwhile included).
 static FLYOUT: AtomicUsize = AtomicUsize::new(0);
@@ -100,12 +159,6 @@ impl Wlan for Windows {
     fn scan(&mut self) {
         crate::wifi::scan(crate::wifi::SCAN_LIMIT);
     }
-}
-
-/// Whether a request that wants a scan starts one: not while one is under way (its reading is
-/// coming, and the flyout is told of it), so nothing ever scans twice at once or in a loop.
-fn scan_now(scanning: &AtomicBool) -> bool {
-    !scanning.swap(true, Ordering::SeqCst)
 }
 
 /// One request's readings: with `first`, the list Windows has now (its store of what the last scan
@@ -161,6 +214,9 @@ struct Open {
     denied: bool,
     /// This opening's number (`OPENING`): workers' answers carry it.
     opening: usize,
+    /// Drawn sharp at the size (2026-12-15, stage 6: `seven4::network`): the letters' way; None:
+    /// the 100% picture enlarged.
+    hd: Option<bevel_core::seven4::bar::Letters>,
 }
 
 /// The Aero flyout's glass behind its window (without the reflection), whether that glass was read
@@ -243,6 +299,7 @@ pub fn open(owner: HWND) -> bool {
             radio_off,
             denied,
             opening,
+            hd: crate::tray_box::sharp_letters(factor),
         })
     });
     FLYOUT.store(hwnd as usize, Ordering::SeqCst);
@@ -285,25 +342,25 @@ fn answered(wparam: WPARAM) -> bool {
 }
 
 /// Reads the Wi-Fi networks in range on a worker thread (`readings`: with `first`, the list Windows
-/// has now; with `scan`, after a scan, unless one is under way: `scan_now`), posting `WM_WIFI_READ`
-/// to the open flyout after each reading published. Asked once as the flyout opens (both), once a
-/// press of refresh (a scan) and after the radio was turned on (the list): never in a loop.
+/// has now; with `scan`, after a scan), posting `WM_WIFI_READ` to the open flyout after each reading
+/// published. Asked once as the flyout opens (both), once a press of refresh (a scan) and after the
+/// radio was turned on (the list): never in a loop. One reading at a time program-wide (`Reading`):
+/// a request while one runs reuses it (or waits for the one more after it), never a second thread.
 fn read_wifi(first: bool, scan: bool) {
-    let scan = scan && scan_now(&SCANNING);
-    if !first && !scan {
+    let lock = || READING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ask) = lock().request(Ask { first, scan }) else {
         return;
-    }
+    };
     let started = bevel_winkit::worker::spawn("wi-fi list", move || {
-        readings(first, scan, &mut Windows, &READS, &LAST, tell_flyout);
-        if scan {
-            SCANNING.store(false, Ordering::SeqCst);
+        let mut ask = Some(ask);
+        while let Some(a) = ask {
+            readings(a.first, a.scan, &mut Windows, &READS, &LAST, tell_flyout);
+            ask = lock().finished();
         }
     });
     if let Err(e) = started {
         crate::log::log(&format!("wi-fi list: the thread could not start ({e})"));
-        if scan {
-            SCANNING.store(false, Ordering::SeqCst);
-        }
+        *lock() = Reading::IDLE;
     }
 }
 
@@ -630,6 +687,13 @@ fn present() {
         let at = crate::layered::shadowed(o.rect, f);
         let small = crate::layered::shadowed(Rect::new(0, 0, o.layout.width, o.layout.height), Scale::ONE);
         let s = state(o);
+        // Drawn sharp at the size (stage 6): the frame from the new material, the face from its
+        // masters.
+        if let Some(letters) = o.hd {
+            let behind = bevel_core::seven4::frame::Behind { glass: &a.glass, at: (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y), screen: (a.monitor.w, a.monitor.h) };
+            let (over_black, coverage) = bevel_core::seven4::network::paint(&o.layout, &o.networks, &o.shown, &s, f, letters, Some(behind));
+            return Some((o.hwnd, Rect::new(at.x, at.y, over_black.width, over_black.height), over_black, coverage));
+        }
         let draw = |fb: &mut Framebuffer| {
             let on_screen = (f.old(o.rect.x - a.monitor.x), f.old(o.rect.y - a.monitor.y));
             network::paint_aero(fb, &o.layout, &a.glass, on_screen, (f.old_cover(a.monitor.w), f.old_cover(a.monitor.h)), &o.networks, &o.shown, &s);
@@ -652,6 +716,11 @@ fn paint(hwnd: HWND) {
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     with_open(|o| {
         if o.aero.is_some() {
+            return;
+        }
+        if let Some(letters) = o.hd {
+            let (big, _) = bevel_core::seven4::network::paint(&o.layout, &o.networks, &o.shown, &state(o), o.factor, letters, None);
+            blit(hdc, &big, big.width);
             return;
         }
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
@@ -844,15 +913,63 @@ mod tests {
         assert_eq!(last.lock().unwrap().value.found.len(), 5);
     }
 
-    /// One scan at a time: the opening's scan starts one; a press of refresh or a reopening while it
-    /// runs starts none (its reading is told to the open flyout); once it ended, the next does.
+    /// One reading at a time: the opening's reading (the list and a scan) starts one; a press of
+    /// refresh or twenty reopenings while it runs start none (its list is told to the open flyout);
+    /// once it ended, the next request starts one again.
     #[test]
-    fn one_scan_at_a_time() {
-        let scanning = AtomicBool::new(false);
-        assert!(scan_now(&scanning), "the opening scans");
-        assert!(!scan_now(&scanning), "refresh during it: no second scan");
-        assert!(!scan_now(&scanning), "reopened during it: no second scan");
-        scanning.store(false, Ordering::SeqCst);
-        assert!(scan_now(&scanning), "a press after it ended scans");
+    fn one_reading_at_a_time() {
+        let open = Ask { first: true, scan: true };
+        let mut r = Reading::IDLE;
+        assert_eq!(r.request(open), Some(open), "the opening reads");
+        assert_eq!(r.request(Ask { first: false, scan: true }), None, "refresh during it: no second");
+        for _ in 0..20 {
+            assert_eq!(r.request(open), None, "reopened during it: no second reading");
+        }
+        assert_eq!(r.finished(), None, "nothing more owed: the scan's list served them all");
+        assert_eq!(r, Reading::IDLE);
+        assert_eq!(r.request(Ask { first: false, scan: true }), Some(Ask { first: false, scan: true }), "a press after it ended scans");
+        assert_eq!(r.request(Ask::default()), None, "asking nothing starts nothing");
+    }
+
+    /// A reading without a scan (after the radio came on) that a flood of openings meets: no second
+    /// thread; ONE more reading after it, with the scan the openings wanted, on the same thread; then
+    /// the thread ends.
+    #[test]
+    fn a_flood_of_openings_during_a_quick_reading_waits_for_one_more() {
+        let open = Ask { first: true, scan: true };
+        let mut r = Reading::IDLE;
+        assert_eq!(r.request(Ask { first: true, scan: false }), Some(Ask { first: true, scan: false }));
+        let started = (0..20).filter(|_| r.request(open).is_some()).count();
+        assert_eq!(started, 0, "no thread started during it");
+        assert_eq!(r.finished(), Some(open), "one more reading, on the same thread");
+        assert_eq!(r.request(open), None, "it scans: it serves the next openings too");
+        assert_eq!(r.finished(), None, "then the thread ends");
+        assert_eq!(r, Reading::IDLE);
+    }
+
+    /// The worker's loop as `read_wifi` runs it, driven against the fake: however many requests
+    /// come while it runs, at most one thread reads, and each reading publishes once.
+    #[test]
+    fn the_readings_run_one_after_another_on_one_thread() {
+        let (reads, last) = (AtomicU64::new(0), empty());
+        let state = Mutex::new(Reading::IDLE);
+        let threads = std::cell::Cell::new(0);
+        let mut told = 0;
+        let mut ask = state.lock().unwrap().request(Ask { first: true, scan: false });
+        threads.set(threads.get() + u32::from(ask.is_some()));
+        let mut rounds = 0;
+        while let Some(a) = ask {
+            // Requests arriving while this reading runs (the openings of a flood).
+            for _ in 0..10 {
+                threads.set(threads.get() + u32::from(state.lock().unwrap().request(Ask { first: true, scan: true }).is_some()));
+            }
+            readings(a.first, a.scan, &mut Fake { lists: vec![2, 3], scans: 0, during: None }, &reads, &last, || told += 1);
+            ask = state.lock().unwrap().finished();
+            rounds += 1;
+        }
+        assert_eq!(threads.get(), 1, "one thread");
+        assert_eq!(rounds, 2, "the first reading and the one more after it");
+        assert_eq!(*state.lock().unwrap(), Reading::IDLE);
+        assert_eq!(told, 3, "the quick list, then the list and the scan's list");
     }
 }

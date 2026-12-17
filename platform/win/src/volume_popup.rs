@@ -67,9 +67,15 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
 /// it (`volume::place`).
 pub fn open(owner: HWND, at: POINT) {
     close(false);
-    // Under Aero, Windows 7's flyout instead (Windows 7 Basic keeps this quicker volume control, as
-    // before Aero came).
-    if crate::aero_only::seven_speaker_and_network(crate::bar::aero_now()) && crate::seven_volume::open(owner) {
+    // Under the 7 style, Aero and Basic, Windows 7's flyout instead (Basic's with its plain frame, as
+    // real Windows 7 Basic showed the same flyout: since 2026-12-16, the fifth accepted exception of
+    // `aero_only`); under Vista Windows' own Volume Mixer (Vista's own flyout is not built, and this
+    // control is 2000's dress: `bevel_core::dress`).
+    if crate::windows_own::instead(bevel_core::dress::Window::VolumeControl) {
+        return;
+    }
+    let seven = matches!(crate::windows_own::dress(bevel_core::dress::Window::VolumeControl), bevel_core::dress::Dress::Seven);
+    if crate::aero_only::seven_volume_flyout(seven) && crate::seven_volume::open(owner) {
         return;
     }
     let Some(volume) = audio::Volume::open() else {

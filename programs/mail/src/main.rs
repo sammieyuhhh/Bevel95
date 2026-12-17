@@ -290,7 +290,7 @@ fn main_place() -> Option<Place> {
     let mut r = RECT::default();
     // SAFETY: our own window and a local rectangle.
     unsafe { GetWindowRect(owner, &mut r) };
-    Some(Place { look, era, kind: Kind::Dialog { owner }, work: work_area(&r) })
+    Some(Place::plain(look, era, Kind::Dialog { owner }, work_area(&r)))
 }
 
 /// Delete on the selected message: to Deleted Items, or, in Deleted Items, for good after 98's
@@ -418,7 +418,7 @@ pub(crate) fn message(title: &str, text: &str) {
     let mut r = RECT::default();
     // SAFETY: our own window and a local rectangle.
     unsafe { GetWindowRect(owner, &mut r) };
-    confirm::show_message(Place { look, era, kind: Kind::Dialog { owner }, work: work_area(&r) }, title, text);
+    confirm::show_message(Place::plain(look, era, Kind::Dialog { owner }, work_area(&r)), title, text);
 }
 
 /// What About says: plainly what this is and is not (the brief: the look over a local mailbox).

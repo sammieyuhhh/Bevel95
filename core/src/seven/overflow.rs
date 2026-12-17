@@ -39,7 +39,7 @@ pub const SHOWN_OTHERS: usize = 0;
 pub const FRAME: u32 = 0xFF64_6464;
 pub const FACE: u32 = 0xFFFF_FFFF;
 /// The Customize band: its fading first rows, its colour, the link's colour and words.
-const BAND_FADE: [u32; 5] = [0xFFCC_D9EA, 0xFFD9_E3F0, 0xFFE8_EEF7, 0xFFED_F2F9, 0xFFF0_F4FA];
+pub(crate) const BAND_FADE: [u32; 5] = [0xFFCC_D9EA, 0xFFD9_E3F0, 0xFFE8_EEF7, 0xFFED_F2F9, 0xFFF0_F4FA];
 pub const BAND: u32 = 0xFFF1_F5FB;
 pub const LINK: u32 = 0xFF00_66CC;
 pub const CUSTOMIZE: &str = "Customize...";
@@ -91,11 +91,6 @@ pub struct BoxLayout {
     pub letters_px: i32,
 }
 
-/// A 100% length at the scale, rounded (Windows 7 Basic's box).
-fn scaled(dpi: Dpi, v: i32) -> i32 {
-    (v * dpi.quarters() + 2) / 4
-}
-
 /// The columns of a box of `n` icons: the square root rounded up (two icons in a row, as on the
 /// owner's PC; PROVISIONAL beyond).
 pub fn columns(n: usize) -> usize {
@@ -107,8 +102,8 @@ pub fn columns(n: usize) -> usize {
 }
 
 /// The box for `n` icons at `dpi`: under `aero` Windows 7's Aero box inside DWM's frame
-/// (`flyout::border`), else Windows 7 Basic's in its one-pixel frame, as it was measured at 100%
-/// and scaled at the others; everything from the window's top-left corner.
+/// (`flyout::border`), else Windows 7 Basic's in its one-pixel frame, as measured at 100%;
+/// everything from the window's top-left corner.
 pub fn layout(dpi: Dpi, n: usize, aero: bool) -> BoxLayout {
     let icon = dpi.tray_icon();
     let cell = 2 * icon;
@@ -119,14 +114,14 @@ pub fn layout(dpi: Dpi, n: usize, aero: bool) -> BoxLayout {
     // rows, and the link's ink in the band.
     let (edge, face, left, (above, below), band_h, ink) = if aero {
         let edge = flyout::border(dpi);
-        let link = dpi.measured([66, 79, 96, 113, 128]);
+        let link = 66;
         let grid = GRID_LEFT + cells_w + GRID_RIGHT;
         let face = grid.max(link + 31);
-        let ink = (edge + (face - link) / 2 + 1, dpi.measured([17, 19, 21, 22, 23]));
-        (edge, face, edge + (face - grid) / 2 + GRID_LEFT, (GRID_TOP, GRID_BOTTOM), dpi.measured([43, 48, 53, 58, 60]), ink)
+        let ink = (edge + (face - link) / 2 + 1, 17);
+        (edge, face, edge + (face - grid) / 2 + GRID_LEFT, (GRID_TOP, GRID_BOTTOM), 43, ink)
     } else {
-        let (l, r) = (scaled(dpi, 15), scaled(dpi, 18));
-        (1, l + cells_w + r, 1 + l, (scaled(dpi, 7), scaled(dpi, 7)), scaled(dpi, BAND_H), (scaled(dpi, LINK_X), scaled(dpi, LINK_Y)))
+        let (l, r) = (15, 18);
+        (1, l + cells_w + r, 1 + l, (7, 7), BAND_H, (LINK_X, LINK_Y))
     };
     let width = 2 * edge + face;
     let top = edge + above;
@@ -146,7 +141,7 @@ pub fn layout(dpi: Dpi, n: usize, aero: bool) -> BoxLayout {
 }
 
 /// Where the first ink of `text` drawn at (0, 0) is: its leftmost column and its top row.
-pub(super) fn ink_offset(font: &crate::text::Font, text: &str) -> (i32, i32) {
+pub(crate) fn ink_offset(font: &crate::text::Font, text: &str) -> (i32, i32) {
     let mut fb = Framebuffer::new(font.measure(text) + 4, font.height + 4, 0);
     font.draw(&mut fb, 0, 0, text, LINK);
     let ink = |x: i32, y: i32| fb.get(x, y) != 0;
@@ -163,9 +158,9 @@ pub fn place(centre: i32, bottom: i32, w: i32, h: i32, screen: Rect) -> (i32, i3
     (x, bottom - h)
 }
 
-/// The rows between the Aero box's window and the bar (8 at 100%, scaled: 8, 10, 12, 14, 16).
-pub const fn aero_gap(dpi: Dpi) -> i32 {
-    2 * dpi.quarters()
+/// The rows between the Aero box's window and the bar (8).
+pub const fn aero_gap(_dpi: Dpi) -> i32 {
+    8
 }
 
 /// The icon whose cell holds the point (x, y) of the box.
@@ -184,7 +179,7 @@ pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes:
     font.draw(fb, l.customize_at.0, l.customize_at.1, CUSTOMIZE, LINK);
     fb.frame(Rect::new(0, 0, l.width, l.height), FRAME, FRAME);
     for (&(press, lit), &cell) in boxes.iter().zip(&l.cells) {
-        super::lay_box(fb, super::TRAY_BOX_PIC, 31, press, lit, cell, 1);
+        super::lay_box(fb, super::TRAY_BOX_PIC, 31, press, lit, cell);
     }
     for (icon, r) in icons.iter().zip(&l.icons) {
         let Some(icon) = icon else { continue };
@@ -266,29 +261,13 @@ mod tests {
         assert!((2..97).any(|x| ink(x, 64)) && !(2..97).any(|x| ink(x, 63)), "from row 64");
         assert!(l.customize.contains(30, 68), "a click on the words reaches the link");
         // Windows 7's Aero boxes (their faces, inside the frame): one icon and five.
-        let faces = [
-            (Dpi::P100, 1, 97, 89),
-            (Dpi::P100, 5, 114, 121),
-            (Dpi::P125, 1, 110, 102),
-            (Dpi::P125, 5, 138, 142),
-            (Dpi::P150, 1, 127, 115),
-            (Dpi::P150, 5, 162, 163),
-            (Dpi::P175, 1, 144, 128),
-            (Dpi::P200, 1, 159, 138),
-            (Dpi::P200, 5, 210, 202),
-        ];
+        // (100% only since 2026-12-15: Windows 7's per-size boxes went with their layouts.)
+        let faces = [(Dpi::P100, 1, 97, 89), (Dpi::P100, 5, 114, 121)];
         for (dpi, n, w, h) in faces {
             let e = flyout::border(dpi);
             let l = layout(dpi, n, true);
             assert_eq!((l.width - 2 * e, l.height - 2 * e), (w, h), "{dpi:?}, {n} icons");
         }
-        // Windows 7 Basic's box, as before: 150% and 200% by the rule.
-        let l = layout(Dpi::P150, 2, false);
-        assert_eq!((l.width, l.height), (2 + 23 + 96 + 27, 1 + 11 + 48 + 11 + 65 + 1));
-        assert_eq!(l.icons[0], Rect::new(1 + 23 + 12, 1 + 11 + 12, 24, 24));
-        let l = layout(Dpi::P200, 2, false);
-        assert_eq!((l.width, l.height), (2 + 30 + 128 + 36, 1 + 14 + 64 + 14 + 86 + 1));
-        assert_eq!(l.icons[1], Rect::new(1 + 30 + 64 + 16, 1 + 14 + 16, 32, 32));
         // One icon: one cell; five: three columns, two rows.
         assert_eq!((layout(Dpi::P100, 1, false).width, layout(Dpi::P100, 1, false).columns), (67, 1));
         let five = layout(Dpi::P100, 5, false);
@@ -302,7 +281,7 @@ mod tests {
         assert_eq!(place(874, 728, 99, 48, screen), (825, 680));
         assert_eq!(place(1010, 728, 99, 48, screen), (925, 680));
         assert_eq!(place(10, 728, 99, 48, screen), (0, 680));
-        assert_eq!([Dpi::P100, Dpi::P125, Dpi::P150, Dpi::P175, Dpi::P200].map(aero_gap), [8, 10, 12, 14, 16]);
+        assert_eq!(aero_gap(Dpi::P100), 8);
     }
 
     /// The Aero box: DWM's frame and shadow round the face (Windows 7's pixels at 100% over a black
@@ -324,30 +303,32 @@ mod tests {
     /// The face is white in a one-pixel frame; an icon of another size is drawn at the box's size.
     #[test]
     fn the_box_paints_its_frame_face_and_icons() {
-        let l = layout(Dpi::P150, 1, false);
+        let l = layout(Dpi::P100, 1, false);
         let mut fb = Framebuffer::new(l.width, l.height, 0);
-        let red = Icon { width: 16, height: 16, pixels: vec![0xFFFF_0000; 256] };
+        let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
         paint(&mut fb, &l, &[Some(red)], &[]);
         assert_eq!(fb.get(0, 0), FRAME);
         assert_eq!(fb.get(l.width - 1, l.height - 1), FRAME);
         assert_eq!(fb.get(1, 1), FACE);
         let r = l.icons[0];
-        assert_eq!((r.w, r.h), (24, 24));
+        assert_eq!((r.w, r.h), (16, 16));
         assert_eq!(fb.get(r.x, r.y), 0xFFFF_0000);
         assert_eq!(fb.get(r.right() - 1, r.bottom() - 1), 0xFFFF_0000);
         assert_eq!(fb.get(r.right(), r.bottom()), FACE);
     }
 
-    /// Under the pointer an icon's whole cell has the bar's box, as Windows 7 paints it at 150%
-    /// (pixels from the capture of 2026-12-08: the side line, the glow at the bottom).
+    /// Under the pointer an icon's whole cell has the bar's box (its pixels at 150% were checked
+    /// against Windows 7's capture until 2026-12-15, when the per-size boxes went): the cell lights,
+    /// the face around it does not.
     #[test]
     fn the_cell_under_the_pointer_lights() {
-        let l = layout(Dpi::P150, 1, false);
-        let mut fb = Framebuffer::new(l.width, l.height, 0);
-        paint(&mut fb, &l, &[None], &[(Press::Hot, 255)]);
+        let l = layout(Dpi::P100, 1, false);
+        let (mut off, mut on) = (Framebuffer::new(l.width, l.height, 0), Framebuffer::new(l.width, l.height, 0));
+        paint(&mut off, &l, &[None], &[]);
+        paint(&mut on, &l, &[None], &[(Press::Hot, 255)]);
         let c = l.cells[0];
-        assert_eq!((c.w, c.h), (48, 48));
-        let at = |x, y| fb.get(c.x + x, c.y + y);
-        assert_eq!([at(0, 20), at(1, 20), at(10, 40), at(24, 46), at(24, 47)], [0xFFB7_B7B7, 0xFFF8_F8F8, FACE, 0xFFC7_E3FF, 0xFFC9_E3FF]);
+        assert_eq!((c.w, c.h), (32, 32));
+        let changed: Vec<(i32, i32)> = (0..l.height).flat_map(|y| (0..l.width).map(move |x| (x, y))).filter(|&(x, y)| off.get(x, y) != on.get(x, y)).collect();
+        assert!(!changed.is_empty() && changed.iter().all(|&(x, y)| c.contains(x, y)));
     }
 }

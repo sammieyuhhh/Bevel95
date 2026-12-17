@@ -115,8 +115,7 @@ impl Look {
         }
     }
 
-    /// The sizes shown in the "sizes" set, in quarters (XP and 7 also 4; 7 also 1.25 and 1.5,
-    /// which it draws in the screen's own pixels as Windows 7 did).
+    /// The sizes shown in the "sizes" set, in quarters (XP and 7 also 4; 7 also 1.25 and 1.5).
     fn sizes(self) -> &'static [i32] {
         match self {
             Look::W95 | Look::W98 | Look::W2000 => &[4, 8, 12],
@@ -223,11 +222,12 @@ fn bar_at(look: Look, quarters: i32) -> Framebuffer {
     let scale = Scale::from_quarters(quarters);
     match look {
         Look::Seven => {
-            let dpi = Dpi::from_quarters(quarters).expect("a 7 scale");
+            // (since 2026-12-15 every size is the 100% bar times the size: here enlarged exactly)
+            let dpi = Dpi::P100;
             bar.seven_dpi = dpi;
-            let mut fb = Framebuffer::new(SCREEN_1X * quarters / 4, dpi.height(), 0);
+            let mut fb = Framebuffer::new(SCREEN_1X, dpi.height(), 0);
             paint::paint_bar(&mut fb, theme, &fonts, &bar);
-            fb
+            scale.enlarge(&fb)
         }
         Look::Xp => {
             // The live pictures at their final size (also at size 1), where the program gives one

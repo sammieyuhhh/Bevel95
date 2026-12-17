@@ -50,71 +50,60 @@ use super::{Dpi, Press, flyout, overflow};
 use crate::art::{Look, Pic};
 use crate::fb::{Framebuffer, Rect};
 
-/// The face's width, the rows above the first network, a network's rows, the band's rows.
-const FACE_W: [i32; 5] = [264, 331, 397, 464, 530];
-const LIST_TOP: [i32; 5] = [25, 32, 38, 44, 50];
-const PITCH: [i32; 5] = [48, 68, 74, 88, 96];
-const BAND_H: [i32; 5] = [41, 54, 65, 78, 86];
+/// The face's width, the rows above the first network, a network's rows, the band's rows (96 DPI,
+/// measured).
+pub(crate) const FACE_W: i32 = 264;
+pub(crate) const LIST_TOP: i32 = 25;
+pub(crate) const PITCH: i32 = 48;
+const BAND_H: i32 = 41;
 /// The header's ink (its left column and top row).
-const HEADER_INK: [(i32, i32); 5] = [(12, 12), (15, 16), (18, 18), (21, 22), (24, 25)];
-/// The refresh button's box (left column, top row; 24 rp square) and its icon's size.
-const REFRESH_AT: [(i32, i32); 5] = [(237, 2), (297, 3), (356, 3), (417, 4), (476, 4)];
+pub(crate) const HEADER_INK: (i32, i32) = (12, 12);
+/// The refresh button's box (left column, top row; 24 square).
+const REFRESH_AT: (i32, i32) = (237, 2);
 /// A network's picture (left column and top row from the row's top), and its name's and access's
 /// ink (left column, top row from the row's top).
-const PICTURE_AT: [(i32, i32); 5] = [(10, 8), (13, 10), (15, 13), (18, 20), (20, 24)];
-const NAME_INK: [(i32, i32); 5] = [(50, 12), (71, 19), (76, 18), (81, 22), (85, 24)];
-const ACCESS_INK: [(i32, i32); 5] = [(50, 27), (71, 39), (75, 44), (80, 53), (84, 57)];
+pub(crate) const PICTURE_AT: (i32, i32) = (10, 8);
+pub(crate) const NAME_INK: (i32, i32) = (50, 12);
+pub(crate) const ACCESS_INK: (i32, i32) = (50, 27);
 /// The link's ink's top row and the underline's row, down the band.
-const LINK_INK: [i32; 5] = [17, 23, 27, 33, 36];
-const UNDERLINE: [i32; 5] = [27, 35, 43, 51, 56];
+const LINK_INK: i32 = 17;
+const UNDERLINE: i32 = 27;
 /// The words, as van.dll.mui has them (strings 2004 and 2100).
 pub const HEADER: &str = "Currently connected to:";
 pub const LINK: &str = "Open Network and Sharing Center";
-const INK: u32 = 0xFF00_0000;
+pub(crate) const INK: u32 = 0xFF00_0000;
 /// No network connected: the header and its line (van.dll.mui 2005, 2002, 2001).
-const NOT_CONNECTED: &str = "Not connected";
-const AVAILABLE: &str = "Connections are available";
-const NONE_AVAILABLE: &str = "No connections are available";
+pub(crate) const NOT_CONNECTED: &str = "Not connected";
+pub(crate) const AVAILABLE: &str = "Connections are available";
+pub(crate) const NONE_AVAILABLE: &str = "No connections are available";
 /// The Wi-Fi list's words: Windows 7's name of the first Wi-Fi connection, the connected network's
 /// status (WlanMM.dll 208), the expanded row's (van.dll.mui 3003, 3001, 3002).
-const ADAPTER: &str = "Wireless Network Connection";
-const CONNECTED: &str = "Connected";
-const AUTO: &str = "Connect automatically";
-const CONNECT: &str = "Connect";
-const DISCONNECT: &str = "Disconnect";
+pub(crate) const ADAPTER: &str = "Wireless Network Connection";
+pub(crate) const CONNECTED: &str = "Connected";
+pub(crate) const AUTO: &str = "Connect automatically";
+pub(crate) const CONNECT: &str = "Connect";
+pub(crate) const DISCONNECT: &str = "Disconnect";
 /// The radio off: Network Diagnostics' problem and repair (WLanHC.dll.mui 1009, 1608).
-const TURNED_OFF: &str = "Wireless capability is turned off";
+pub(crate) const TURNED_OFF: &str = "Wireless capability is turned off";
 pub const TURN_ON: &str = "Turn on wireless capability";
 /// Location access denied (Windows 11 counts the list as location use): why the list is empty, and
 /// the link to Windows' own list (Bevel95's words, no Windows 7 counterpart).
-const DENIED: &str = "No list: location access is off";
+pub(crate) const DENIED: &str = "No list: location access is off";
 pub const OPEN_LIST: &str = "Open Windows' network list";
 /// The adapter's line (gtc(CONTROLPANEL, 17, 0)) and name (gtc(Flyout, 2, 0)) colours.
-const ADAPTER_LINE: u32 = 0xFFCC_CCCC;
-const ADAPTER_INK: u32 = 0xFF57_5757;
-/// The pictures' sizes Windows 7 drew per scale: the expando button, the check box, the signal.
-const EXPANDO: [i32; 5] = [15, 19, 23, 23, 23];
-const CHECK: [i32; 5] = [13, 16, 20, 20, 20];
-const SIGNAL: [i32; 5] = [24, 32, 32, 48, 48];
+pub(crate) const ADAPTER_LINE: u32 = 0xFFCC_CCCC;
+pub(crate) const ADAPTER_INK: u32 = 0xFF57_5757;
+/// The pictures' sizes Windows 7 drew: the expando button, the check box, the signal.
+pub(crate) const EXPANDO: i32 = 15;
+pub(crate) const CHECK: i32 = 13;
+pub(crate) const SIGNAL: i32 = 24;
 /// The Connect button's size, as its pictures were drawn.
-const BUTTON: [(i32, i32); 5] = [(69, 23), (84, 30), (101, 37), (119, 44), (137, 48)];
+const BUTTON: (i32, i32) = (69, 23);
 
-/// The refresh icon, and the whole button hot (rows above) and pressed (below, its icon one rp
-/// right and down; at 144 DPI DirectUI squeezes it to 23 pixels), per scale.
-const REFRESH_ICON: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/net-refresh-16", Look::Win7),
-    crate::art::pic_exactly::<{ 20 * 20 * 4 }>("seven/net-refresh-20", Look::Win7),
-    crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/net-refresh-24", Look::Win7),
-    crate::art::pic_exactly::<{ 28 * 28 * 4 }>("seven/net-refresh-28", Look::Win7),
-    crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/net-refresh-32", Look::Win7),
-];
-const REFRESH_BOX: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 24 * 48 * 4 }>("seven/net-refresh-box-96", Look::Win7),
-    crate::art::pic_exactly::<{ 30 * 60 * 4 }>("seven/net-refresh-box-120", Look::Win7),
-    crate::art::pic_exactly::<{ 36 * 72 * 4 }>("seven/net-refresh-box-144", Look::Win7),
-    crate::art::pic_exactly::<{ 42 * 84 * 4 }>("seven/net-refresh-box-168", Look::Win7),
-    crate::art::pic_exactly::<{ 48 * 96 * 4 }>("seven/net-refresh-box-192", Look::Win7),
-];
+/// The refresh icon, and the whole button hot (rows above) and pressed (below, its icon a pixel
+/// right and down).
+const REFRESH_ICON: Pic = crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/net-refresh-16", Look::Win7);
+const REFRESH_BOX: Pic = crate::art::pic_exactly::<{ 24 * 48 * 4 }>("seven/net-refresh-box-96", Look::Win7);
 /// The list's highlight (Explorer::LISTVIEW 1: hot, selected with the focus, selected and hot; 7x74
 /// at every scale, its 3-pixel edges kept when stretched).
 const ITEM: [Pic; 3] = [
@@ -122,66 +111,55 @@ const ITEM: [Pic; 3] = [
     crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/wifi-item-3", Look::Win7),
     crate::art::pic_exactly::<{ 7 * 74 * 4 }>("seven/wifi-item-6", Look::Win7),
 ];
-/// The expando button, 15, 19 and 23 pixels: collapsed (LISTVIEW 8) and expanded (9), each normal,
-/// hot, pressed.
-macro_rules! expandos {
-    ($px:literal) => {
-        [
-            [
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-1-", $px), Look::Win7),
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-2-", $px), Look::Win7),
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-8-3-", $px), Look::Win7),
-            ],
-            [
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-", $px), Look::Win7),
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-9-2-", $px), Look::Win7),
-                crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-expando-9-3-", $px), Look::Win7),
-            ],
-        ]
-    };
-}
-const EXPANDO_PIC: [[[Pic; 3]; 2]; 3] = [expandos!(15), expandos!(19), expandos!(23)];
-/// The check box (Button 3: unchecked normal, hot, pressed, checked normal, hot, pressed), 13, 16
-/// and 20 pixels.
-macro_rules! checks {
-    ($px:literal) => {
-        [
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-1-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-2-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-3-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-5-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-6-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-check-7-", $px), Look::Win7),
-        ]
-    };
-}
-const CHECK_PIC: [[Pic; 6]; 3] = [checks!(13), checks!(16), checks!(20)];
-/// The push button (Button 1: hot, pressed, default) at the Connect button's size, per scale.
-macro_rules! buttons {
-    ($dpi:literal, $w:literal, $h:literal) => {
-        [
-            crate::art::pic_exactly::<{ $w * $h * 4 }>(concat!("seven/wifi-button-2-", $dpi), Look::Win7),
-            crate::art::pic_exactly::<{ $w * $h * 4 }>(concat!("seven/wifi-button-3-", $dpi), Look::Win7),
-            crate::art::pic_exactly::<{ $w * $h * 4 }>(concat!("seven/wifi-button-5-", $dpi), Look::Win7),
-        ]
-    };
-}
-const BUTTON_PIC: [[Pic; 3]; 5] = [buttons!(96, 69, 23), buttons!(120, 84, 30), buttons!(144, 101, 37), buttons!(168, 119, 44), buttons!(192, 137, 48)];
-/// WlanMM.dll's signal pictures (0 to 5 bars; secured, then open with its shield), 24, 32, 48.
-macro_rules! signals {
-    ($px:literal, $kind:literal) => {
-        [
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "0-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "1-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "2-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "3-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "4-", $px), Look::Win7),
-            crate::art::pic_exactly::<{ $px * $px * 4 }>(concat!("seven/wifi-signal-", $kind, "5-", $px), Look::Win7),
-        ]
-    };
-}
-const SIGNAL_PIC: [[[Pic; 6]; 3]; 2] =
-    [[signals!(24, ""), signals!(32, ""), signals!(48, "")], [signals!(24, "open-"), signals!(32, "open-"), signals!(48, "open-")]];
+/// The expando button, 15 pixels: collapsed (LISTVIEW 8) and expanded (9), each normal, hot,
+/// pressed. (Each key written out whole, so a search finds every picture read: 2026-12-15.)
+const EXPANDO_PIC: [[Pic; 3]; 2] = [
+    [
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-8-1-15", Look::Win7),
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-8-2-15", Look::Win7),
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-8-3-15", Look::Win7),
+    ],
+    [
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-15", Look::Win7),
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-9-2-15", Look::Win7),
+        crate::art::pic_exactly::<{ 15 * 15 * 4 }>("seven/wifi-expando-9-3-15", Look::Win7),
+    ],
+];
+/// The check box (Button 3: unchecked normal, hot, pressed, checked normal, hot, pressed), 13
+/// pixels.
+const CHECK_PIC: [Pic; 6] = [
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-1-13", Look::Win7),
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-2-13", Look::Win7),
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-3-13", Look::Win7),
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-5-13", Look::Win7),
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-6-13", Look::Win7),
+    crate::art::pic_exactly::<{ 13 * 13 * 4 }>("seven/wifi-check-7-13", Look::Win7),
+];
+/// The push button (Button 1: hot, pressed, default) at the Connect button's size.
+const BUTTON_PIC: [Pic; 3] = [
+    crate::art::pic_exactly::<{ 69 * 23 * 4 }>("seven/wifi-button-2-96", Look::Win7),
+    crate::art::pic_exactly::<{ 69 * 23 * 4 }>("seven/wifi-button-3-96", Look::Win7),
+    crate::art::pic_exactly::<{ 69 * 23 * 4 }>("seven/wifi-button-5-96", Look::Win7),
+];
+/// WlanMM.dll's signal pictures (0 to 5 bars; secured, then open with its shield), 24 pixels.
+const SIGNAL_PIC: [[Pic; 6]; 2] = [
+    [
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-0-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-1-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-2-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-3-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-4-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-5-24", Look::Win7),
+    ],
+    [
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-0-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-1-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-2-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-3-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-4-24", Look::Win7),
+        crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/wifi-signal-open-5-24", Look::Win7),
+    ],
+];
 /// The kinds' pictures, 32 and 48 pixels.
 const HOME: [Pic; 2] = [
     crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/net-home-32", Look::Win7),
@@ -315,11 +293,14 @@ pub struct WifiList<'a> {
     pub denied: bool,
 }
 
-/// The Wi-Fi list's places: its adapter's entry's top, how many of its networks show (as many as
-/// fit), the selected one (opened under its row), its box with its words and its button.
+/// The Wi-Fi list's places: its adapter's entry's top, which of its networks show (`shown` of them
+/// from `first`: as many as fit, the selected one always among them), the selected one (opened under
+/// its row), its box with its words and its button. Every network index here is the network's own
+/// (in `WifiList::networks`), whichever row it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WifiLayout {
     pub top: i32,
+    pub first: usize,
     pub shown: usize,
     pub selected: Option<usize>,
     pub auto: Rect,
@@ -353,65 +334,64 @@ pub struct NetworkLayout {
     pub wifi: Option<WifiLayout>,
 }
 
-/// The tables' column for `dpi`.
-fn col(dpi: Dpi) -> usize {
-    (dpi.quarters() - 4).clamp(0, 4) as usize
-}
-
-/// van.dll's relative pixels at the column's scale: MulDiv(n, dpi, 96).
-fn rp(i: usize, n: i32) -> i32 {
-    (n * (96 + 24 * i as i32) + 48) / 96
+/// van.dll's relative pixels (MulDiv(n, dpi, 96)) at 96 DPI: `n` itself, named so that the layout
+/// reads as van.dll's markup.
+pub(crate) const fn rp(n: i32) -> i32 {
+    n
 }
 
 /// The Wi-Fi list's heights at `dpi`: the adapter's entry, a network's row, and what the selected
 /// one opens under its row.
 fn wifi_heights(dpi: Dpi) -> (i32, i32, i32) {
-    let (i, t) = (col(dpi), dpi.letters(false).height);
-    let entry = rp(i, 1) + rp(i, 8) + t.max(EXPANDO[i]) + rp(i, 8);
-    let line = (rp(i, 4) + t).max(SIGNAL[i]);
-    let row = rp(i, 3) + rp(i, 24).max(line) + rp(i, 3);
-    let block = (rp(i, 3) + CHECK[i].max(t)).max(t + 2 * rp(i, 4));
-    (entry, row, rp(i, 3) + block + rp(i, 6))
+    let t = dpi.letters(false).height;
+    let entry = rp(1) + rp(8) + t.max(EXPANDO) + rp(8);
+    let line = (rp(4) + t).max(SIGNAL);
+    let row = rp(3) + rp(24).max(line) + rp(3);
+    let block = (rp(3) + CHECK.max(t)).max(t + 2 * rp(4));
+    (entry, row, rp(3) + block + rp(6))
 }
 
 /// The flyout at `dpi` for `rows` networks (at least one row's room, as Windows 7 keeps), with the
 /// Wi-Fi list `wifi` (its networks and the selected one) as far as the face stays within `room`
 /// pixels high, inside a frame of `edge` pixels each side.
 pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i32) -> NetworkLayout {
-    let i = col(dpi);
-    let q = dpi.quarters();
-    let list = PITCH[i] * rows.max(1) as i32;
+    let list = PITCH * rows.max(1) as i32;
     let font = dpi.letters(false);
     // shortcut: networks past the room are left out (Windows 7 scrolls them); upgrade with a scroll bar.
+    // The selected network always stays in sight, opened with its Connect button: rows go from the
+    // end, and when it would be one of them the rows shown start later so that it is the last shown
+    // (an outside review of 2026-12-16: at size 2 with ten networks, selecting the tenth dropped it
+    // and cleared the selection, and with it the button).
     let (entry, row, opened) = wifi_heights(dpi);
-    let off_h = 2 * font.height + 2 * rp(i, 8) + rp(i, 4);
+    let off_h = 2 * font.height + 2 * rp(8) + rp(4);
     let wifi = wifi.filter(|w| !w.networks.is_empty() || w.radio_off || w.denied).map(|w| {
-        let (networks, selected) = (w.networks, w.selected.filter(|_| !w.folded));
-        let fixed = LIST_TOP[i] + list + BAND_H[i] + entry;
+        let (networks, selected) = (w.networks, w.selected.filter(|&s| !w.folded && s < w.networks.len()));
+        let fixed = LIST_TOP + list + BAND_H + entry;
         let mut shown = if w.folded { 0 } else { networks.len() };
-        let height = |shown: usize| fixed + row * shown as i32 + if selected.is_some_and(|s| s < shown) { opened } else { 0 };
+        let height = |shown: usize| fixed + row * shown as i32 + if selected.is_some() { opened } else { 0 };
         while shown > 1 && height(shown) > room {
             shown -= 1;
         }
-        let selected = selected.filter(|&s| s < shown);
-        let top = edge + LIST_TOP[i] + list;
-        let block = selected.map_or(0, |s| top + entry + row * (s as i32 + 1) + rp(i, 3));
+        let first = selected.map_or(0, |s| (s + 1).saturating_sub(shown));
+        let top = edge + LIST_TOP + list;
+        let block = selected.map_or(0, |s| top + entry + row * ((s - first) as i32 + 1) + rp(3));
         let label = if selected.is_some_and(|s| networks[s].connected) { DISCONNECT } else { CONNECT };
-        let bw = font.measure(label) + 2 * rp(i, 8) + 2 * rp(i, 4);
-        let ch = CHECK[i].max(font.height);
-        let auto_x = edge + rp(i, 8) + rp(i, 1);
-        let name_x = edge + rp(i, 8) + rp(i, 3);
+        let bw = font.measure(label) + 2 * rp(8) + 2 * rp(4);
+        let ch = CHECK.max(font.height);
+        let auto_x = edge + rp(8) + rp(1);
+        let name_x = edge + rp(8) + rp(3);
         let denied = w.denied && !w.radio_off;
         let words = if denied { OPEN_LIST } else { TURN_ON };
         let turn_on = ((w.radio_off || denied) && !w.folded)
-            .then(|| Rect::new(name_x, top + entry + rp(i, 8) + font.height + rp(i, 4), font.measure(words), font.height));
+            .then(|| Rect::new(name_x, top + entry + rp(8) + font.height + rp(4), font.measure(words), font.height));
         WifiLayout {
             top,
+            first,
             shown,
             selected,
-            auto: Rect::new(auto_x, block + rp(i, 3), CHECK[i] + rp(i, 3) + font.measure(AUTO), ch),
-            button: Rect::new(edge + FACE_W[i] - rp(i, 10) - bw, block, bw, font.height + 2 * rp(i, 4)),
-            header: Rect::new(edge, top + rp(i, 1), FACE_W[i], entry - rp(i, 1)),
+            auto: Rect::new(auto_x, block + rp(3), CHECK + rp(3) + font.measure(AUTO), ch),
+            button: Rect::new(edge + FACE_W - rp(10) - bw, block, bw, font.height + 2 * rp(4)),
+            header: Rect::new(edge, top + rp(1), FACE_W, entry - rp(1)),
             folded: w.folded,
             turn_on,
             denied,
@@ -420,33 +400,38 @@ pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i3
     let wifi_h = wifi.map_or(0, |w| {
         entry + row * w.shown as i32 + if w.selected.is_some() { opened } else { 0 } + if w.turn_on.is_some() { off_h } else { 0 }
     });
-    let face_h = LIST_TOP[i] + list + wifi_h + BAND_H[i];
-    let band = Rect::new(edge, edge + LIST_TOP[i] + list + wifi_h, FACE_W[i], BAND_H[i]);
+    let face_h = LIST_TOP + list + wifi_h + BAND_H;
+    let band = Rect::new(edge, edge + LIST_TOP + list + wifi_h, FACE_W, BAND_H);
     let (dx, dy) = overflow::ink_offset(font, LINK);
     let ink_w = ink_width(font, LINK);
-    let link_at = (edge + (FACE_W[i] - ink_w + 1) / 2 - dx, band.y + LINK_INK[i] - dy);
+    let link_at = (edge + (FACE_W - ink_w + 1) / 2 - dx, band.y + LINK_INK - dy);
     NetworkLayout {
         dpi,
-        width: FACE_W[i] + 2 * edge,
+        width: FACE_W + 2 * edge,
         height: face_h + 2 * edge,
         edge,
         rows,
         band,
-        refresh: Rect::new(edge + REFRESH_AT[i].0, edge + REFRESH_AT[i].1, 6 * q, 6 * q),
+        refresh: Rect::new(edge + REFRESH_AT.0, edge + REFRESH_AT.1, 24, 24),
         link: Rect::new(link_at.0, link_at.1, font.measure(LINK), font.height),
         link_at,
-        underline: Rect::new(link_at.0 + dx, band.y + UNDERLINE[i], ink_w - 1, 1),
+        underline: Rect::new(link_at.0 + dx, band.y + UNDERLINE, ink_w - 1, 1),
         wifi,
     }
 }
 
-/// The Wi-Fi network `k`'s row (with what it opens when selected).
+/// The Wi-Fi network `k`'s row (with what it opens when selected): `k` the network's own index, one
+/// of `shown_rows`.
 pub fn wifi_row(l: &NetworkLayout, w: &WifiLayout, k: usize) -> Rect {
-    let i = col(l.dpi);
     let (entry, row, opened) = wifi_heights(l.dpi);
     let below = w.selected.is_some_and(|s| s < k);
-    let y = w.top + entry + row * k as i32 + if below { opened } else { 0 };
-    Rect::new(l.edge, y, FACE_W[i], row + if w.selected == Some(k) { opened } else { 0 })
+    let y = w.top + entry + row * k.saturating_sub(w.first) as i32 + if below { opened } else { 0 };
+    Rect::new(l.edge, y, FACE_W, row + if w.selected == Some(k) { opened } else { 0 })
+}
+
+/// The networks the list shows, by their own indices.
+pub fn shown_rows(w: &WifiLayout) -> std::ops::Range<usize> {
+    w.first..w.first + w.shown
 }
 
 /// Where a stretched theme picture's pixel `k` of `d` comes from in its `n`: the 3-pixel edges kept,
@@ -471,7 +456,7 @@ fn draw_stretched(fb: &mut Framebuffer, pic: &[u8], (pw, ph): (i32, i32), r: Rec
 }
 
 /// `text` cut to `w` pixels with "..." at its end, as DT_END_ELLIPSIS.
-fn ellipsized(font: &crate::text::Font, text: &str, w: i32) -> String {
+pub(crate) fn ellipsized(font: &crate::text::Font, text: &str, w: i32) -> String {
     if font.measure(text) <= w {
         return text.to_string();
     }
@@ -511,7 +496,7 @@ pub fn part_at(l: &NetworkLayout, x: i32, y: i32) -> Option<Part> {
     if w.selected.is_some() && w.auto.contains(x, y) {
         return Some(Part::AutoConnect);
     }
-    (0..w.shown).find(|&k| wifi_row(l, &w, k).contains(x, y)).map(Part::Wifi)
+    shown_rows(&w).find(|&k| wifi_row(l, &w, k).contains(x, y)).map(Part::Wifi)
 }
 
 /// What the flyout shows besides its networks: the refresh button's box (as
@@ -547,19 +532,17 @@ fn draw_from_ink(fb: &mut Framebuffer, font: &crate::text::Font, (x, y): (i32, i
 /// Paints the face and what is on it into `fb` at the layout's place (the Basic frame round it when
 /// the edge is 1).
 pub fn paint(fb: &mut Framebuffer, l: &NetworkLayout, networks: &[Connected], wifi: &[InRange], s: &State) {
-    let i = col(l.dpi);
     let e = l.edge;
-    let q = l.dpi.quarters();
     fb.fill(Rect::new(e, e, l.width - 2 * e, l.height - 2 * e), overflow::FACE);
     overflow::paint_band(fb, l.band);
     let font = l.dpi.letters(false);
     let bold = crate::text::segoe_bold(l.dpi.segoe_px());
     let header = if networks.is_empty() { NOT_CONNECTED } else { HEADER };
-    draw_from_ink(fb, font, (e + HEADER_INK[i].0, e + HEADER_INK[i].1), HEADER, header);
+    draw_from_ink(fb, font, (e + HEADER_INK.0, e + HEADER_INK.1), HEADER, header);
     if networks.is_empty() {
         let line = if wifi.is_empty() { NONE_AVAILABLE } else { AVAILABLE };
-        let (x, y) = ACCESS_INK[i];
-        draw_from_ink(fb, font, (e + x, e + LIST_TOP[i] + y), "Internet access", line);
+        let (x, y) = ACCESS_INK;
+        draw_from_ink(fb, font, (e + x, e + LIST_TOP + y), "Internet access", line);
     }
     if let Some(w) = l.wifi {
         paint_wifi(fb, l, &w, wifi, s);
@@ -567,12 +550,12 @@ pub fn paint(fb: &mut Framebuffer, l: &NetworkLayout, networks: &[Connected], wi
     // The refresh button: its icon on the face, the whole hot or pressed button over it, `lit` of
     // 255 of it.
     let r = l.refresh;
-    let icon = crate::luna::icon_of(REFRESH_ICON[i].bytes(), 4 * q);
-    fb.draw_icon(&icon, r.x + q, r.y + q);
+    let icon = crate::luna::icon_of(REFRESH_ICON.bytes(), 16);
+    fb.draw_icon(&icon, r.x + 4, r.y + 4);
     let (press, lit) = s.refresh;
     if press != Press::Normal {
         let row0 = if press == Press::Pressed { r.h } else { 0 };
-        let pic = REFRESH_BOX[i].bytes();
+        let pic = REFRESH_BOX.bytes();
         for y in 0..r.h {
             for x in 0..r.w {
                 let under = fb.get(r.x + x, r.y + y);
@@ -580,21 +563,19 @@ pub fn paint(fb: &mut Framebuffer, l: &NetworkLayout, networks: &[Connected], wi
             }
         }
     }
-    // The networks.
-    let size = if i == 0 { 0 } else { 1 };
+    // The networks (their 32-pixel pictures).
     for (k, n) in networks.iter().enumerate() {
-        let top = e + LIST_TOP[i] + PITCH[i] * k as i32;
+        let top = e + LIST_TOP + PITCH * k as i32;
         let pic = match n.kind {
-            Kind::Home => HOME[size],
+            Kind::Home => HOME[0],
             // PROVISIONAL: a domain network as a work one (pnidui.dll has no other building).
-            Kind::Work | Kind::Domain => WORK[size],
-            Kind::Public => PUBLIC[size],
+            Kind::Work | Kind::Domain => WORK[0],
+            Kind::Public => PUBLIC[0],
         };
-        let px = if size == 0 { 32 } else { 48 };
-        fb.draw_icon(&crate::luna::icon_of(pic.bytes(), px), e + PICTURE_AT[i].0, top + PICTURE_AT[i].1);
-        let (nx, ny) = NAME_INK[i];
+        fb.draw_icon(&crate::luna::icon_of(pic.bytes(), 32), e + PICTURE_AT.0, top + PICTURE_AT.1);
+        let (nx, ny) = NAME_INK;
         draw_from_ink(fb, bold, (e + nx, top + ny), "Network", &n.name);
-        let (ax, ay) = ACCESS_INK[i];
+        let (ax, ay) = ACCESS_INK;
         draw_from_ink(fb, font, (e + ax, top + ay), "Internet access", n.access.words());
     }
     // The link, underlined under the pointer.
@@ -609,34 +590,32 @@ pub fn paint(fb: &mut Framebuffer, l: &NetworkLayout, networks: &[Connected], wi
 
 /// The Wi-Fi list: the adapter's entry, its networks, the selected one opened.
 fn paint_wifi(fb: &mut Framebuffer, l: &NetworkLayout, w: &WifiLayout, wifi: &[InRange], s: &State) {
-    let i = col(l.dpi);
-    let (e, face_w) = (l.edge, FACE_W[i]);
+    let (e, face_w) = (l.edge, FACE_W);
     let font = l.dpi.letters(false);
     let bold = crate::text::segoe_bold(l.dpi.segoe_px());
-    let size = |px: i32| match px { 13 | 15 | 24 => 0, 16 | 19 | 32 => 1, _ => 2 };
     // The adapter's entry: its line, its highlight, its name, the expando button.
-    fb.fill(Rect::new(e, w.top, face_w, rp(i, 1)), ADAPTER_LINE);
-    let tile = w.top + rp(i, 1);
+    fb.fill(Rect::new(e, w.top, face_w, rp(1)), ADAPTER_LINE);
+    let tile = w.top + rp(1);
     let press = match s.adapter { Press::Normal => 0, Press::Hot => 1, Press::Pressed => 2 };
     if press > 0 {
         draw_stretched(fb, ITEM[if press == 1 { 0 } else { 2 }].bytes(), (7, 74), w.header);
     }
-    let expando_x = e + face_w - rp(i, 8) - EXPANDO[i];
-    let name_x = e + rp(i, 8) + rp(i, 3);
-    font.draw(fb, name_x, tile + rp(i, 8), &ellipsized(font, ADAPTER, expando_x - name_x), ADAPTER_INK);
-    let expando = crate::luna::icon_of(EXPANDO_PIC[size(EXPANDO[i])][usize::from(!w.folded)][press].bytes(), EXPANDO[i]);
-    fb.draw_icon(&expando, expando_x, tile + rp(i, 8) + (font.height.max(EXPANDO[i]) - EXPANDO[i]) / 2);
+    let expando_x = e + face_w - rp(8) - EXPANDO;
+    let name_x = e + rp(8) + rp(3);
+    font.draw(fb, name_x, tile + rp(8), &ellipsized(font, ADAPTER, expando_x - name_x), ADAPTER_INK);
+    let expando = crate::luna::icon_of(EXPANDO_PIC[usize::from(!w.folded)][press].bytes(), EXPANDO);
+    fb.draw_icon(&expando, expando_x, tile + rp(8) + (font.height.max(EXPANDO) - EXPANDO) / 2);
     if let Some(r) = w.turn_on {
         let (why, link) = if w.denied { (DENIED, OPEN_LIST) } else { (TURNED_OFF, TURN_ON) };
-        font.draw(fb, r.x, r.y - font.height - rp(i, 4), why, INK);
+        font.draw(fb, r.x, r.y - font.height - rp(4), why, INK);
         font.draw(fb, r.x, r.y, link, overflow::LINK);
         if s.turn_on_hot {
             fb.fill(Rect::new(r.x, r.y + font.height - 1, r.w, 1), overflow::LINK);
         }
     }
-    let line = (rp(i, 4) + font.height).max(SIGNAL[i]);
-    let content = rp(i, 24).max(line);
-    for (k, n) in wifi.iter().enumerate().take(w.shown) {
+    let line = (rp(4) + font.height).max(SIGNAL);
+    let content = rp(24).max(line);
+    for (k, n) in wifi.iter().enumerate().skip(w.first).take(w.shown) {
         let r = wifi_row(l, w, k);
         let selected = w.selected == Some(k);
         let hot = s.wifi_hot == Some(k);
@@ -650,18 +629,18 @@ fn paint_wifi(fb: &mut Framebuffer, l: &NetworkLayout, w: &WifiLayout, wifi: &[I
             draw_stretched(fb, ITEM[item].bytes(), (7, 74), r);
         }
         // The signal picture at the right, "Connected" left of it, the name up to them.
-        let icon_y = r.y + rp(i, 3) + (content - line) / 2;
-        let gap = rp(i, 10) + SIGNAL[i] + rp(i, 6);
-        let signal = SIGNAL_PIC[usize::from(!n.secured)][size(SIGNAL[i])][usize::from(n.bars.min(5))];
-        fb.draw_icon(&crate::luna::icon_of(signal.bytes(), SIGNAL[i]), e + face_w - rp(i, 10) - SIGNAL[i], icon_y);
+        let icon_y = r.y + rp(3) + (content - line) / 2;
+        let gap = rp(10) + SIGNAL + rp(6);
+        let signal = SIGNAL_PIC[usize::from(!n.secured)][usize::from(n.bars.min(5))];
+        fb.draw_icon(&crate::luna::icon_of(signal.bytes(), SIGNAL), e + face_w - rp(10) - SIGNAL, icon_y);
         let status_w = if n.connected { font.measure(CONNECTED) } else { 0 };
         if n.connected {
-            font.draw(fb, e + face_w - gap - status_w, icon_y + rp(i, 4), CONNECTED, INK);
+            font.draw(fb, e + face_w - gap - status_w, icon_y + rp(4), CONNECTED, INK);
         }
         let face = if n.connected { bold } else { font };
-        let name_x = e + rp(i, 8);
-        let room = e + face_w - gap - status_w - rp(i, 6) - name_x;
-        face.draw(fb, name_x, r.y + rp(i, 3) + (rp(i, 24) - face.height) / 2, &ellipsized(face, &n.name, room), overflow::LINK);
+        let name_x = e + rp(8);
+        let room = e + face_w - gap - status_w - rp(6) - name_x;
+        face.draw(fb, name_x, r.y + rp(3) + (rp(24) - face.height) / 2, &ellipsized(face, &n.name, room), overflow::LINK);
         if !selected {
             continue;
         }
@@ -670,15 +649,15 @@ fn paint_wifi(fb: &mut Framebuffer, l: &NetworkLayout, w: &WifiLayout, wifi: &[I
         if !n.connected {
             let a = w.auto;
             let look = 3 * usize::from(s.auto) + match s.auto_press { Press::Normal => 0, Press::Hot => 1, Press::Pressed => 2 };
-            let check = crate::luna::icon_of(CHECK_PIC[size(CHECK[i])][look].bytes(), CHECK[i]);
-            fb.draw_icon(&check, a.x, a.y + (a.h - CHECK[i]) / 2);
-            font.draw(fb, a.x + CHECK[i] + rp(i, 3), a.y + (a.h - font.height) / 2, AUTO, INK);
+            let check = crate::luna::icon_of(CHECK_PIC[look].bytes(), CHECK);
+            fb.draw_icon(&check, a.x, a.y + (a.h - CHECK) / 2);
+            font.draw(fb, a.x + CHECK + rp(3), a.y + (a.h - font.height) / 2, AUTO, INK);
         }
         let b = w.button;
         let look = match s.button { Press::Hot => 0, Press::Pressed => 1, Press::Normal => 2 };
-        draw_stretched(fb, BUTTON_PIC[i][look].bytes(), BUTTON[i], b);
+        draw_stretched(fb, BUTTON_PIC[look].bytes(), BUTTON, b);
         let label = if n.connected { DISCONNECT } else { CONNECT };
-        font.draw(fb, b.x + (b.w - font.measure(label)) / 2, b.y + rp(i, 4), label, INK);
+        font.draw(fb, b.x + (b.w - font.measure(label)) / 2, b.y + rp(4), label, INK);
     }
 }
 
@@ -728,12 +707,13 @@ mod tests {
         assert_eq!(list_read(&rows, (false, false), Some(0), &rows[1..], (true, false)), (true, None), "gone: no selection");
     }
 
-    const DPIS: [Dpi; 5] = [Dpi::P100, Dpi::P125, Dpi::P150, Dpi::P175, Dpi::P200];
+    // (100% only since 2026-12-15: Windows 7's per-size layouts went; the 100% column stays.)
+    const DPIS: [Dpi; 1] = [Dpi::P100];
 
-    /// The faces Windows 7 drew with one network (inside DWM's frame): their size and band.
+    /// The face Windows 7 drew with one network (inside DWM's frame): its size and band.
     #[test]
     fn the_flyout_is_laid_out_as_windows_7s() {
-        let faces = [(264, 114, 73), (331, 154, 100), (397, 177, 112), (464, 210, 132), (530, 232, 146)];
+        let faces = [(264, 114, 73)];
         for (dpi, (w, h, band)) in DPIS.into_iter().zip(faces) {
             let e = flyout::border(dpi);
             let l = layout(dpi, e, 1, None, i32::MAX);
@@ -757,15 +737,14 @@ mod tests {
         Some(WifiList { networks, selected, ..WifiList::default() })
     }
 
-    /// The Wi-Fi list's heights from van.dll's markup (the capture agent's table): the adapter's
-    /// entry 32 / 41 / 51 / 60 / 66, a row 30 / 40 / 46 / 58 / 60, the selected one 62 / 82 / 97 /
-    /// 118 / 126; the Connect button 69 / 84 / 101 / 119 / 137 by 23 / 30 / 37 / 44 / 48.
+    /// The Wi-Fi list's heights from van.dll's markup at 100%: the adapter's entry 32, a row 30, the
+    /// selected one 62; the Connect button 69 by 23.
     #[test]
     fn the_wifi_list_follows_van_dlls_markup() {
-        let entries = [32, 41, 51, 60, 66];
-        let rows = [30, 40, 46, 58, 60];
-        let opened = [62, 82, 97, 118, 126];
-        let buttons = [(69, 23), (84, 30), (101, 37), (119, 44), (137, 48)];
+        let entries = [32];
+        let rows = [30];
+        let opened = [62];
+        let buttons = [(69, 23)];
         let three = [net("A", true), net("B", false), net("C", false)];
         for (k, dpi) in DPIS.into_iter().enumerate() {
             let base = layout(dpi, 0, 1, None, i32::MAX).height;
@@ -784,10 +763,14 @@ mod tests {
         assert_eq!(part_at(&l, w.auto.x + 2, w.auto.y + 2), Some(Part::AutoConnect));
         assert_eq!(part_at(&l, 5, wifi_row(&l, &w, 2).y + 5), Some(Part::Wifi(2)));
         assert_eq!(part_at(&l, 5, w.top + 5), Some(Part::Adapter), "the adapter's entry");
-        // The room: as many networks as fit, the opened one dropped with its row.
+        // The room: as many networks as fit; the selected one always among them, opened, its rows
+        // starting later when it would be dropped (an outside review of 2026-12-16).
         let room = layout(Dpi::P100, 0, 1, list(&three[..2], None), i32::MAX).height;
         assert_eq!(layout(Dpi::P100, 0, 1, list(&three, None), room).wifi.unwrap().shown, 2);
-        assert_eq!(layout(Dpi::P100, 0, 1, list(&three, Some(2)), room).wifi.unwrap().selected, None);
+        let l = layout(Dpi::P100, 0, 1, list(&three, Some(2)), room);
+        let w = l.wifi.unwrap();
+        assert_eq!((w.selected, shown_rows(&w)), (Some(2), 2..3));
+        assert_eq!(part_at(&l, w.button.x + 2, w.button.y + 2), Some(Part::Connect));
     }
 
     /// Folded, only the adapter's entry stays (the selection put away); the radio off, the entry
@@ -795,7 +778,7 @@ mod tests {
     #[test]
     fn the_adapter_folds_its_list_away() {
         let three = [net("A", true), net("B", false), net("C", false)];
-        let entries = [32, 41, 51, 60, 66];
+        let entries = [32];
         for (k, dpi) in DPIS.into_iter().enumerate() {
             let base = layout(dpi, 0, 1, None, i32::MAX).height;
             let folded = WifiList { networks: &three, selected: Some(1), folded: true, radio_off: false, denied: false };
@@ -807,7 +790,7 @@ mod tests {
             let l = layout(dpi, 0, 1, Some(off), i32::MAX);
             let t = dpi.letters(false).height;
             let r = l.wifi.unwrap().turn_on.unwrap();
-            assert_eq!(l.height, base + entries[k] + 2 * t + 2 * rp(k, 8) + rp(k, 4), "{dpi:?}: radio off");
+            assert_eq!(l.height, base + entries[k] + 2 * t + 2 * rp(8) + rp(4), "{dpi:?}: radio off");
             assert_eq!(part_at(&l, r.x + 2, r.y + 2), Some(Part::TurnOn));
             assert_eq!(layout(dpi, 0, 1, Some(WifiList { folded: true, ..off }), i32::MAX).height, base + entries[k]);
             // Location access denied: the same two lines, the second the link to Windows' list.

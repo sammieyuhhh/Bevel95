@@ -2,10 +2,11 @@
 //! at every size since 2026-12-12). Under Windows 7 Basic, as in every other look, the bar does what it did before
 //! the series came (the person's rule: Basic 7 as on main). The accepted exceptions under Basic are
 //! file search in the Start menu's box, the account's own picture, the user tile's click (none of
-//! them here) and the running button's title tooltip (`tooltip`, `SevenTip::Running`: Windows 7
-//! without Aero showed it; the person, 2026-12-12). Each decision is kept apart so that the tests
-//! can show it falls back to main's under Basic; every caller passes `aero` as `App::aero_glass()`
-//! gives it, never `seven_aero` alone.
+//! them here), the running button's title tooltip (`tooltip`, `SevenTip::Running`: Windows 7
+//! without Aero showed it; the person, 2026-12-12) and the volume flyout (`seven_volume_flyout`:
+//! Windows 7 Basic showed the same flyout with a plain frame; the person, 2026-12-16, "never another
+//! look's dress"). Each decision is kept apart so that the tests can show it falls back to main's
+//! under Basic; every caller passes `aero` as `App::aero_glass()` gives it, never `seven_aero` alone.
 
 use bevel_core::paint::PointerPart;
 
@@ -88,6 +89,13 @@ pub fn seven_speaker_and_network(aero: bool) -> bool {
     aero
 }
 
+/// Windows 7's volume flyout at a click on the speaker: under the 7 style (`seven`), Aero and Basic
+/// alike (the fifth accepted exception: Basic's flyout has its plain one-pixel frame,
+/// `seven::volume::paint`); the 2000 control was another look's dress there.
+pub fn seven_volume_flyout(seven: bool) -> bool {
+    seven
+}
+
 /// Dragging the bar's slots into another order (kept in seven-order.txt), the order applied, and the
 /// slots sliding when a pinned one goes: under Aero. Under Basic, as main: no dragging of Windows
 /// 7's slots, the order as main made it.
@@ -165,7 +173,7 @@ mod tests {
     fn the_accepted_exceptions_under_basic() {
         let module = include_str!("aero_only.rs");
         let head = &module[..module.find("use bevel_core").unwrap()].replace("\n//!", "");
-        for accepted in ["file search in the Start menu's box", "the account's own picture", "the user tile's click", "the running button's title tooltip"] {
+        for accepted in ["file search in the Start menu's box", "the account's own picture", "the user tile's click", "the running button's title tooltip", "the volume flyout"] {
             assert!(head.contains(accepted), "the module's head names {accepted:?}");
         }
         // The only one decided in this module: a running button's tooltip under Basic.

@@ -280,7 +280,10 @@ fn bounds<F: Form>(form: &F, dy: i32) -> bevel_core::fb::Rect {
     let (w, h) = form.size();
     let own = bevel_core::fb::Rect::new(0, -dy, w, h + dy);
     let Some(d) = form.drop_rect() else { return own };
-    let (x0, y0) = (d.x.min(0), d.y.min(0));
+    // XP's frame's rows above the form stay in the window while a list is open (GitHub issue 68:
+    // without them the frame's parts were laid above the picture's top and the bar ended at once
+    // on Run's list under the XP style above size 1).
+    let (x0, y0) = (d.x.min(0), d.y.min(-dy));
     let (x1, y1) = (d.right().max(w), d.bottom().max(h));
     bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0)
 }

@@ -81,6 +81,18 @@ fn picture(app: &crate::bar::App, text: &str, bar_tip: bool) -> (Framebuffer, Ve
             let behind = fb.pixels.first().copied().unwrap_or(0xFF00_0000);
             bevel_core::seven::popup::tooltip_paint_vista(fb, text, behind);
         };
+        // Above size 1 drawn from Vista's own master (2026-12-15, `vista_drawn = upscaled`): its
+        // rounded corners' fractional coverage as each pixel's share.
+        if app.vista_upscaled_now() {
+            use bevel_core::seven4::popup as hd;
+            let mut small = Framebuffer::new(w, h, 0xFFFF_FFFF);
+            let ((), rec) = hd::record(|| paint(&mut small));
+            if let Some(rec) = rec
+                && let (pic, Some(shares)) = hd::upscale(&rec, app.scale, app.vista_letters(), &[])
+            {
+                return (pic, shares);
+            }
+        }
         let shape: Vec<u8> = crate::layered::coverage_of(w, h, paint).into_iter().map(|c| if c == 0 { 0 } else { 255 }).collect();
         let mut fb = Framebuffer::new(w, h, 0xFFFF_FFFF);
         paint(&mut fb);
@@ -95,18 +107,32 @@ fn picture(app: &crate::bar::App, text: &str, bar_tip: bool) -> (Framebuffer, Ve
         }
         return (fb, shape);
     }
-    if let Some(dpi) = app.seven_menu_dpi() {
+    if app.seven_style() {
+        let dpi = bevel_core::seven::Dpi::P100;
         use bevel_core::seven::popup::{bar_tooltip_size, tooltip_size};
         let (w, h) = if bar_tip { bar_tooltip_size(dpi, text) } else { tooltip_size(dpi, text) };
         let paint = |fb: &mut Framebuffer| {
             let behind = fb.pixels.first().copied().unwrap_or(0xFF00_0000);
             bevel_core::seven::popup::tooltip_paint(fb, dpi, text, behind);
         };
+        let factor = app.bar_scale();
+        // Above size 1 drawn from its master (2026-12-15, stage 4): the 1x painting's record drawn
+        // anew at the size, its rounded corners' fractional coverage as each pixel's share.
+        if app.seven_upscaled_now() && factor.quarters() > 4 {
+            use bevel_core::seven4::{bar::Letters, popup as hd};
+            let mut small = Framebuffer::new(w, h, 0xFFFF_FFFF);
+            let ((), rec) = hd::record(|| paint(&mut small));
+            let letters = if app.seven_smooth_letters { Letters::Smooth } else { Letters::Original };
+            if let Some(rec) = rec
+                && let (pic, Some(shares)) = hd::upscale(&rec, factor, letters, &[])
+            {
+                return (pic, shares);
+            }
+        }
         let shape: Vec<u8> = crate::layered::coverage_of(w, h, paint).into_iter().map(|c| if c == 0 { 0 } else { 255 }).collect();
         let mut fb = Framebuffer::new(w, h, 0xFFFF_FFFF);
         paint(&mut fb);
         // Above 2 (2026-12-08): the measured size's tooltip enlarged, its shape with it.
-        let factor = app.seven_factor();
         if factor.quarters() > 4 {
             let big = factor.enlarge(&fb);
             let big_shape = (0..big.height)

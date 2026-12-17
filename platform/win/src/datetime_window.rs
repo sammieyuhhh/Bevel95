@@ -7,6 +7,7 @@
 //! changed, so no administrator prompt and nothing else on the PC notices.
 
 use bevel_core::datetime::{self, DateTime, DateTimeWindow, Moment, Part};
+use bevel_core::seven::framed::SevenFramed;
 use bevel_core::timezone;
 
 use crate::bar::{self, with_app};
@@ -19,17 +20,18 @@ use crate::zones;
 /// The timer that lets the page's clock run (a few times a second, so it turns over on time).
 const TICK: usize = 2;
 
-/// The window, while it is open (one at a time).
+/// The window, while it is open (one at a time); under the 7 style in Windows 7's frame and dialog
+/// look (`kit::seven_glass`).
 pub struct DateTimeHost {
-    form: DateTimeWindow,
+    form: SevenFramed<DateTimeWindow>,
 }
 
 impl Hosted for DateTimeHost {
-    type F = DateTimeWindow;
-    fn form(&self) -> &DateTimeWindow {
+    type F = SevenFramed<DateTimeWindow>;
+    fn form(&self) -> &SevenFramed<DateTimeWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut DateTimeWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<DateTimeWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -53,12 +55,23 @@ impl Hosted for DateTimeHost {
     }
 }
 
-/// Opens the window (or brings it forward if it is already open).
+/// Opens the window (or brings it forward if it is already open); under the 7 style Windows 7's own
+/// Date and Time (`seven_datetime_window`, 2026-12-16), whose Change buttons open this one.
 pub fn open() {
     // While the welcome is open it alone decides the settings (W4): it comes forward instead.
     if crate::welcome_window::in_the_way() {
         return;
     }
+    // Under Vista (2026-12-16) Windows' own date and time settings: Vista's own Date and Time is not
+    // built, and 2000's pages would be another look's dress (`bevel_core::dress`).
+    match crate::windows_own::dress(bevel_core::dress::Window::DateTime) {
+        bevel_core::dress::Dress::Becomes(_) => crate::seven_datetime_window::open(),
+        bevel_core::dress::Dress::WindowsOwn(address) => crate::windows_own::open(address),
+        _ => open_classic(),
+    }
+}
+
+fn open_classic() {
     if let Some(hwnd) = kit::hwnd::<DateTimeHost>() {
         take_focus(hwnd);
         return;
@@ -82,7 +95,9 @@ pub fn open() {
         })
         .unwrap_or((0, 0))
     };
-    if kit::open(DateTimeHost { form }, place).is_some() {
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    if kit::open_framed(DateTimeHost { form: SevenFramed::new(form, seven) }, framed, place).is_some() {
         log("opened Date/Time Properties");
     }
 }

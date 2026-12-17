@@ -5,22 +5,24 @@
 //! browser and leaves the window open; nothing else in Bevel95 ever asks for it.
 
 use bevel_core::about::{AboutWindow, Part, SupportAsks};
+use bevel_core::seven::framed::SevenFramed;
 
 use crate::bar::with_app;
 use crate::kit::{self, Hosted};
 use crate::log::log;
 use crate::util::take_focus;
 
+/// (Under the 7 style in Windows 7's frame and dialog look: `kit::seven_glass`.)
 pub struct AboutHost {
-    form: AboutWindow,
+    form: SevenFramed<AboutWindow>,
 }
 
 impl Hosted for AboutHost {
-    type F = AboutWindow;
-    fn form(&self) -> &AboutWindow {
+    type F = SevenFramed<AboutWindow>;
+    fn form(&self) -> &SevenFramed<AboutWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut AboutWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<AboutWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -71,7 +73,9 @@ pub fn open() {
     // "Version <x> is available." while the check knows a newer version (brief 125).
     form.set_newer(crate::update_check::newer());
     let place = |w: i32, h: i32| (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2);
-    if kit::open(AboutHost { form }, place).is_some() {
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    if kit::open_framed(AboutHost { form: SevenFramed::new(form, seven) }, framed, place).is_some() {
         log("opened About Bevel95");
     }
 }

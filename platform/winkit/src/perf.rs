@@ -38,6 +38,10 @@ pub enum Metric {
     BarLayout,
     BarPaint,
     BarPresent,
+    /// The 7 bar drawn from its masters at the size (within BarPresent).
+    BarUpscale,
+    /// The bar's picture copied to its window (within BarPresent).
+    BarBlit,
     Refresh,
     StartOpen,
     Labels,

@@ -91,11 +91,8 @@ pub struct Bar {
     pub seven_launch: Option<(usize, u8)>,
     /// Windows 7's bar style: each task's flashing (by the index into `tasks`).
     pub task_flash: Vec<Option<crate::seven::Flash>>,
-    /// The scale Windows 7's bar is drawn for in the screen's own pixels (brief 116, step 5: at
-    /// Bevel95's sizes 1.25, 1.5 and 2 under the 7 style, not enlarged); 100% everywhere else.
+    /// The 7 bar's measures (96 DPI: every size is them times the size).
     pub seven_dpi: crate::seven::Dpi,
-    /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (brief 120, step 4).
-    pub seven_thick: bool,
     /// Under the 7 style's Aero look: the glass behind the bar, the bar's size
     /// (`seven::glass::glass`). None: Windows 7 Basic.
     pub seven_glass: Option<crate::fb::Framebuffer>,
@@ -732,6 +729,8 @@ pub struct Menu {
     /// Windows 7's Start menu while it searches (`seven::search`): the text typed and the results;
     /// its result entries stand where the programs stood (kept in `seven_saved`).
     pub seven_search: Option<Box<crate::seven::search::Search>>,
+    /// Windows 7's Start menu: its search box's caret (2026-12-16; `seven_start::set_caret`, `blink`).
+    pub seven_caret: crate::seven::search::Caret,
     /// The scale Windows 7's popup menus and list are drawn at (`MenuStyle::SevenPopup`, `SevenList`).
     pub seven_dpi: Option<crate::seven::Dpi>,
     /// Under the Vista style (2026-12-09): a `SevenPopup` or `SevenList` menu in Vista's pictures
@@ -1264,6 +1263,7 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         seven_list: None,
         seven_saved: Vec::new(),
         seven_search: None,
+        seven_caret: Default::default(),
         seven_dpi: menu.seven_dpi,
         vista: menu.vista,
         open_child: None,

@@ -90,6 +90,8 @@ pub enum Spot {
     Header(usize),
     Row(usize, usize),
     More,
+    /// Vista's "Search the Internet" under "See all results" (`vista_start::search_layout`).
+    Internet,
 }
 
 /// The results laid out: every spot with its box (header boxes are those the keys light), each
@@ -103,7 +105,7 @@ pub struct Layout {
 }
 
 /// The lengths at 100% (`Geo::top` and the window's height aside), measured on the VM.
-mod at100 {
+pub(crate) mod at100 {
     /// The first header's block starts this far down the menu (the pane's top is 9).
     pub const LIST_TOP: i32 = 15;
     /// A header's block (4 rows above its box, 1 below), its box, its line's row in the box, its
@@ -143,8 +145,9 @@ mod at100 {
     pub const MORE_CAPS: i32 = 5;
 }
 
-fn s(g: &Geo, v: i32) -> i32 {
-    v * g.dpi.quarters() / 4
+/// A measured length (96 DPI: every size is the 100% layout times the size).
+fn s(_g: &Geo, v: i32) -> i32 {
+    v
 }
 
 /// The letters' colours: a row's (black), a header's and "See more results"' (the darkest pixels
@@ -155,6 +158,125 @@ pub const MORE_TEXT: u32 = 0xFF02_1571;
 pub const LINE: u32 = 0xFFE5_E5E5;
 /// The typed text and the caret (black).
 pub const BOX_TEXT: u32 = 0xFF00_0000;
+
+/// The typed text's pen starts this far right of the box's left edge (its 1-pixel border; measured:
+/// a typed "c" on the VM), and so does the caret in an empty box.
+pub const TEXT_IN: i32 = 6;
+
+/// The longest text the box takes (PROVISIONAL: MAX_PATH's characters).
+pub const MOST_CHARS: usize = 259;
+
+/// The search box's caret (2026-12-16, the person's report "Clicking in the search bar does nothing
+/// before typing"): where it stands, counted in the typed text's characters (past the text's end: at
+/// its end), and whether it shows just now. Windows 7's box has the keyboard and its caret blinks as
+/// soon as the menu opens; `shown` is false between blinks, and by default (a menu as the stored
+/// captures caught it: every one of them, the four of 7's Start menu at rest and searching, Basic and
+/// Aero, shows no caret, the blink being off at that moment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    pub at: usize,
+    pub shown: bool,
+}
+
+impl Default for Caret {
+    fn default() -> Caret {
+        Caret { at: usize::MAX, shown: false }
+    }
+}
+
+/// A key's change to the box (an edit box's: Windows 7's search box is one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// A character typed at the caret (none past `MOST_CHARS`).
+    Type(char),
+    /// Backspace: the character before the caret.
+    Back,
+    /// Delete: the character after the caret.
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+}
+
+/// `text` and the caret's place `at` after `e` (the caret past the text's end counts as at it).
+pub fn edit(text: &str, at: usize, e: Edit) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let at = at.min(n);
+    let at = match e {
+        Edit::Type(c) if n < MOST_CHARS => {
+            chars.insert(at, c);
+            at + 1
+        }
+        Edit::Back if at > 0 => {
+            chars.remove(at - 1);
+            at - 1
+        }
+        Edit::Delete if at < n => {
+            chars.remove(at);
+            at
+        }
+        Edit::Left => at.saturating_sub(1),
+        Edit::Right => (at + 1).min(n),
+        Edit::Home => 0,
+        Edit::End => n,
+        Edit::Type(_) | Edit::Back | Edit::Delete => at,
+    };
+    (chars.into_iter().collect(), at)
+}
+
+/// What Esc does in the 7 Start menu (Windows 7): with text in the box it clears it (the menu
+/// itself again, still open); with the box empty it closes the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escape {
+    Clear,
+    Close,
+}
+
+pub fn escape(text: &str) -> Escape {
+    if text.is_empty() { Escape::Close } else { Escape::Clear }
+}
+
+/// What the box shows of `text` with the caret at `at`, in `room` 1x pixels of `font`: from
+/// character `first`, as much as fits. A text longer than the box shows its end (as an edit box keeps
+/// its caret in sight after typing), unless the caret stands before that: then the shown part starts
+/// at the caret.
+pub fn box_view<'a>(font: &Font, text: &'a str, at: usize, room: i32) -> (usize, &'a str) {
+    let starts: Vec<usize> = text.char_indices().map(|(b, _)| b).chain(std::iter::once(text.len())).collect();
+    let n = starts.len() - 1;
+    let at = at.min(n);
+    let mut first = 0;
+    while first < n && font.measure(&text[starts[first]..]) > room {
+        first += 1;
+    }
+    if at >= first {
+        return (first, &text[starts[first]..]);
+    }
+    let mut end = at;
+    while end < n && font.measure(&text[starts[at]..starts[end + 1]]) <= room {
+        end += 1;
+    }
+    (at, &text[starts[at]..starts[end]])
+}
+
+/// The 1x column of every place between the characters of `shown` drawn from column `x` (the
+/// caret's places: before the first character, after each).
+pub fn stops(font: &Font, x: i32, shown: &str) -> Vec<i32> {
+    std::iter::once(x).chain(shown.char_indices().map(|(b, c)| x + font.measure(&shown[..b + c.len_utf8()]))).collect()
+}
+
+/// The place of `stops` nearest column `x`: a click puts the caret at the nearer edge of the
+/// character it falls on, as an edit box does (half way: the later place).
+pub fn nearest(stops: &[i32], x: i32) -> usize {
+    (0..stops.len()).min_by_key(|&k| ((stops[k] - x).abs(), std::cmp::Reverse(k))).unwrap_or(0)
+}
+
+/// The caret's 1x rectangle at column `x` of the box `b` (its 1-pixel border): one pixel wide, from 3
+/// below the box's top to 4 above its bottom.
+pub fn caret_rect(b: Rect, x: i32) -> Rect {
+    Rect::new(x, b.y + 3, 1, b.h - 7)
+}
 
 pub const MORE: &str = "See more results";
 
@@ -213,22 +335,21 @@ pub fn layout(g: &Geo, h: i32, search: &Search) -> Layout {
         y += header;
         for i in 0..n {
             let r = Rect::new(s(g, ROW_X), y, g.width - s(g, ROW_X) - s(g, ROW_RIGHT), s(g, ROW_BOX));
-            out.icons.push(Rect::new(r.x + s(g, ROW_ICON.0), r.y + s(g, ROW_ICON.1), g.dpi.quarters() * 4, g.dpi.quarters() * 4));
+            out.icons.push(Rect::new(r.x + s(g, ROW_ICON.0), r.y + s(g, ROW_ICON.1), 16, 16));
             out.spots.push((Spot::Row(k, i), r));
             y += row;
         }
     }
     out.spots.push((Spot::More, more));
-    // Where the magnifier stood (`menu::paint_search_box`: 20, 24, 29 in from the ring's right,
-    // 5, 9, 14, 20, 27 below its top); PROVISIONAL past 100%: the 100% picture.
+    // Where the magnifier stood (`menu::paint_search_box`: 20 in from the ring's right, 5 below its
+    // top).
     let b = search_box(g, h);
-    let at = |t: [i32; 5]| t[(g.dpi.quarters() - 4).clamp(0, 4) as usize];
-    out.clear = Rect::new(b.x + b.w - at([20, 24, 29, 29, 29]), b.y - 1 + at([5, 9, 14, 20, 27]), CLEAR.w, CLEAR.h);
+    out.clear = Rect::new(b.x + b.w - 20, b.y - 1 + 5, CLEAR.w, CLEAR.h);
     out
 }
 
 /// The search box (its 1-pixel border), as `menu::layout` places it.
-fn search_box(g: &Geo, h: i32) -> Rect {
+pub(crate) fn search_box(g: &Geo, h: i32) -> Rect {
     Rect::new(21, h - g.band_h + 12, g.pane_w - 28, g.box_h)
 }
 
@@ -244,6 +365,7 @@ pub enum Chosen {
     Header(Kind),
     Row(Kind, String),
     More,
+    Internet,
 }
 
 /// What spot `at` of `l` (laid out for `s`) stands for.
@@ -255,6 +377,7 @@ pub fn chosen(s: &Search, l: &Layout, at: usize) -> Option<Chosen> {
             Chosen::Row(group.kind, group.hits.get(j)?.target.clone())
         }
         Spot::More => Chosen::More,
+        Spot::Internet => Chosen::Internet,
     })
 }
 
@@ -296,18 +419,18 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
     let frame = 9;
     let p = if y < band_top || (x >= g.width - frame && y < h - frame) {
         let m = if a { (13, 13, 13, 0) } else { (13, 13, 11, 0) };
-        let sy = if y < band_top { sm::row_t(y - g.top, band_top - g.top, pane.h, m.2, m.3, g.thick) } else { pane.h - 1 };
-        pane.px(sm::col_t(x, g.width, pane.w, m.0, m.1, g.thick), sy)
+        let sy = if y < band_top { sm::row_of(y - g.top, band_top - g.top, pane.h, m.2, m.3) } else { pane.h - 1 };
+        pane.px(sm::col_of(x, g.width, pane.w, m.0, m.1), sy)
     } else {
         let m = if a { (24, 21, 23, 29) } else { (23, 21, 23, 29) };
-        let sx = if x < g.left_w { sm::col_t(x, g.left_w, band.w, m.0, m.1, g.thick) } else { band.w - 1 };
-        band.px(sx, sm::row_t(y - band_top, g.band_h, band.h, m.2, m.3, g.thick))
+        let sx = if x < g.left_w { sm::col_of(x, g.left_w, band.w, m.0, m.1) } else { band.w - 1 };
+        band.px(sx, sm::row_of(y - band_top, g.band_h, band.h, m.2, m.3))
     };
     if !a && p >> 24 < 255 { 0 } else { p }
 }
 
 /// `text` cut to `w` pixels with "..." at its end, as DT_END_ELLIPSIS.
-fn ellipsized(font: &Font, text: &str, w: i32) -> String {
+pub(crate) fn ellipsized(font: &Font, text: &str, w: i32) -> String {
     if font.measure(text) <= w {
         return text.to_string();
     }
@@ -325,8 +448,8 @@ fn caps_at(fb: &mut Framebuffer, font: &Font, x: i32, caps: i32, text: &str, col
 }
 
 /// The header's letters (Segoe UI 12 pt; PROVISIONAL: the stored size not above it).
-pub fn header_font(g: &Geo) -> &'static Font {
-    crate::text::segoe(4 * g.dpi.quarters(), false)
+pub fn header_font(_g: &Geo) -> &'static Font {
+    crate::text::segoe(16, false)
 }
 
 /// Paints the results over the pane (`part_at` already laid): the chosen spot `hot` (a row or "See
@@ -345,7 +468,7 @@ pub fn paint(fb: &mut Framebuffer, g: &Geo, search: &Search, l: &Layout, hot: Op
             _ => Some(sm::LIST_HOT),
         };
         if let Some(pic) = pic {
-            sm::nine(fb, pic, 0, *r, (3, 3, 3, 3), g.thick);
+            sm::nine(fb, pic, 0, *r, (3, 3, 3, 3));
         }
     }
     let mut icons = l.icons.iter();
@@ -377,24 +500,33 @@ pub fn paint(fb: &mut Framebuffer, g: &Geo, search: &Search, l: &Layout, hot: Op
                 sm::at_size(fb, MORE_ICON, 0, r.x + s(g, MORE_ICON_AT.0), r.y + s(g, MORE_ICON_AT.1));
                 caps_at(fb, font, r.x + s(g, MORE_TEXT_X), r.y + s(g, MORE_CAPS), MORE, MORE_TEXT);
             }
+            // (Vista's only: never laid out for 7)
+            Spot::Internet => {}
         }
     }
 }
 
-/// The typed text in the search box `b` (in place of the hint, at the hint's baseline `base_y`),
-/// the caret after it, and the clear button where the magnifier stood.
-/// A text longer than the box shows its end, as an edit box keeps its caret in sight.
-pub fn paint_box(fb: &mut Framebuffer, g: &Geo, b: Rect, base_y: i32, text: &str, l: &Layout) {
+/// The shown part of the typed text in the search box `b` (`box_view`): its first character, the
+/// part, and the 1x column its pen starts at.
+pub fn box_line<'a>(g: &Geo, b: Rect, text: &'a str, at: usize, l: &Layout) -> (usize, &'a str, i32) {
     let font = g.dpi.letters(false);
-    let x = b.x + 6 * g.dpi.quarters() / 4;
-    let room = l.clear.x - x - 2;
-    let mut shown = text;
-    while font.measure(shown) > room && !shown.is_empty() {
-        let next = shown.chars().next().map_or(0, char::len_utf8);
-        shown = &shown[next..];
+    let x = b.x + TEXT_IN;
+    let (first, shown) = box_view(font, text, at, l.clear.x - x - 2);
+    (first, shown, x)
+}
+
+/// The typed text in the search box `b` (in place of the hint, at the hint's baseline `base_y`),
+/// the caret where it stands (while it shows), and the clear button where the magnifier stood.
+pub fn paint_box(fb: &mut Framebuffer, g: &Geo, b: Rect, base_y: i32, text: &str, caret: Caret, l: &Layout) {
+    let font = g.dpi.letters(false);
+    let (first, shown, x) = box_line(g, b, text, caret.at, l);
+    font.draw(fb, x, base_y, shown, BOX_TEXT);
+    if caret.shown {
+        let places = stops(font, x, shown);
+        let k = caret.at.min(text.chars().count()).saturating_sub(first).min(places.len() - 1);
+        let r = caret_rect(b, places[k]);
+        fb.vline(r.x, r.y, r.h, BOX_TEXT);
     }
-    let end = x + font.draw(fb, x, base_y, shown, BOX_TEXT);
-    fb.vline(end, b.y + 3 * g.dpi.quarters() / 4, b.h - 7 * g.dpi.quarters() / 4, BOX_TEXT);
     let c = l.clear;
     for y in 0..CLEAR.h {
         for x in 0..CLEAR.w {

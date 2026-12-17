@@ -94,26 +94,24 @@ pub enum Item {
     Search,
     User,
     Right(Right),
-    /// Shut down and its arrow (7); Vista's power button.
+    /// 7's Shut down button; Vista's power button.
     ShutDown,
-    /// Vista's lock button and its arrow button (the power menu).
+    /// Vista's lock button.
     Lock,
+    /// The arrow beside them: 7's Shut down options, Vista's power menu (a submenu).
     PowerMenu,
 }
 
 /// The mark of the search box chosen by the keys (PROVISIONAL: no picture exists).
 pub const HOT_FRAME: u32 = 0xFF7D_A2CE;
 
-/// A 7 Start menu's shape (`Menu::seven`): the scale in quarters, its height, how many of the
-/// right column's lines it keeps, and whether the user tile shows.
+/// A 7 Start menu's shape (`Menu::seven`): its height (96 DPI), how many of the right column's
+/// lines it keeps, and whether the user tile shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
-    pub quarters: i32,
     pub height: i32,
     pub right: usize,
     pub tile: bool,
-    /// Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
-    pub thick: bool,
     /// Windows Vista's menu (`vista_menu`), with or without Games.
     pub vista: bool,
     pub games: bool,
@@ -123,7 +121,7 @@ pub struct Shape {
 
 impl Shape {
     fn dpi(self) -> Dpi {
-        Dpi::from_quarters(self.quarters).unwrap_or_default()
+        Dpi::P100
     }
 }
 
@@ -137,14 +135,14 @@ fn right_list() -> Vec<RightEntry> {
 /// its bottom (`seven::menu::fit`); All Programs, the search box and Shut down always stay.
 pub fn fit(dpi: Dpi, programs: usize, max_h: i32) -> (Shape, usize) {
     let (height, p, right, tile) = sm::fit(dpi, programs, &right_list(), max_h);
-    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false, vista: false, games: false, aero: false }, p)
+    (Shape { height, right, tile, vista: false, games: false, aero: false }, p)
 }
 
 /// Windows Vista's menu's shape and how many programs it keeps in a room `max_h` rows high (at
 /// 100%: the Vista style enlarges it whole), with or without Games (`vista_start::fit`).
 pub fn vista_fit(programs: usize, max_h: i32, games: bool) -> (Shape, usize) {
     let (height, p, right, tile) = crate::vista_start::fit(programs, &as_entries(&vista_right(games)), max_h);
-    (Shape { quarters: 4, height, right, tile, thick: false, vista: true, games, aero: false }, p)
+    (Shape { height, right, tile, vista: true, games, aero: false }, p)
 }
 
 /// Windows Vista's Start menu (2026-12-09) for the Windows user `user` and the programs started
@@ -180,12 +178,15 @@ pub enum VistaPower {
     Lock,
     Restart,
     Sleep,
+    /// Only where the PC can hibernate (`seven_power_menu`, `vista_power_menu`).
+    Hibernate,
     ShutDown,
 }
 
 /// Vista's power menu (the capture `vista-sm-arrow-menu`: Switch User, Log Off, Lock | Restart |
-/// Sleep, Hibernate, Shut Down), without Hibernate, which Bevel95 has no command for.
-const VISTA_POWER: [Option<(VistaPower, &str)>; 8] = [
+/// Sleep, Hibernate, Shut Down). Hibernate only where the PC can hibernate (since 2026-12-16, as
+/// under 7: Vista too left it out where the PC could not).
+const VISTA_POWER: [Option<(VistaPower, &str)>; 9] = [
     Some((VistaPower::SwitchUser, "Switch &User")),
     Some((VistaPower::LogOff, "&Log Off")),
     Some((VistaPower::Lock, "L&ock")),
@@ -193,17 +194,53 @@ const VISTA_POWER: [Option<(VistaPower, &str)>; 8] = [
     Some((VistaPower::Restart, "&Restart")),
     None,
     Some((VistaPower::Sleep, "&Sleep")),
+    Some((VistaPower::Hibernate, "&Hibernate")),
     Some((VistaPower::ShutDown, "Shut &Down")),
 ];
 
-/// The arrow button's menu (a Vista popup menu).
-pub fn vista_power_menu() -> Menu {
-    Menu::new(VISTA_POWER.iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+/// The entries of Vista's power menu on a PC that can hibernate (`hibernate`) or cannot.
+fn vista_power_entries(hibernate: bool) -> Vec<Option<(VistaPower, &'static str)>> {
+    VISTA_POWER.iter().copied().filter(|e| hibernate || !matches!(e, Some((VistaPower::Hibernate, _)))).collect()
 }
 
-/// What entry `index` of `vista_power_menu` does.
-pub fn vista_power_at(index: usize) -> Option<VistaPower> {
-    VISTA_POWER.get(index).copied().flatten().map(|(p, _)| p)
+/// The arrow button's menu (a Vista popup menu), Hibernate in it where the PC can hibernate.
+pub fn vista_power_menu(hibernate: bool) -> Menu {
+    Menu::new(vista_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+}
+
+/// What entry `index` of `vista_power_menu(hibernate)` does.
+pub fn vista_power_at(index: usize, hibernate: bool) -> Option<VistaPower> {
+    vista_power_entries(hibernate).get(index).copied().flatten().map(|(p, _)| p)
+}
+
+/// Windows 7's Shut down options (the arrow beside Shut down; the capture
+/// `win7-truecolor-sm-shutdown-menu`: Switch user, Log off, Lock | Restart | Sleep, Hibernate).
+/// Hibernate only where the PC can hibernate, as Windows 7 showed it (`seven_power_entries`).
+/// Access keys: Windows 7's own (shell32's menu: W, L, O, R, S, H).
+const SEVEN_POWER: [Option<(VistaPower, &str)>; 8] = [
+    Some((VistaPower::SwitchUser, "S&witch user")),
+    Some((VistaPower::LogOff, "&Log off")),
+    Some((VistaPower::Lock, "L&ock")),
+    None,
+    Some((VistaPower::Restart, "&Restart")),
+    None,
+    Some((VistaPower::Sleep, "&Sleep")),
+    Some((VistaPower::Hibernate, "&Hibernate")),
+];
+
+/// The entries of 7's Shut down options on a PC that can hibernate (`hibernate`) or cannot.
+fn seven_power_entries(hibernate: bool) -> Vec<Option<(VistaPower, &'static str)>> {
+    SEVEN_POWER.iter().copied().filter(|e| hibernate || !matches!(e, Some((VistaPower::Hibernate, _)))).collect()
+}
+
+/// The 7 Start menu's Shut down options (a 7 popup menu), Hibernate in it where the PC can hibernate.
+pub fn seven_power_menu(hibernate: bool) -> Menu {
+    Menu::new(seven_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+}
+
+/// What entry `index` of `seven_power_menu(hibernate)` does.
+pub fn seven_power_at(index: usize, hibernate: bool) -> Option<VistaPower> {
+    seven_power_entries(hibernate).get(index).copied().flatten().map(|(p, _)| p)
 }
 
 /// The right column of a menu made by `menu` or `vista_menu`, as made (before trimming).
@@ -227,12 +264,13 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
         });
     }
     entries.push(MenuEntry::item("Shut down", None));
-    entries.push(MenuEntry::item("Shut down options", None));
+    // The arrow: Windows 7's Shut down options (`seven_power_menu`), a submenu as Vista's.
+    entries.push(MenuEntry::submenu("Shut down options", None));
     Menu { entries, user: user.to_string(), seven: Some(shape), ..Menu::default() }
 }
 
 fn shape(menu: &Menu) -> Shape {
-    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false, vista: false, games: false, aero: false })
+    menu.seven.unwrap_or(Shape { height: sm::MEASURED_H, right: RIGHT.len(), tile: true, vista: false, games: false, aero: false })
 }
 
 fn programs_of(menu: &Menu) -> usize {
@@ -262,7 +300,7 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
     if s.vista {
         tail.extend([Some(Item::ShutDown), Some(Item::Lock), Some(Item::PowerMenu)]);
     } else {
-        tail.extend([Some(Item::ShutDown), Some(Item::ShutDown)]);
+        tail.extend([Some(Item::ShutDown), Some(Item::PowerMenu)]);
     }
     tail.get(index - p).copied().flatten()
 }
@@ -306,13 +344,13 @@ fn seven_of(menu: &Menu) -> SevenMenu {
         hot,
         dpi: s.dpi(),
         tile: s.tile,
-        thick: s.thick,
         aero: s.aero,
         list,
         vista,
         arrow_entry,
         search_hint: if vista { "Start Search".into() } else { SevenMenu::default().search_hint },
         search: menu.seven_search.as_deref().cloned(),
+        caret: menu.seven_caret,
         ..SevenMenu::default()
     }
 }
@@ -462,6 +500,9 @@ pub fn live_icon_boxes(menu: &Menu) -> Vec<(usize, Rect)> {
 pub fn search_layout(menu: &Menu) -> Option<search::Layout> {
     let search = menu.seven_search.as_ref()?;
     let seven = seven_of(menu);
+    if seven.vista {
+        return Some(crate::vista_start::search_layout(seven.height, search));
+    }
     let g = sm::layout(&seven, seven.height).geo;
     Some(search::layout(&g, seven.height + g.top, search))
 }
@@ -480,6 +521,12 @@ pub fn set_search(menu: &mut Menu, search: Option<search::Search>) {
                 menu.entries.drain(..p);
             }
             s.pointer = false;
+            // A new text: the caret at its end and showing (an edit shows the caret afresh; the
+            // caller places it where an edit left it: `set_caret`); the same text dealt again (its
+            // files came) leaves the caret as it is.
+            if menu.seven_search.as_deref().is_none_or(|old| old.text != s.text) {
+                menu.seven_caret = search::Caret { at: s.text.chars().count(), shown: true };
+            }
             // The same text dealt again (its files came): the spot chosen stays chosen, by what it
             // stands for, not by its row.
             let kept = menu.seven_search.as_deref().filter(|old| old.text == s.text).and_then(|old| {
@@ -498,8 +545,80 @@ pub fn set_search(menu: &mut Menu, search: Option<search::Search>) {
             let saved = std::mem::take(&mut menu.seven_saved);
             menu.entries.splice(0..p, saved);
             menu.hover = None;
+            menu.seven_caret = search::Caret { at: 0, shown: true };
         }
         (false, None) => {}
+    }
+}
+
+/// The text the 7 Start menu's box holds (empty at rest).
+pub fn box_text(menu: &Menu) -> &str {
+    menu.seven_search.as_deref().map_or("", |s| s.text.as_str())
+}
+
+/// Whether the menu's search box keeps a blinking caret: Windows 7's Start menu and, since
+/// 2026-12-16, Vista's (its box searches in the menu as 7's). Its blink runs only while such a menu is
+/// open (the platform's timer is its window's and goes with it).
+pub fn caret_blinks(menu: &Menu) -> bool {
+    menu.seven.is_some()
+}
+
+/// The caret goes to character `at` of the box's text (at most its end) and shows afresh, as an
+/// edit box's does after a click or a key. Nothing for a menu whose caret does not blink.
+pub fn set_caret(menu: &mut Menu, at: usize) {
+    if caret_blinks(menu) {
+        menu.seven_caret = search::Caret { at: at.min(box_text(menu).chars().count()), shown: true };
+    }
+}
+
+/// One blink: the caret shows or hides.
+pub fn blink(menu: &mut Menu) {
+    if caret_blinks(menu) {
+        menu.seven_caret.shown = !menu.seven_caret.shown;
+    }
+}
+
+/// Whether (x, y), the menu window's 1x pixels, is where a click places the search box's caret: inside
+/// the box (its 1-pixel border included), not on the clear button while the menu searches. Never in
+/// Vista's menu.
+pub fn on_search_box(menu: &Menu, x: i32, y: i32) -> bool {
+    if !caret_blinks(menu) {
+        return false;
+    }
+    let seven = seven_of(menu);
+    let l = sm::layout(&seven, seven.height);
+    l.search_box.contains(x, y) && !search_layout(menu).is_some_and(|s| s.clear.contains(x, y))
+}
+
+/// Where a click at column `x` of the menu's window puts the caret (a character's place in the box's
+/// text): the place nearest it among those of the text as it is DRAWN in the window: the 1x line
+/// enlarged by `scale`, or, drawn sharp from the masters (`sharp`: the letters chosen), the final
+/// line's own places (the caret's place from the final text run, the review of 2026-12-16). An empty
+/// box: its start.
+pub fn caret_at(menu: &Menu, x: i32, scale: crate::scale::Scale, sharp: Option<crate::seven4::bar::Letters>) -> usize {
+    let seven = seven_of(menu);
+    let l = sm::layout(&seven, seven.height);
+    let (first, places) = match sharp {
+        Some(how) if scale.quarters() > 4 => crate::seven4::menu::box_places(&seven, &l, scale, how),
+        _ => {
+            let (first, places) = box_places_1x(&seven, &l);
+            (first, places.into_iter().map(|p| scale.at(p)).collect())
+        }
+    };
+    first + search::nearest(&places, x)
+}
+
+/// The box's caret places at 1x: the first character shown, and the 1x column of every place.
+pub(crate) fn box_places_1x(seven: &SevenMenu, l: &sm::MenuLayout) -> (usize, Vec<i32>) {
+    let b = if seven.vista { crate::vista_start::text_box(l.search_box) } else { l.search_box };
+    match &seven.search {
+        Some(s) => {
+            let g = &l.geo;
+            let results = if seven.vista { crate::vista_start::search_layout(seven.height, s) } else { search::layout(g, seven.height + g.top, s) };
+            let (first, shown, x) = search::box_line(g, b, &s.text, seven.caret.at, &results);
+            (first, search::stops(g.dpi.letters(false), x, shown))
+        }
+        None => (0, vec![b.x + search::TEXT_IN]),
     }
 }
 
@@ -579,6 +698,31 @@ mod tests {
         (0..n).map(|i| (format!("Program {i}"), None)).collect()
     }
 
+    /// 7's Shut down options: Hibernate last, after Sleep, only where the PC can hibernate (the
+    /// capture `win7-truecolor-sm-shutdown-menu`); every entry's index tells what it does.
+    #[test]
+    fn hibernate_follows_sleep_only_where_the_pc_can_hibernate() {
+        let labels = |m: &Menu| m.entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
+        let without = seven_power_menu(false);
+        let with = seven_power_menu(true);
+        assert_eq!(without.entries.len(), 7);
+        assert_eq!(with.entries.len(), 8);
+        assert!(!labels(&without).iter().any(|l| l.contains("Hibernate")));
+        assert_eq!(labels(&with)[7], "&Hibernate");
+        assert_eq!(labels(&with)[6], "&Sleep");
+        assert_eq!(seven_power_at(7, true), Some(VistaPower::Hibernate));
+        assert_eq!(seven_power_at(7, false), None);
+        assert_eq!(seven_power_at(6, false), Some(VistaPower::Sleep));
+        assert_eq!(seven_power_at(3, true), None, "a separator");
+        // Vista's: Hibernate between Sleep and Shut Down (the capture), only where the PC can.
+        assert!((0..8).all(|i| vista_power_at(i, false) != Some(VistaPower::Hibernate)));
+        assert_eq!(vista_power_at(7, false), Some(VistaPower::ShutDown));
+        assert_eq!(vista_power_at(7, true), Some(VistaPower::Hibernate));
+        assert_eq!(vista_power_at(8, true), Some(VistaPower::ShutDown));
+        let vista = labels(&vista_power_menu(true));
+        assert_eq!(vista[6..], ["&Sleep", "&Hibernate", "Shut &Down"]);
+    }
+
     /// Windows 7's switch: the measured cross-fade (within 0.03 of the film's frames), whole at its
     /// end and after; a pixel and its coverage mixed alike.
     #[test]
@@ -619,13 +763,13 @@ mod tests {
         }
     }
 
-    /// Every entry by its place, with and without programs, at every measured scale; the layout
-    /// gives each a place inside the menu, found again by the pointer; separators are none.
+    /// Every entry by its place, with and without programs; the layout gives each a place inside the
+    /// menu, found again by the pointer; separators are none.
     #[test]
     fn every_entry_is_known_and_found() {
         use crate::paint::MenuStyle;
-        for q in 4..=8 {
-            let dpi = Dpi::from_quarters(q).unwrap();
+        {
+            let (q, dpi) = (4, Dpi::P100);
             for n in [0, 3, 9] {
                 let m = menu("User", &names(n), 2000, dpi);
                 let l = layout(&m);
@@ -768,7 +912,8 @@ mod tests {
         // The owner's PC: 476 rows at 100% (room for Windows' ten programs; brief 116).
         let (s, p) = fit(Dpi::P100, 10, 900);
         assert_eq!((s.height, p, s.right, s.tile), (476, 10, 10, true));
-        for dpi in [Dpi::P100, Dpi::P150, Dpi::P200, Dpi::from_quarters(12).unwrap()] {
+        {
+            let dpi = Dpi::P100;
             let mut last = (usize::MAX, usize::MAX);
             for room in [1400, 900, 700, 476, 420, 354, 300, 250] {
                 let (s, p) = fit(dpi, 9, room);

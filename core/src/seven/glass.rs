@@ -154,7 +154,7 @@ pub fn reflect(glass: &mut Framebuffer, x0: i32, y0: i32, screen_w: i32, screen_
 
 /// DWM's reflection at pixel (`x`, `y`) of a `screen_w` x `screen_h` screen, stretched as `reflect`
 /// lays it: the texel's grey and alpha (Aero Peek's sheets lay it whole).
-pub(super) fn reflection_texel(x: i32, y: i32, screen_w: i32, screen_h: i32) -> (u8, u8) {
+pub(crate) fn reflection_texel(x: i32, y: i32, screen_w: i32, screen_h: i32) -> (u8, u8) {
     let nearest = |v: i32, from: i32, to: i32| ((2 * v * to + from) / (2 * from.max(1))).clamp(0, to - 1);
     let i = 2 * (nearest(y, screen_h, REFLECTION_H) * REFLECTION_W + nearest(x, screen_w, REFLECTION_W)) as usize;
     let tex = REFLECTION.bytes();
@@ -239,6 +239,63 @@ pub fn glass(behind: &Framebuffer, x0: i32, y0: i32, w: i32, h: i32, c: &Coloriz
     out
 }
 
+/// The columns in which two pictures of one size differ, `[first, last + 1)`; None when they are
+/// equal. Pictures of two sizes differ everywhere.
+pub fn changed_columns(a: &Framebuffer, b: &Framebuffer) -> Option<(i32, i32)> {
+    if (a.width, a.height) != (b.width, b.height) {
+        return Some((0, a.width.max(b.width)));
+    }
+    let w = a.width as usize;
+    if w == 0 {
+        return None;
+    }
+    let (mut first, mut last) = (usize::MAX, 0);
+    for (ra, rb) in a.pixels.chunks_exact(w).zip(b.pixels.chunks_exact(w)) {
+        if ra == rb {
+            continue;
+        }
+        let f = ra.iter().zip(rb).position(|(p, q)| p != q).unwrap_or(0);
+        let l = w - 1 - ra.iter().rev().zip(rb.iter().rev()).position(|(p, q)| p != q).unwrap_or(0);
+        (first, last) = (first.min(f), last.max(l));
+    }
+    (first != usize::MAX).then_some((first as i32, last as i32 + 1))
+}
+
+/// `glass(src, x0, y0, w, h, c)` made again from `before`, the glass `glass` made the same way from
+/// `src_before`: only the columns within the blur's reach of the columns where `src` changed are
+/// blurred again, as a strip that begins on the same column of four as the whole region (so each
+/// column is exactly what the whole region gives it: `a_strip_of_glass_is_the_whole_glass_there`),
+/// the others kept. Also the glass's columns that changed (None: none did). A window moving behind
+/// the bar changes only the columns around it (2026-12-15: the blur of the whole bar cost 5 ms at
+/// size 1 for each step of a window 200 pixels wide).
+#[allow(clippy::too_many_arguments)]
+pub fn glass_again(before: &Framebuffer, src_before: &Framebuffer, src: &Framebuffer, x0: i32, y0: i32, w: i32, h: i32, c: &Colorization) -> (Framebuffer, Option<(i32, i32)>) {
+    let whole = || (glass(src, x0, y0, w, h, c), Some((0, w.max(0))));
+    if (before.width, before.height) != (w, h) || (src_before.width, src_before.height) != (src.width, src.height) {
+        return whole();
+    }
+    let Some((s0, s1)) = changed_columns(src_before, src) else {
+        return (before.clone(), None);
+    };
+    let g0 = if s0 == 0 { 0 } else { (s0 - x0 - REACH_X).clamp(0, w) };
+    let g0 = g0 - g0 % 4;
+    // (Past `src`'s right edge its last column repeats: a change there reaches the region's end.)
+    let g1 = if s1 >= src.width { w } else { (s1 - x0 + REACH_X).clamp(0, w) };
+    if g1 <= g0 {
+        return (before.clone(), None);
+    }
+    if g1 - g0 > w * 3 / 4 {
+        return whole();
+    }
+    let strip = glass(src, x0 + g0, y0, g1 - g0, h, c);
+    let mut out = before.clone();
+    let (wu, sw, g0u) = (w as usize, strip.width as usize, g0 as usize);
+    for (line, part) in out.pixels.chunks_exact_mut(wu).zip(strip.pixels.chunks_exact(sw)) {
+        line[g0u..g0u + sw].copy_from_slice(part);
+    }
+    (out, Some((g0, g1)))
+}
+
 /// How far the blur reaches on the screen round a picture drawn at 1x and enlarged by `factor`
 /// (`glass_enlarged`): `REACH_X` and `REACH_Y` of its 1x pixels, in whole screen pixels.
 pub const fn reach_on_screen(factor: Scale) -> (i32, i32) {
@@ -277,19 +334,82 @@ pub fn reduce(src: &Framebuffer, factor: Scale, origin: (i32, i32), w: i32, h: i
         return out;
     }
     let q = factor.quarters();
+    // A whole factor that is a power of two (2, 4, 8) on whole screen pixels: every share is a
+    // power of two, so the general way's sums are exact and this plain box sum gives the same
+    // pixels, many times faster (2026-12-15: the glass's reduction cost as much as its blur).
+    let f = q / 4;
+    if q % 4 == 0 && (2..=8).contains(&f) && f.count_ones() == 1 && origin.0 % 4 == 0 && origin.1 % 4 == 0 {
+        reduce_box(src, f, (origin.0 / 4, origin.1 / 4), &mut out);
+        return out;
+    }
+    reduce_by_share(src, q, origin, &mut out);
+    out
+}
+
+/// `reduce` at a whole factor `f` (a power of two) from screen pixel `origin`: each 1x pixel the
+/// rounded mean of its f x f screen pixels (edge pixels repeat), summed as whole numbers.
+fn reduce_box(src: &Framebuffer, f: i32, origin: (i32, i32), out: &mut Framebuffer) {
+    let (w, h) = (out.width as usize, out.height as usize);
+    let (sw, sh) = (src.width, src.height);
+    let fu = f as usize;
+    // The source column of each screen pixel each 1x column covers (edges repeated).
+    let cols: Vec<usize> = (0..w as i32 * f).map(|i| (origin.0 + i).clamp(0, sw - 1) as usize).collect();
+    let half = (f * f / 2) as u32;
+    let area = (f * f) as u32;
+    // Red and blue summed in one word, green in another: at most 64 pixels of 255 fit in 16 bits.
+    let mut sums = vec![(0u32, 0u32); w];
+    // Each 1x column's first screen column, when its f columns lie inside the picture in a row.
+    let inside: Vec<Option<usize>> = cols.chunks_exact(fu).map(|c| (c[fu - 1] == c[0] + fu - 1).then_some(c[0])).collect();
+    for v in 0..h {
+        sums.iter_mut().for_each(|s| *s = (0, 0));
+        for dy in 0..f {
+            let y = (origin.1 + v as i32 * f + dy).clamp(0, sh - 1) as usize;
+            let row = &src.pixels[y * sw as usize..(y + 1) * sw as usize];
+            for ((s, c), first) in sums.iter_mut().zip(cols.chunks_exact(fu)).zip(&inside) {
+                let mut add = |p: u32| {
+                    s.0 += p & 0x00FF_00FF;
+                    s.1 += (p >> 8) & 0xFF;
+                };
+                match *first {
+                    Some(x) => row[x..x + fu].iter().for_each(|&p| add(p)),
+                    None => c.iter().for_each(|&x| add(row[x])),
+                }
+            }
+        }
+        let line = &mut out.pixels[v * w..(v + 1) * w];
+        for (o, &(rb, g)) in line.iter_mut().zip(&sums) {
+            let ch = |s: u32| ((s + half) / area).min(255);
+            *o = 0xFF00_0000 | ch(rb >> 16) << 16 | ch(g) << 8 | ch(rb & 0xFFFF);
+        }
+    }
+}
+
+/// `reduce` by each screen pixel's share (any factor), in f32 as it always was.
+fn reduce_by_share(src: &Framebuffer, q: i32, origin: (i32, i32), out: &mut Framebuffer) {
+    let (w, h) = (out.width, out.height);
     let (across, down) = (taps(origin.0, q, w, src.width), taps(origin.1, q, h, src.height));
+    // The taps across in one list (each 1x column's taps follow one another), the same order.
+    let starts: Vec<usize> = std::iter::once(0).chain(across.iter().scan(0, |n, t| {
+        *n += t.len();
+        Some(*n)
+    })).collect();
+    let flat: Vec<(usize, f32)> = across.iter().flatten().copied().collect();
+    let sw = src.width as usize;
     // Each screen row used, reduced across once (a row serves the 1x rows it lies under).
     let mut rows: Vec<Option<[Vec<f32>; 3]>> = vec![None; src.height as usize];
     let across_row = |y: usize| -> [Vec<f32>; 3] {
+        let row = &src.pixels[y * sw..(y + 1) * sw];
         [16, 8, 0].map(|shift| {
-            across
-                .iter()
-                .map(|t| t.iter().map(|&(x, s)| ((src.get(x as i32, y as i32) >> shift) & 255) as f32 * s).sum())
+            starts
+                .windows(2)
+                .map(|k| flat[k[0]..k[1]].iter().map(|&(x, s)| ((row[x] >> shift) & 255) as f32 * s).sum())
                 .collect()
         })
     };
+    let wu = w as usize;
+    let mut sum = [vec![0f32; wu], vec![0f32; wu], vec![0f32; wu]];
     for (v, t) in down.iter().enumerate() {
-        let mut sum = [vec![0f32; w as usize], vec![0f32; w as usize], vec![0f32; w as usize]];
+        sum.iter_mut().for_each(|s| s.fill(0.0));
         for &(y, s) in t {
             let row = rows[y].get_or_insert_with(|| across_row(y));
             for (acc, ch) in sum.iter_mut().zip(row.iter()) {
@@ -299,13 +419,13 @@ pub fn reduce(src: &Framebuffer, factor: Scale, origin: (i32, i32), w: i32, h: i
             }
         }
         let [r, g, b] = &sum;
-        for (u, ((r, g), b)) in r.iter().zip(g).zip(b).enumerate() {
+        let line = &mut out.pixels[v * wu..(v + 1) * wu];
+        for (o, ((r, g), b)) in line.iter_mut().zip(r.iter().zip(g).zip(b)) {
             // Rounded by adding a half (all of it is positive), as the glass rounds.
             let ch = |s: f32| ((s + 0.5) as u32).min(255);
-            out.set(u as i32, v as i32, 0xFF00_0000 | ch(*r) << 16 | ch(*g) << 8 | ch(*b));
+            *o = 0xFF00_0000 | ch(*r) << 16 | ch(*g) << 8 | ch(*b);
         }
     }
-    out
 }
 
 /// Aero's glass for a picture drawn at 1x and enlarged by `factor` (the 7 style above size 2): the
@@ -315,13 +435,31 @@ pub fn reduce(src: &Framebuffer, factor: Scale, origin: (i32, i32), w: i32, h: i
 /// `around` (screen pixels). No blur runs at the screen's size: its cost does not grow with the
 /// factor. At 1x this is `glass` itself.
 pub fn glass_enlarged(around: &Framebuffer, at: (i32, i32), w: i32, h: i32, factor: Scale, c: &Colorization) -> Framebuffer {
+    match reduced(around, at, w, h, factor) {
+        None => glass(around, at.0, at.1, w, h, c),
+        Some(small) => glass(&small, REACH_X, REACH_Y, w, h, c),
+    }
+}
+
+/// What `glass_enlarged` blurs: the screen `around` reduced to the 1x pixels of the `w` x `h`
+/// region at `at` with the blur's reach round it (the region at `REACH_X`, `REACH_Y` in it); None
+/// at 1x, where `around` itself is blurred. A glass made from an equal reduction is the same
+/// glass: the platform compares these to skip a blur that would change nothing.
+pub fn reduced(around: &Framebuffer, at: (i32, i32), w: i32, h: i32, factor: Scale) -> Option<Framebuffer> {
     let q = factor.quarters();
     if q == 4 {
-        return glass(around, at.0, at.1, w, h, c);
+        return None;
     }
     let origin = (4 * at.0 - REACH_X * q, 4 * at.1 - REACH_Y * q);
-    let small = reduce(around, factor, origin, w + 2 * REACH_X, h + 2 * REACH_Y);
-    glass(&small, REACH_X, REACH_Y, w, h, c)
+    Some(reduce(around, factor, origin, w + 2 * REACH_X, h + 2 * REACH_Y))
+}
+
+/// `glass_enlarged` from its reduction (`reduced`; None: `around` at 1x).
+pub fn glass_from(around: &Framebuffer, small: Option<&Framebuffer>, at: (i32, i32), w: i32, h: i32, c: &Colorization) -> Framebuffer {
+    match small {
+        None => glass(around, at.0, at.1, w, h, c),
+        Some(small) => glass(small, REACH_X, REACH_Y, w, h, c),
+    }
 }
 
 #[cfg(test)]
@@ -346,6 +484,82 @@ mod tests {
         }
         // The reduction alone: the blocks give the 1x picture back.
         assert_eq!(reduce(&big, Scale::whole(2), (0, 0), 70, 40), small);
+    }
+
+    /// `reduce` as it was first written (2026-12-12), kept to prove the quicker one gives the same
+    /// pixels.
+    fn reduce_as_first_written(src: &Framebuffer, factor: Scale, origin: (i32, i32), w: i32, h: i32) -> Framebuffer {
+        let mut out = Framebuffer::new(w.max(0), h.max(0), 0xFF00_0000);
+        let q = factor.quarters();
+        let (across, down) = (taps(origin.0, q, w, src.width), taps(origin.1, q, h, src.height));
+        let mut rows: Vec<Option<[Vec<f32>; 3]>> = vec![None; src.height as usize];
+        let across_row = |y: usize| -> [Vec<f32>; 3] {
+            [16, 8, 0].map(|shift| {
+                across.iter().map(|t| t.iter().map(|&(x, s)| ((src.get(x as i32, y as i32) >> shift) & 255) as f32 * s).sum()).collect()
+            })
+        };
+        for (v, t) in down.iter().enumerate() {
+            let mut sum = [vec![0f32; w as usize], vec![0f32; w as usize], vec![0f32; w as usize]];
+            for &(y, s) in t {
+                let row = rows[y].get_or_insert_with(|| across_row(y));
+                for (acc, ch) in sum.iter_mut().zip(row.iter()) {
+                    for (a, &p) in acc.iter_mut().zip(ch) {
+                        *a += p * s;
+                    }
+                }
+            }
+            let [r, g, b] = &sum;
+            for (u, ((r, g), b)) in r.iter().zip(g).zip(b).enumerate() {
+                let ch = |s: f32| ((s + 0.5) as u32).min(255);
+                out.set(u as i32, v as i32, 0xFF00_0000 | ch(*r) << 16 | ch(*g) << 8 | ch(*b));
+            }
+        }
+        out
+    }
+
+    /// The quicker reduction gives exactly the first one's pixels at every quarter factor from 1.25
+    /// to 8, the picture's edges reached past on every side and inside it, at whole and quarter
+    /// origins.
+    #[test]
+    fn the_quicker_reduction_is_the_first_one() {
+        let mut src = Framebuffer::new(203, 61, 0);
+        for (i, p) in src.pixels.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | ((i as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF);
+        }
+        for q in 5..=32 {
+            let s = Scale::from_quarters(q);
+            for origin in [(0, 0), (-4 * 10 * q / 4, -4 * 7 * q / 4), (4 * 13, 4 * 3), (-3, 5), (4 * 150, 4 * 40)] {
+                let (w, h) = (203 * 4 / q + 6, 61 * 4 / q + 4);
+                assert_eq!(reduce(&src, s, origin, w, h), reduce_as_first_written(&src, s, origin, w, h), "quarters {q}, origin {origin:?}");
+            }
+        }
+    }
+
+    /// The glass made again where the screen behind changed is the whole glass of the new screen,
+    /// pixel for pixel: a block changed in the middle, at either edge, across everything, nothing.
+    #[test]
+    fn the_glass_made_again_is_the_whole_glass() {
+        let c = Colorization::default();
+        let mut before = Framebuffer::new(181, 54, 0);
+        for (i, p) in before.pixels.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | ((i as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF);
+        }
+        let (x0, y0, w, h) = (10, 7, 161, 40);
+        let old = glass(&before, x0, y0, w, h, &c);
+        for (bx, bw) in [(60, 30), (0, 5), (176, 5), (0, 181), (95, 1), (3, 2)] {
+            let mut after = before.clone();
+            for y in 0..54 {
+                for x in bx..bx + bw {
+                    after.set(x, y, after.get(x, y) ^ 0x0055_AA33);
+                }
+            }
+            let (again, cols) = glass_again(&old, &before, &after, x0, y0, w, h, &c);
+            assert_eq!(again, glass(&after, x0, y0, w, h, &c), "block {bx}+{bw}");
+            let (g0, g1) = cols.expect("changed");
+            assert!(g0 % 4 == 0 && g1 > g0);
+        }
+        assert_eq!(glass_again(&old, &before, &before, x0, y0, w, h, &c), (old.clone(), None));
+        assert_eq!(changed_columns(&before, &before), None);
     }
 
     /// Between whole numbers each 1x pixel is the screen pixels it covers by their share: a picture

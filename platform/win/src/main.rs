@@ -78,6 +78,9 @@ mod remove_window;
 mod setup_close;
 mod account_picture;
 mod seven_network;
+mod seven_datetime_window;
+mod seven_shut_down;
+mod seven_taskbar_window;
 mod seven_volume;
 mod wifi;
 mod seven_store;
@@ -96,6 +99,7 @@ mod watcher;
 mod welcome_window;
 mod win31;
 mod window_list;
+mod windows_own;
 mod zones;
 
 // The Windows side every Bevel95 program shares (fonts from GDI, the log, small helpers) lives

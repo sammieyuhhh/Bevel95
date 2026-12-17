@@ -22,6 +22,7 @@ use std::sync::Mutex;
 
 use bevel_core::config;
 use bevel_core::scale::Scale;
+use bevel_core::seven::framed::SevenFramed;
 use bevel_core::theme::{BarStyle, Era};
 use bevel_core::welcome::{self, Answers, Change, Part, Welcome, WelcomeWindow};
 use bevel_winkit::state_file;
@@ -125,19 +126,20 @@ struct TrialStart {
     pointers: Option<bool>,
 }
 
-/// The window, while it is open.
+/// The window, while it is open; under the 7 style in Windows 7's frame and dialog look
+/// (`kit::seven_glass`).
 pub struct WelcomeHost {
-    form: WelcomeWindow,
+    form: SevenFramed<WelcomeWindow>,
     /// The owner's trial: what it found.
     before: Option<TrialStart>,
 }
 
 impl Hosted for WelcomeHost {
-    type F = WelcomeWindow;
-    fn form(&self) -> &WelcomeWindow {
+    type F = SevenFramed<WelcomeWindow>;
+    fn form(&self) -> &SevenFramed<WelcomeWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut WelcomeWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<WelcomeWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -287,7 +289,9 @@ pub fn open(trial: bool) {
     let Some(form) = with_app(|app| WelcomeWindow::new(welcome, &app.fonts().regular.clone())) else {
         return;
     };
-    if let Some(hwnd) = kit::open(WelcomeHost { form, before }, placed_on_screen) {
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    if let Some(hwnd) = kit::open_framed(WelcomeHost { form: SevenFramed::new(form, seven), before }, framed, placed_on_screen) {
         take_focus(hwnd);
         log(if trial { "welcome: opened (the owner's trial: nothing is saved unless OK is pressed)" } else { "welcome: opened" });
         // A style that failed last time (`failsafe`): its message over the welcome, so that the
@@ -414,8 +418,14 @@ pub fn look_changed() {
     let Some((era, style, scale, desktop)) = crate::bar::shown_look() else {
         return;
     };
-    kit::update::<WelcomeHost>(|h| h.form.welcome.follow(era, style, scale, desktop));
-    kit::retheme::<WelcomeHost>(placed_on_screen);
+    // (Windows 7's frame comes or goes with the 7 style: `kit::seven_glass`.)
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    kit::update::<WelcomeHost>(|h| {
+        h.form.welcome.follow(era, style, scale, desktop);
+        h.form.seven = seven;
+    });
+    kit::retheme_framed::<WelcomeHost>(framed, placed_on_screen);
 }
 
 #[cfg(test)]

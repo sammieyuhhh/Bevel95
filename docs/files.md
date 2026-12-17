@@ -64,9 +64,12 @@ it says so and opens the folder for you to delete it.
   in the old style (the default, `classic`; the 95, 98 and 2000 looks at True Color only); it
   takes effect at the next start. `xp_folders = windows` makes the XP style open Windows' own
   Explorer instead of Bevel95's XP folder windows (`own`, the default). The other keys, each
-  explained in the file itself: `era` (the look) and `bar_style` (`classic`, `xp` or `7`),
-  `scale`, `scale_xp` and `scale_7` (each style keeps its own size), `xp_drawn` and
-  `seven_thick_lines` (how XP and 7 are drawn above size 1), `folder_tabs` and
+  explained in the file itself: `era` (the look) and `bar_style` (`classic`, `xp`, `vista`, `7`
+  or `win31`), `scale`, `scale_xp`, `scale_vista` and `scale_7` (each style keeps its own size),
+  `xp_drawn`, `seven_drawn` and `vista_drawn` (above size 1: `upscaled`, drawn sharp at the size,
+  or `exact`, the size-1 picture enlarged), `seven_letters` and `vista_letters` (where 7 and Vista
+  are drawn sharp: `smooth`, their own letters at the size, or `original`, the size-1 letters
+  enlarged), `folder_tabs` and
   `folder_tabs_close` (Bevel95's tabs in folder windows), `windows_display_settings` (the
   desktop's Properties opens Windows' own settings).
 - `programs.txt` and `programs.old.txt`: the programs you ticked for the Start menu, and a

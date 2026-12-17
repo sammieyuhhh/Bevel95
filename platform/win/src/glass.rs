@@ -64,11 +64,20 @@ struct Watch {
     factor: Scale,
 }
 
-/// The bar's glass last made, and what it was made for and from.
+/// The bar's glass last made, and what it was made for.
 struct Made {
     watch: Watch,
-    /// The screen around the bar, the bar left out, as read.
-    around: Framebuffer,
+    glass: Framebuffer,
+}
+
+/// What the glass's thread keeps of the glass it made last: what it was made for and blurred from
+/// (the screen around the bar, the bar left out, as read at 1x, or reduced to the bar's 1x pixels:
+/// `glass::reduced`; an equal one makes the same glass), the glass before its reflection, and the
+/// glass. The next is made again only where what it is blurred from changed (`glass::glass_again`).
+struct Kept {
+    watch: Watch,
+    seen: Framebuffer,
+    bare: Framebuffer,
     glass: Framebuffer,
 }
 
@@ -124,6 +133,62 @@ thread_local! {
     /// What the magnifier last showed (its callback runs inside `MagSetWindowSource`, on the
     /// reading thread: the bar's thread and the watcher read at the same time).
     static SHOWN: std::cell::RefCell<Option<Framebuffer>> = const { std::cell::RefCell::new(None) };
+    /// The time spent copying the magnifier's pictures (the timings only: `Burst`).
+    static COPYING: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The glass's thread's own counts for one burst of reads (BEVEL95_TIMINGS=1 only), logged when
+/// the burst ends: what each read and each new glass cost, and the thread's processor time.
+#[derive(Default)]
+struct Burst {
+    reads: u32,
+    made: u32,
+    read: Duration,
+    glass: Duration,
+    reflect: Duration,
+    pixels: u64,
+    began: Option<(Instant, u64)>,
+}
+
+/// This thread's processor time so far, in microseconds.
+fn thread_cpu_us() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the calling thread's own pseudo-handle, four times written by the call.
+    if unsafe { GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut k, &mut u) } == 0 {
+        return 0;
+    }
+    let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10;
+    t(k) + t(u)
+}
+
+impl Burst {
+    fn read(&mut self, took: Duration, pixels: u64) {
+        if self.began.is_none() {
+            self.began = Some((Instant::now() - took, thread_cpu_us()));
+        }
+        self.reads += 1;
+        self.read += took;
+        self.pixels = pixels;
+    }
+
+    /// The burst ended: its line, and counts from zero.
+    fn end(&mut self) {
+        if let Some((at, cpu)) = self.began.take() {
+            let each = |d: Duration, n: u32| d.as_secs_f64() * 1000.0 / f64::from(n.max(1));
+            let (reads, made, pixels) = (self.reads, self.made, self.pixels);
+            let burst_ms = at.elapsed().as_millis();
+            let (read_ms, copy_ms) = (each(self.read, reads), each(COPYING.get(), reads));
+            let (glass_ms, reflect_ms) = (each(self.glass, made), each(self.reflect, made));
+            let cpu_ms = thread_cpu_us().saturating_sub(cpu) / 1000;
+            log(&format!(
+                "Aero timings: {reads} reads, {made} new glasses in {burst_ms} ms; each read {read_ms:.2} ms ({pixels} px; the picture copied {copy_ms:.2} ms); each new glass {glass_ms:.2} ms, its reflection {reflect_ms:.2} ms; the glass's thread used {cpu_ms} ms of processor"
+            ));
+        }
+        COPYING.set(Duration::ZERO);
+        *self = Burst::default();
+    }
 }
 
 /// The magnifier's picture, kept as the screen's own pixels: 32-bit, blue first.
@@ -143,15 +208,19 @@ unsafe extern "system" fn shown(
     if src.is_null() || stride == 0 || w == 0 || h == 0 || stride < 4 * w || head.cbSize < stride * h {
         return 0;
     }
+    let began = Instant::now();
     // SAFETY: the magnifier hands `cbSize` bytes of picture at `src` for the call.
     let bytes = unsafe { std::slice::from_raw_parts(src.cast::<u8>(), head.cbSize) };
     let mut fb = Framebuffer::new(w as i32, h as i32, 0);
-    for (y, row) in bytes.chunks_exact(stride).take(h).enumerate() {
-        for (x, p) in row.as_chunks::<4>().0.iter().take(w).enumerate() {
-            fb.set(x as i32, y as i32, 0xFF00_0000 | u32::from_le_bytes([p[0], p[1], p[2], 0]));
+    // Row by row, each pixel its blue, green and red, opaque (a plain copy: 2026-12-15, a pixel
+    // at a time it took a fifth of each read's processor time at size 4).
+    for (line, row) in fb.pixels.chunks_exact_mut(w).zip(bytes.chunks_exact(stride)) {
+        for (o, p) in line.iter_mut().zip(row.as_chunks::<4>().0) {
+            *o = 0xFF00_0000 | u32::from_le_bytes(*p);
         }
     }
     SHOWN.set(Some(fb));
+    COPYING.set(COPYING.get() + began.elapsed());
     1
 }
 
@@ -419,6 +488,9 @@ pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, cl
     let changed = WATCH.lock().unwrap_or_else(|e| e.into_inner()).replace(watch) != Some(watch);
     let last = {
         let made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if made.is_some() {
+            took();
+        }
         if let Some(m) = made.as_ref().filter(|m| m.watch == watch && !changed) {
             return Some(m.glass.clone());
         }
@@ -431,6 +503,17 @@ pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, cl
         return None;
     }
     Some(last.unwrap_or_else(opaque))
+}
+
+/// The bar painted with the glass last made: the glass's thread, if it waits for that, is woken.
+fn took() {
+    if !TAKEN.swap(true, Ordering::SeqCst) {
+        let id = GLASS_THREAD.load(Ordering::SeqCst);
+        if id != 0 {
+            // SAFETY: a plain message to the glass's thread, which only wakes it (WM_NULL).
+            unsafe { PostThreadMessageW(id, WM_NULL, 0, 0) };
+        }
+    }
 }
 
 /// Whether the glass may be read: the bar shows whole and in front (the bar's tick says so; on the
@@ -474,12 +557,51 @@ fn reflect(g: &mut Framebuffer, w: &Watch) {
     glass::reflect(g, f.old(w.bar.x - w.monitor.x), f.old(w.bar.y - w.monitor.y), f.old_cover(w.monitor.w), f.old_cover(w.monitor.h));
 }
 
-/// The bar's glass from the screen `around` it.
-fn make(w: &Watch, around: &Framebuffer) -> Framebuffer {
-    let at = reach_by(w.bar, w.monitor, w.factor);
-    let mut g = glass_of(around, at, w.bar, w.factor, &w.color);
-    reflect(&mut g, w);
-    g
+/// What the bar's glass is blurred from, out of the screen `around` it read at `at`: the reduction
+/// to the bar's 1x pixels (None at 1x: `around` itself). On the glass's thread.
+fn seen_of(w: &Watch, around: &Framebuffer, at: Rect) -> Option<Framebuffer> {
+    let (sw, sh) = small_size(w.bar, w.factor);
+    glass::reduced(around, (w.bar.x - at.x, w.bar.y - at.y), sw, sh, w.factor)
+}
+
+/// The bar's glass from what it is blurred from (`seen`: `seen_of`, or `around` at 1x read at
+/// `at`), before and after its reflection; made again only where `seen` changed since `before`.
+fn make_from(w: &Watch, seen: &Framebuffer, reduced: bool, at: Rect, before: Option<&Kept>, burst: Option<&mut Burst>) -> (Framebuffer, Framebuffer) {
+    let (sw, sh) = small_size(w.bar, w.factor);
+    let (x0, y0) = if reduced { (glass::REACH_X, glass::REACH_Y) } else { (w.bar.x - at.x, w.bar.y - at.y) };
+    let t = Instant::now();
+    let (bare, cols) = match before.filter(|k| k.watch == *w) {
+        Some(k) => glass::glass_again(&k.bare, &k.seen, seen, x0, y0, sw, sh, &w.color),
+        None => (glass::glass(seen, x0, y0, sw, sh, &w.color), Some((0, sw))),
+    };
+    let t2 = Instant::now();
+    let g = match (cols, before) {
+        (Some((g0, g1)), Some(k)) if (g0, g1) != (0, sw) && k.watch == *w => {
+            // Only the columns made again get their reflection: laid on them alone, at their place.
+            let mut g = k.glass.clone();
+            let (bw, cw) = (bare.width as usize, (g1 - g0) as usize);
+            let mut strip = Framebuffer::new(g1 - g0, bare.height, 0);
+            for (line, row) in strip.pixels.chunks_exact_mut(cw).zip(bare.pixels.chunks_exact(bw)) {
+                line.copy_from_slice(&row[g0 as usize..g1 as usize]);
+            }
+            let f = w.factor;
+            glass::reflect(&mut strip, f.old(w.bar.x - w.monitor.x) + g0, f.old(w.bar.y - w.monitor.y), f.old_cover(w.monitor.w), f.old_cover(w.monitor.h));
+            for (line, row) in g.pixels.chunks_exact_mut(bw).zip(strip.pixels.chunks_exact(cw)) {
+                line[g0 as usize..g1 as usize].copy_from_slice(row);
+            }
+            g
+        }
+        (None, Some(k)) if k.watch == *w => k.glass.clone(),
+        _ => {
+            let mut g = bare.clone();
+            reflect(&mut g, w);
+            g
+        }
+    };
+    if let Some(b) = burst {
+        (b.made, b.glass, b.reflect) = (b.made + 1, b.glass + (t2 - t), b.reflect + t2.elapsed());
+    }
+    (bare, g)
 }
 
 thread_local! {
@@ -575,11 +697,42 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, object: i32, 
     }
 }
 
+/// The bar has painted with the glass last made (`glass_for` handed it out), or no glass was made
+/// yet: the glass's thread makes the next one only then (or `TAKE_LIMIT` after: a bar that does
+/// not paint, hidden, never holds it up). One glass in flight, the newest read wins.
+static TAKEN: AtomicBool = AtomicBool::new(true);
+const TAKE_LIMIT: Duration = Duration::from_millis(100);
+
+/// A 60 Hz screen's frame: the glass is read at most this often.
+const FRAME: Duration = Duration::from_micros(16_667);
+/// The longest wait between two reads while the screen behind stays still.
+const STILL_GAP: Duration = Duration::from_millis(133);
+
+/// When the glass's thread reads next: one frame after the last read once a window moved since,
+/// else `gap` after it (a still read); and not before the bar took the last glass (`TAKEN`), or
+/// `TAKE_LIMIT` after it was made.
+fn next_read(last: Instant, moved: bool, gap: Duration, made_at: Option<Instant>, taken: bool) -> Instant {
+    let due = last + if moved { FRAME } else { gap };
+    match made_at {
+        Some(at) if !taken => due.max(at + TAKE_LIMIT),
+        _ => due,
+    }
+}
+
+/// The wait after a read: a read that found the screen behind unchanged waits twice as long for
+/// the next still read (up to `STILL_GAP`); a change brings back a frame's pace.
+fn gap_after(gap: Duration, changed: bool) -> Duration {
+    if changed { FRAME } else { (gap * 2).min(STILL_GAP) }
+}
+
 /// The glass's thread: the jobs asked of it, and the bar's glass read after each event (`wake`),
-/// at most every 16.7 ms (a 60 Hz screen's frame), until it stays the same for `STILL_READS`
-/// reads; then it sleeps until the next event. Each change is made into glass and the bar painted.
+/// at most every 16.7 ms (a 60 Hz screen's frame); while nothing moves, `STILL_READS` more reads
+/// each twice as far apart (`gap_after`: what changes behind the bar without a window event, a
+/// window's own repaint, is still seen; 2026-12-15: before, 30 reads at every frame, half of them
+/// finding nothing new while a window moved); then it sleeps until the next event. Each change is
+/// made into glass and the bar painted; the next glass waits for that paint (`TAKEN`).
 fn serve(jobs: &mpsc::Receiver<Job>) {
-    const STILL_READS: u32 = 30;
+    const STILL_READS: u32 = 8;
     ON_GLASS.set(true);
     // The thread's message queue made now, then its id told: a job sent from here on wakes it.
     let mut msg = MSG::default();
@@ -587,9 +740,13 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
     unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE) };
     // SAFETY: a plain query.
     GLASS_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
-    let (mut left, mut changes, mut next, mut since) = (0, OUT_CHANGES.load(Ordering::SeqCst), Instant::now(), None);
+    let (mut left, mut changes, mut since) = (0, OUT_CHANGES.load(Ordering::SeqCst), None);
+    let (mut last, mut moved, mut gap, mut made_at) = (Instant::now() - FRAME, false, FRAME, None::<Instant>);
+    let mut kept: Option<Kept> = None;
     let (mut reads, mut steps) = (crate::frame::Times::new("Aero: the glass's reads"), crate::frame::Times::new("Aero: the glass's steps (read, blur)"));
     let mut lag = crate::frame::Times::new("Aero: from a window's move to the bar's glass made");
+    let timing = bevel_winkit::perf::enabled();
+    let mut burst = Burst::default();
     loop {
         // The thread's own windows (the magnifiers' host) answer the messages sent them.
         let mut msg = MSG::default();
@@ -598,8 +755,9 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
             unsafe { DispatchMessageW(&msg) };
         }
         if let Some(at) = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            (left, next, since) = (STILL_READS, Instant::now(), since.or(Some(at)));
+            (left, moved, since) = (STILL_READS, true, since.or(Some(at)));
         }
+        let next = next_read(last, moved, gap, made_at, TAKEN.load(Ordering::SeqCst));
         match jobs.try_recv() {
             Ok(job) => {
                 job();
@@ -630,7 +788,7 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
             continue;
         }
         let began = Instant::now();
-        next = began + Duration::from_micros(16_667);
+        (last, moved) = (began, false);
         left -= 1;
         let watch = *WATCH.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a plain query of the bar's window.
@@ -643,7 +801,8 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
             changes = now_changes;
             forget_readers();
         }
-        let Some(around) = read_behind(w.hwnd as HWND, reach_by(w.bar, w.monitor, w.factor)) else {
+        let at = reach_by(w.bar, w.monitor, w.factor);
+        let Some(around) = read_behind(w.hwnd as HWND, at) else {
             (left, since) = (0, None);
             if !FAILED.swap(true, Ordering::SeqCst) {
                 // SAFETY: the bar's window, only a repaint queued (from any thread): drawn as Basic.
@@ -653,11 +812,23 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
         };
         FAILED.store(false, Ordering::SeqCst);
         let read = began.elapsed();
-        let same = MADE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.watch == w && m.around == around);
+        if timing {
+            burst.read(read, (at.w as u64) * (at.h as u64));
+        }
+        // What the glass is blurred from, compared with the last: the reduction above 1x (a change
+        // too small to change it changes no glass either).
+        let small = seen_of(&w, &around, at);
+        let reduced = small.is_some();
+        let seen = small.unwrap_or(around);
+        let same = kept.as_ref().is_some_and(|k| k.watch == w && k.seen == seen);
+        gap = gap_after(gap, !same);
         if !same {
             left = STILL_READS;
-            let glass = make(&w, &around);
-            *MADE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Made { watch: w, around, glass });
+            let (bare, glass) = make_from(&w, &seen, reduced, at, kept.as_ref(), timing.then_some(&mut burst));
+            TAKEN.store(false, Ordering::SeqCst);
+            made_at = Some(Instant::now());
+            *MADE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Made { watch: w, glass: glass.clone() });
+            kept = Some(Kept { watch: w, seen, bare, glass });
             // SAFETY: the bar's window, only a repaint queued (from any thread).
             unsafe { InvalidateRect(w.hwnd as HWND, null(), 0) };
             if let Some(at) = since.take() {
@@ -668,6 +839,9 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
         steps.add(began.elapsed());
         if left == 0 {
             since = None;
+            if timing {
+                burst.end();
+            }
         }
     }
 }
@@ -751,6 +925,24 @@ mod tests {
         let monitor = Rect::new(0, 0, 1920, 1080);
         assert_eq!(reach(Rect::new(0, 1040, 1920, 40), monitor), Rect::new(0, 1033, 1920, 47));
         assert_eq!(reach(Rect::new(100, 0, 500, 40), monitor), Rect::new(90, 0, 520, 47));
+    }
+
+    /// The reads' pace: a frame after a window moved; still reads twice as far apart each time the
+    /// screen behind did not change, up to `STILL_GAP`, a frame again after a change; never while
+    /// the bar has not yet painted the last glass, for at most `TAKE_LIMIT`.
+    #[test]
+    fn the_glass_is_read_at_the_pace_of_what_changes() {
+        let t = Instant::now();
+        assert_eq!(next_read(t, true, STILL_GAP, None, true), t + FRAME, "a window moved: the next frame");
+        assert_eq!(next_read(t, false, FRAME * 4, None, true), t + FRAME * 4);
+        let gaps: Vec<Duration> = std::iter::successors(Some(FRAME), |&g| Some(gap_after(g, false))).take(6).collect();
+        assert_eq!(gaps[..4], [FRAME, FRAME * 2, FRAME * 4, STILL_GAP]);
+        assert!(gaps[4..].iter().all(|&g| g == STILL_GAP));
+        assert_eq!(gap_after(STILL_GAP, true), FRAME, "a change: a frame's pace again");
+        // Not taken yet: held back until TAKE_LIMIT after the glass was made; taken: at once.
+        let made = t + Duration::from_millis(5);
+        assert_eq!(next_read(t, true, FRAME, Some(made), false), made + TAKE_LIMIT);
+        assert_eq!(next_read(t, true, FRAME, Some(made), true), t + FRAME);
     }
 
     /// Two sizes read in turn, as the bar's glass and a preview's are: a magnifier resized after a

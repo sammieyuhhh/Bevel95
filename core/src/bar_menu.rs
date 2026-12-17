@@ -624,11 +624,14 @@ pub enum SizeAnswer {
 }
 
 /// Whether `scale` is faithful under bar style `style`, so chosen without the warning: the whole
-/// sizes under the classic looks and XP; under Windows 7 every size (brief 118: Windows 7 had
-/// custom scalings and Bevel95 draws each by its rule, `seven::Dpi`).
-pub fn faithful(style: crate::theme::BarStyle, scale: Scale) -> bool {
+/// sizes everywhere; a size between whole numbers only under Windows 7 and Vista drawn from their
+/// masters (`drawn_sharp`: `seven_drawn` / `vista_drawn = upscaled`: their 100% layout drawn anew at
+/// the size; Windows 7 and Vista had custom scalings). Drawn exactly, a quarter size is the 100%
+/// picture enlarged unevenly, so it asks as under the classic looks and XP (the review of
+/// 2026-12-16: Vista counted as faithful whatever its way, 7 too).
+pub fn faithful(style: crate::theme::BarStyle, scale: Scale, drawn_sharp: bool) -> bool {
     match style {
-        crate::theme::BarStyle::Seven => crate::seven::Dpi::from_quarters(scale.quarters()).is_some(),
+        crate::theme::BarStyle::Seven | crate::theme::BarStyle::Vista => scale.is_whole() || drawn_sharp,
         _ => scale.is_whole(),
     }
 }
@@ -912,18 +915,25 @@ mod tests {
         let SizeChosen::Ask(_, t) = a.choose(Some(two), q7) else { panic!() };
         assert_eq!(a.choose(Some(q7), Scale::whole(1)), SizeChosen::Save(Scale::ONE));
         assert_eq!(a.answer(t, false), None);
-        // Where the warning shows: the classic looks and XP at every size between whole numbers;
-        // under 7 nowhere (brief 118: every size drawn by Windows 7's rule).
+        // Where the warning shows: the classic looks and XP at every size between whole numbers,
+        // whatever their way; under 7 and Vista only when drawn exactly (the review of 2026-12-16).
         use crate::theme::BarStyle;
         for q in crate::scale::MIN_QUARTERS..=crate::scale::MAX_QUARTERS {
             let s = Scale::from_quarters(q);
-            assert_eq!(faithful(BarStyle::Classic, s), s.is_whole(), "{q}");
-            assert_eq!(faithful(BarStyle::Xp, s), s.is_whole(), "{q}");
-            assert!(faithful(BarStyle::Seven, s), "{q}");
+            for sharp in [false, true] {
+                assert_eq!(faithful(BarStyle::Classic, s, sharp), s.is_whole(), "{q}");
+                assert_eq!(faithful(BarStyle::Xp, s, sharp), s.is_whole(), "{q}");
+            }
+            for style in [BarStyle::Seven, BarStyle::Vista] {
+                assert!(faithful(style, s, true), "{style:?} {q}: drawn from the masters");
+                assert_eq!(faithful(style, s, false), s.is_whole(), "{style:?} {q}: drawn exactly");
+            }
         }
         let mut b = SizeAsking::default();
         let q7 = Scale::from_quarters(7);
-        assert_eq!(b.choose_as(Some(two), q7, faithful(BarStyle::Seven, q7)), SizeChosen::Save(q7), "1.75 under 7 saved at once");
+        assert_eq!(b.choose_as(Some(two), q7, faithful(BarStyle::Seven, q7, true)), SizeChosen::Save(q7), "1.75 under 7 drawn sharp saved at once");
+        assert!(matches!(b.choose_as(Some(two), q7, faithful(BarStyle::Vista, q7, false)), SizeChosen::Ask(..)), "1.75 under Vista drawn exactly asks");
+        assert!(matches!(b.choose_as(Some(two), q7, faithful(BarStyle::Seven, q7, false)), SizeChosen::Ask(..)), "1.75 under 7 drawn exactly asks");
     }
 
     #[test]

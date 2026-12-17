@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use bevel_core::dialog::{self, Dialog, DialogKind, DialogWindow, Part, ShutDownChoice};
 use bevel_core::fb::{Framebuffer, Rect};
+use bevel_core::seven::framed::SevenFramed;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, LUID, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -43,9 +44,10 @@ pub const DIM_CLASS: &str = "Bevel95Dim";
 /// How many Run commands are remembered (Up and Down in the Run box go through them).
 const HISTORY_LEN: usize = 26;
 
-/// The open dialog (one at a time).
+/// The open dialog (one at a time); Run under the 7 style in Windows 7's frame and dialog look
+/// (`kit::seven_glass`).
 pub struct DialogHost {
-    form: DialogWindow,
+    form: SevenFramed<DialogWindow>,
 }
 
 /// Shut Down's dimming: the window over the screen, the picture it shows and, under XP's style,
@@ -65,11 +67,11 @@ const FADE_STEPS: u32 = 16;
 const FADE_TIMER: usize = 1;
 
 impl Hosted for DialogHost {
-    type F = DialogWindow;
-    fn form(&self) -> &DialogWindow {
+    type F = SevenFramed<DialogWindow>;
+    fn form(&self) -> &SevenFramed<DialogWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut DialogWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<DialogWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -94,6 +96,22 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     let Some((era, monitor, bar_top, style)) = with_app(|app| (app.era, app.monitor, app.bar_top_on_screen(), app.bar_style)) else {
         return;
     };
+    // Under the 7 style (2026-12-16) Shut Down and Log Off are Windows 7's Shut Down Windows, with
+    // that choice chosen; under the Vista style Windows Vista's (`seven_shut_down::open` takes the
+    // look from the style): 2000's windows are never shown there (`bevel_core::dress`).
+    let seven_like = matches!(style, bevel_core::theme::BarStyle::Seven | bevel_core::theme::BarStyle::Vista);
+    if seven_like && kind != DialogKind::Run {
+        use bevel_core::seven::shut_down::Choice;
+        let seven = match (kind, choice) {
+            (DialogKind::LogOff, _) | (_, Some(ShutDownChoice::LogOff)) => Choice::LogOff,
+            (_, Some(ShutDownChoice::Restart | ShutDownChoice::RestartDos)) => Choice::Restart,
+            (_, Some(ShutDownChoice::StandBy)) => Choice::Sleep,
+            (_, Some(ShutDownChoice::SwitchUser)) => Choice::SwitchUser,
+            _ => Choice::ShutDown,
+        };
+        crate::seven_shut_down::open(seven);
+        return;
+    }
     // Under XP's style XP's own dialogs (2026-12-04): Run in Luna's controls with XP's picture, and
     // XP's Turn off computer and Log Off Windows.
     let xp = style == bevel_core::theme::BarStyle::Xp;
@@ -106,7 +124,17 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
         DIM.with(|d| *d.borrow_mut() = Some(dim));
     }
     let history = if kind == DialogKind::Run { history() } else { Vec::new() };
-    let mut dialog = if xp { Dialog::new_xp(kind) } else { Dialog::new(kind, era) };
+    let seven_run = seven_like && kind == DialogKind::Run;
+    let mut dialog = if xp {
+        Dialog::new_xp(kind)
+    } else if seven_run {
+        // Windows 7's own Run (its layout, picture and letters) in Windows 7's frame; under Vista the
+        // same client in Vista Basic's frame with Vista's buttons (Vista's Run, measured: the same
+        // places two rows higher, its box and pictures Windows 7's bytes).
+        Dialog::new_seven_run()
+    } else {
+        Dialog::new(kind, era)
+    };
     if let Some(choice) = choice {
         dialog.preselect(choice);
     }
@@ -114,7 +142,13 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     // Run's list opens above the field where it would reach past the screen's bottom edge
     // (Windows' rule, measured on the reference PCs: the screen's edge, not the taskbar's top).
     form.screen_bottom = scale.old(monitor.bottom);
-    let opened = kit::open(DialogHost { form }, |w, h| match kind {
+    // Under the 7 style (only Run comes here then): Windows 7's frame and dialog look.
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    let opened = kit::open_framed(DialogHost { form: SevenFramed::new(form, seven) }, framed, |w, h| match kind {
+        // Windows 7's Run: 8 from the screen's left, 4 above the bar (the Reference PC: 8, 512 over
+        // the bar's top at 728).
+        DialogKind::Run if seven_run => (screen.x + scale.len(8), bar_top - h - scale.len(4)),
         // PROVISIONAL: Run opens in the lower left, above the Start button.
         DialogKind::Run => (screen.x + scale.len(12), bar_top - h - scale.len(12)),
         // Shut Down and Log Off: in the middle of the screen (Toasty Tech's screenshot).
@@ -327,17 +361,78 @@ fn activate(part: Part) {
 }
 /// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock and
 /// Switch User both lock the session at once (today's Windows signs another account in from its lock
-/// screen); Sleep is Stand by, at once. Restart and Shut Down open the Shut Down window with that
-/// choice chosen, and Log Off the look's Log Off question, as Bevel95's other looks ask (2026-12-09:
-/// never a restart, a shut down or a log off from one click; Vista itself did them at once).
+/// screen); Sleep is Stand by and Hibernate hibernates, at once (the session is kept). Restart, Shut
+/// Down and Log Off open Windows Vista's Shut Down Windows with that choice chosen (since 2026-12-16;
+/// until then 2000's windows; never a restart, a shut down or a log off from one click, the decision
+/// of 2026-12-09: Vista itself did them at once).
 pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
+    use bevel_core::seven::shut_down::Choice;
     use bevel_core::seven_start::VistaPower;
     match choice {
         VistaPower::SwitchUser | VistaPower::Lock => shut_down(ShutDownChoice::SwitchUser),
         VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
-        VistaPower::LogOff => open(DialogKind::LogOff),
-        VistaPower::Restart => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::Restart)),
-        VistaPower::ShutDown => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::ShutDown)),
+        VistaPower::Hibernate => hibernate(),
+        VistaPower::LogOff => crate::seven_shut_down::open(Choice::LogOff),
+        VistaPower::Restart => crate::seven_shut_down::open(Choice::Restart),
+        VistaPower::ShutDown => crate::seven_shut_down::open(Choice::ShutDown),
+    }
+}
+
+/// Carries out an entry of the 7 Start menu's Shut down options (the arrow beside Shut down; the
+/// person's decision of 2026-12-16): Lock and Switch user lock the session at once (as Vista's menu
+/// does here), Sleep is Stand by at once and Hibernate hibernates at once (as Windows 7's menu did;
+/// the session is kept); Restart and Log off open Windows 7's Shut Down Windows with that choice
+/// chosen (never a restart or a log off from one click).
+pub fn seven_power(choice: bevel_core::seven_start::VistaPower) {
+    use bevel_core::seven::shut_down::Choice;
+    use bevel_core::seven_start::VistaPower;
+    match choice {
+        VistaPower::SwitchUser | VistaPower::Lock => shut_down(ShutDownChoice::SwitchUser),
+        VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
+        VistaPower::Hibernate => hibernate(),
+        VistaPower::LogOff => crate::seven_shut_down::open(Choice::LogOff),
+        VistaPower::Restart => crate::seven_shut_down::open(Choice::Restart),
+        VistaPower::ShutDown => crate::seven_shut_down::open(Choice::ShutDown),
+    }
+}
+
+/// OK in Windows 7's Shut Down Windows: the other looks' actions (`shut_down`), Switch user as
+/// Windows' lock screen.
+pub fn carry_out_seven(choice: bevel_core::seven::shut_down::Choice) {
+    use bevel_core::seven::shut_down::Choice;
+    shut_down(match choice {
+        Choice::SwitchUser => ShutDownChoice::SwitchUser,
+        Choice::LogOff => ShutDownChoice::LogOff,
+        Choice::Restart => ShutDownChoice::Restart,
+        Choice::Sleep => ShutDownChoice::StandBy,
+        Choice::Hibernate => return hibernate(),
+        Choice::ShutDown => ShutDownChoice::ShutDown,
+    });
+}
+
+/// Whether this PC can hibernate now, as Windows 7 asked before it listed Hibernate: the power
+/// capabilities say the PC has the hibernation state (S4) and its hibernation file is there
+/// (hibernation switched on). If Windows cannot say, no (Hibernate is left out).
+pub fn can_hibernate() -> bool {
+    use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+    // SAFETY: a plain structure of numbers and flags, filled by Windows.
+    let mut caps: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-pointer.
+    if !unsafe { GetPwrCapabilities(&mut caps) } {
+        log_win32("GetPwrCapabilities");
+        return false;
+    }
+    caps.SystemS4 && caps.HiberFilePresent
+}
+
+/// Hibernates the PC (Windows 7's Hibernate): Windows saves the session to disk and switches off;
+/// the documented call, with the permission to shut down switched on first, as Stand by.
+fn hibernate() {
+    log("shut down dialog: Hibernate");
+    enable_shutdown_privilege();
+    // SAFETY: plain Win32 call.
+    if !unsafe { SetSuspendState(true, false, false) } {
+        log_win32("SetSuspendState (hibernate)");
     }
 }
 

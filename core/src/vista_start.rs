@@ -58,14 +58,14 @@ pub const ARROW_W: i32 = 23;
 pub const NAME_X: i32 = 49;
 pub const ENTRY_X: i32 = LEFT_W + 15;
 /// The bold words' ink boxes: from x 49, 10 rows into All Programs' rows.
-const WORD_X: i32 = 49;
-const WORD_DOWN: i32 = 10;
+pub(crate) const WORD_X: i32 = 49;
+pub(crate) const WORD_DOWN: i32 = 10;
 /// Colours: the program names (the theme's StartPanel part 4 text, 282828), the right column's,
 /// the search hint's, the search band's line.
 pub const PANE_TEXT: u32 = 0xFF28_2828;
 pub const RIGHT_TEXT: u32 = 0xFFFF_FFFF;
 pub const HINT_TEXT: u32 = 0xFF57_5757;
-const BAND_LINE: u32 = 0xFF73_7373;
+pub(crate) const BAND_LINE: u32 = 0xFF73_7373;
 /// A pixel of the pictures below this alpha is see-through (the window's shape).
 const SHAPE_ALPHA: u32 = 10;
 
@@ -118,13 +118,13 @@ const WORD_BACK: (i32, i32, crate::art::Pic) = (28, 9, crate::art::pic_exactly::
 
 /// The states of the power and lock buttons (explorer.exe's 7051, 7052, 7053) and of the arrow
 /// button (712): normal, under the pointer, pressed.
-const NORMAL: i32 = 0;
-const BUTTON_HOT: i32 = 2;
-const BUTTON_PRESSED: i32 = 1;
-const SPLIT_HOT: i32 = 1;
-const SPLIT_PRESSED: i32 = 2;
+pub(crate) const NORMAL: i32 = 0;
+pub(crate) const BUTTON_HOT: i32 = 2;
+pub(crate) const BUTTON_PRESSED: i32 = 1;
+pub(crate) const SPLIT_HOT: i32 = 1;
+pub(crate) const SPLIT_PRESSED: i32 = 2;
 /// All Programs' row under the pointer: the state of 697.
-const ALL_HOT_STATE: i32 = 1;
+pub(crate) const ALL_HOT_STATE: i32 = 1;
 
 /// Every length of the menu (Windows 7's `Geo` at 100% with Vista's widths and foot).
 pub fn geo() -> Geo {
@@ -199,6 +199,149 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
         list_rows,
         list_icons,
         scroll,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The search view (2026-12-16, the person's decision: Vista's box searches inside the menu as 7's
+// does). Measured on the Reference PC's capture `vista-sm-search-typed` ("note" typed, 800x600):
+// the results stand in the left pane only (the right column, the user tile and the buttons stay;
+// All Programs' row, its line and the programs go), each group under its name in 1E3287-like blue
+// Segoe UI 9 pt (no count, unlike 7's) with a D8E0EF line from 6 after the name to 15 short of the
+// pane's right; rows 20 apart, each box 242 x 19 from x 15, its 16 x 16 picture 5 in and 1 down, its
+// name from x 37, capitals 5 down; at the pane's foot "See all results" and "Search the Internet",
+// 22 apart, each with its magnifier; the row chosen by the keys Vista's own picture 565, under the
+// pointer 567 (as the program rows); the typed text in the box (Windows 7's rule: 6 in), the
+// magnifier replaced by Vista's blue cross.
+// A second group (the capture `vista-dlg-search-n2`, "n" typed: Programs, then Favorites and History)
+// starts at the foot of the last row's box above it. PROVISIONAL: its line's colour (B2C1E0 there, read at
+// one column) is drawn as the first's.
+
+/// The typed text's cell top below the box's top (measured: "note"'s x-height from row 9 of the box).
+const BOX_TEXT_DOWN: i32 = 5;
+
+/// The box as the typed text's rule sees it (`search::box_line`: 6 in from its left): Vista's ring is
+/// one pixel wider on the left than 7's box, so its text stands one further in (measured: "note").
+pub(crate) fn text_box(s: Rect) -> Rect {
+    Rect { x: s.x + 1, w: s.w - 1, ..s }
+}
+
+/// The search view's lengths (the menu's own coordinates).
+pub(crate) mod found {
+    pub const ROW_X: i32 = 15;
+    pub const ROW_W: i32 = 242;
+    pub const ROW: i32 = 20;
+    pub const ROW_BOX: i32 = 19;
+    pub const FIRST_HEADER: i32 = 9;
+    /// From a header's block top: its capitals, its line's row, its first row's box.
+    pub const HEADER_CAPS: i32 = 9;
+    pub const HEADER_LINE: i32 = 13;
+    pub const HEADER: i32 = 25;
+    pub const HEADER_TEXT_X: i32 = 23;
+    pub const LINE_GAP: i32 = 6;
+    pub const LINE_END: i32 = 246;
+    pub const ICON_AT: (i32, i32) = (5, 1);
+    pub const TEXT_X: i32 = 37;
+    pub const CAPS: i32 = 5;
+    /// "See all results" and "Search the Internet": their boxes' tops above the band, their
+    /// magnifier's place and their letters'.
+    pub const ALL_ABOVE_BAND: i32 = 47;
+    pub const FOOT_ROW: i32 = 22;
+    pub const FOOT_ICON_AT: (i32, i32) = (0, 2);
+    pub const FOOT_TEXT_X: i32 = 35;
+    pub const FOOT_CAPS: i32 = 5;
+    /// The rows end this far above "See all results".
+    pub const ROWS_GAP: i32 = 4;
+}
+
+pub const ALL_RESULTS: &str = "See all results";
+pub const INTERNET: &str = "Search the Internet";
+/// A group's name (Vista's colour, read off the capture's stems).
+pub const HEADER_TEXT: u32 = 0xFF1E_3287;
+pub const HEADER_LINE_COLOR: u32 = 0xFFD8_E0EF;
+
+const SELECTED: Pic = pic!("vista/sm-search-selected-565-pm", 7, 74, 1);
+const CLEAR: Pic = pic!("vista/sm-search-clear", 15, 15, 1);
+const MORE_GLASS: Pic = pic!("vista/sm-search-more", 16, 16, 1);
+
+/// The search's results laid out in a menu `h` rows high (`search::Layout`, Vista's places): the
+/// groups' headers and rows in the left pane, as many as fit above "See all results" (dealt as 7's:
+/// `search::allot`), then "See all results" and "Search the Internet"; the clear cross where the
+/// magnifier stood.
+pub fn search_layout(h: i32, search: &crate::seven::search::Search) -> crate::seven::search::Layout {
+    use crate::seven::search::{Layout, MAX_HITS, Spot, allot};
+    use found::*;
+    let band_top = h - BAND_H;
+    let all = Rect::new(ROW_X, band_top - ALL_ABOVE_BAND, ROW_W, ROW_BOX + 1);
+    let internet = Rect { y: all.y + FOOT_ROW, ..all };
+    let lens: Vec<usize> = search.groups.iter().map(|g| g.hits.len().min(MAX_HITS)).collect();
+    let shown = allot(&lens, all.y - ROWS_GAP - FIRST_HEADER, HEADER, ROW);
+    let mut out = Layout { shown: shown.clone(), ..Layout::default() };
+    let mut y = FIRST_HEADER;
+    for (k, &n) in shown.iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        out.spots.push((Spot::Header(k), Rect::new(ROW_X, y + HEADER_CAPS - 3, ROW_W, 15)));
+        y += HEADER;
+        for i in 0..n {
+            let r = Rect::new(ROW_X, y, ROW_W, ROW_BOX);
+            out.icons.push(Rect::new(r.x + ICON_AT.0, r.y + ICON_AT.1, 16, 16));
+            out.spots.push((Spot::Row(k, i), r));
+            y += ROW;
+        }
+        // The next group's block starts at the last row's box's foot (the Vista PC's `vista-dlg-search-n2`:
+        // "Favorites and History" capitals at 162 after six Programs rows from 34).
+        y -= ROW - ROW_BOX;
+    }
+    out.spots.push((Spot::More, all));
+    out.spots.push((Spot::Internet, internet));
+    // (the cross's cut stands where it was cut from: 241, 542 on the 569-row menu)
+    out.clear = Rect::new(BOX_X + BOX_W - 20, band_top + BOX_Y - 1 + 5, CLEAR.w, CLEAR.h);
+    out
+}
+
+/// Paints the results over the left pane (the pane already laid): the chosen spot (`hot`: by the
+/// keys 565, by the pointer 567), the headers with their lines, the rows, the two lines at the foot.
+fn paint_search(fb: &mut Framebuffer, search: &crate::seven::search::Search, l: &crate::seven::search::Layout, hot: Option<usize>) {
+    use crate::seven::search::Spot;
+    use found::*;
+    let font = crate::text::segoe(12, false);
+    let (cap_top, _) = sm::capitals(font);
+    if let Some((spot, r)) = hot.and_then(|i| l.spots.get(i)) {
+        match spot {
+            Spot::Header(_) => {}
+            _ if search.pointer => paint_hot(fb, *r),
+            _ => nine(fb, SELECTED, 0, *r, (3, 3, 3, 3)),
+        }
+    }
+    let mut icons = l.icons.iter();
+    for (spot, r) in &l.spots {
+        match *spot {
+            Spot::Header(i) => {
+                let block = r.y - (HEADER_CAPS - 3);
+                let caps = block + HEADER_CAPS;
+                let title = search.groups[i].kind.title();
+                let end = HEADER_TEXT_X + font.draw(fb, HEADER_TEXT_X, caps - cap_top, title, HEADER_TEXT);
+                let x = end + LINE_GAP;
+                if x < LINE_END {
+                    fb.hline(x, block + HEADER_LINE, LINE_END - x + 1, HEADER_LINE_COLOR);
+                }
+            }
+            Spot::Row(i, j) => {
+                let hit = &search.groups[i].hits[j];
+                if let (Some(b), Some(icon)) = (icons.next(), &hit.icon) {
+                    fb.draw_icon(icon, b.x + (b.w - icon.width) / 2, b.y + (b.h - icon.height) / 2);
+                }
+                let name = crate::seven::search::ellipsized(font, &hit.name, r.right() - 6 - TEXT_X);
+                font.draw(fb, TEXT_X, r.y + CAPS - cap_top, &name, crate::seven::search::ROW_TEXT);
+            }
+            Spot::More | Spot::Internet => {
+                at_size(fb, MORE_GLASS, 0, r.x + FOOT_ICON_AT.0, r.y + FOOT_ICON_AT.1);
+                let words = if *spot == Spot::More { ALL_RESULTS } else { INTERNET };
+                font.draw(fb, FOOT_TEXT_X, r.y + FOOT_CAPS - cap_top, words, crate::seven::search::MORE_TEXT);
+            }
+        }
     }
 }
 
@@ -290,6 +433,8 @@ fn fold_arrow(fb: &mut Framebuffer, r: Rect) {
 /// Paints the menu into `fb` (at least `W` x the menu's height, its top left at (0, 0)): the
 /// window's see-through pixels keep what `fb` holds there.
 pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
+    // (kept only while a recording runs: the menu drawn from its masters above size 1, `vista4`)
+    crate::vista4::menu::note(menu, l);
     let h = menu.height;
     for y in 0..h {
         for x in 0..W {
@@ -300,10 +445,21 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
             }
         }
     }
+    // Searching: the results in the left pane (no programs, no All Programs, no line).
+    let found = menu.search.as_ref().map(|s| (s, search_layout(h, s)));
+    if let Some((s, sl)) = &found {
+        let hot = match menu.hot {
+            Some(Hot::Result(i)) => Some(i),
+            _ => None,
+        };
+        paint_search(fb, s, sl, hot);
+    }
     if let Some(list) = &menu.list {
         sm::paint_list(fb, menu, list, l);
     }
-    at_size(fb, LINE, 0, PANE_X + 2 + (l.geo.pane_w - LINE.w) / 2, l.line_row);
+    if found.is_none() {
+        at_size(fb, LINE, 0, PANE_X + 2 + (l.geo.pane_w - LINE.w) / 2, l.line_row);
+    }
     for &row in &l.separators {
         at_size(fb, SEPARATOR, 0, LEFT_W + (RIGHT_W - 128) / 2, row);
     }
@@ -338,16 +494,42 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         (None, true) => (ARROW_HOT, WORD_ALL),
     };
     let a = l.all_rows;
-    at_size(fb, arrow, 0, 13, a.y + (a.h - arrow.h - 1) / 2);
-    word(fb, w, WORD_X, a.y + WORD_DOWN);
+    if found.is_none() {
+        at_size(fb, arrow, 0, 13, a.y + (a.h - arrow.h - 1) / 2);
+        word(fb, w, WORD_X, a.y + WORD_DOWN);
+    }
     // The search box: its fourth state (white, the caret's) as the menu opens; while a button is
     // held down the box has lost the focus (its first).
     let s = l.search_box;
     nine(fb, SEARCH_BOX, if menu.pressed { 0 } else { 3 }, s, (3, 5, 5, 5));
-    cut_at(fb, GLASS, s.x + 233, s.y + 3);
-    // (the hint as Vista drew it, a cut: Bevel95's stored italic is Windows 7's)
-    let _ = &menu.search_hint;
-    cut_at(fb, HINT, s.x + 9, s.y + 8);
+    match &found {
+        // The typed text (7's rule: 6 in, the shown part as 7's box shows it), the caret, and
+        // Vista's cross where the magnifier stood.
+        Some((search, sl)) => {
+            let g = &l.geo;
+            let (first, shown, x) = crate::seven::search::box_line(g, text_box(s), &search.text, menu.caret.at, sl);
+            let font = crate::text::segoe(12, false);
+            font.draw(fb, x, s.y + BOX_TEXT_DOWN, shown, crate::seven::search::BOX_TEXT);
+            if menu.caret.shown {
+                let places = crate::seven::search::stops(font, x, shown);
+                let k = menu.caret.at.min(search.text.chars().count()).saturating_sub(first).min(places.len() - 1);
+                let r = crate::seven::search::caret_rect(s, places[k]);
+                fb.vline(r.x, r.y, r.h, crate::seven::search::BOX_TEXT);
+            }
+            cut_at(fb, CLEAR, sl.clear.x, sl.clear.y);
+        }
+        None => {
+            cut_at(fb, GLASS, s.x + 233, s.y + 3);
+            // (the hint as Vista drew it, a cut: Bevel95's stored italic is Windows 7's)
+            let _ = &menu.search_hint;
+            cut_at(fb, HINT, s.x + 9, s.y + 8);
+            // The caret at the empty box's start while it shows (as 7's: 6 in).
+            if menu.caret.shown {
+                let r = crate::seven::search::caret_rect(s, text_box(s).x + crate::seven::search::TEXT_IN);
+                fb.vline(r.x, r.y, r.h, crate::seven::search::BOX_TEXT);
+            }
+        }
+    }
     let names = std::iter::once(menu.user.as_str()).chain(menu.right.iter().filter_map(|e| match e {
         RightEntry::Item(s) => Some(s.as_str()),
         RightEntry::Separator => None,

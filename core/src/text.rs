@@ -71,6 +71,15 @@ const STORED: [(&str, i32, bool, crate::art::Pic); 19] = [
 const COMPOSITED: [u8; 25] =
     [0, 18, 39, 56, 72, 86, 101, 114, 127, 138, 149, 159, 170, 177, 184, 193, 202, 205, 212, 219, 224, 230, 240, 245, 255];
 
+/// `COMPOSITED` between its steps: the share (0..255) for levels summing `r + 2g + b` = `sum`
+/// (0..24; levels between whole ones, as letters drawn at another size give).
+pub(crate) fn composited_share(sum: f64) -> f64 {
+    let s = sum.clamp(0.0, 24.0);
+    let (k, t) = (s.floor() as usize, s - s.floor());
+    let at = |i: usize| f64::from(COMPOSITED[i.min(24)]);
+    at(k) * (1.0 - t) + at(k + 1) * t
+}
+
 /// Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100, 125, 150, 175 and
 /// 200% (12, 15, 18, 21, 24 px), drawn by the owner's Windows 7 Reference PC itself and stored with
 /// their coverage levels (`Font::new_smooth`; made by `core/tests/seven_letters.rs`), and the
@@ -890,6 +899,43 @@ impl Font {
             return self.draw(fb, x, y, text, color);
         }
         self.draw_smooth(fb, x, y, text, color, clip)
+    }
+
+    /// What `draw` lays for `text` with the pen at (0, 0), as coverage: each pixel's ClearType
+    /// levels (red, green, blue; 0..=6), where two letters' boxes meet the larger level of each
+    /// channel; letters without levels give 6 where they have ink. For drawing the letters at another
+    /// size (the 7 style drawn from its masters, `seven4::bar`).
+    pub fn coverage(&self, text: &str) -> Vec<((i32, i32), [u8; 3])> {
+        let mut pen = 0;
+        let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
+        for (ch, _) in extra::groups(text) {
+            let pick = self.pick(ch);
+            let (g, l) = match &pick {
+                Pick::Own(i) => (&self.glyphs[*i], self.levels.get(*i).map(Vec::as_slice)),
+                Pick::Extra(e) => (&e.glyph, Some(e.levels.as_slice())),
+                Pick::Nothing => continue,
+            };
+            for row in 0..self.height {
+                for col in 0..g.ink_w {
+                    let k = match l.filter(|l| !l.is_empty()) {
+                        Some(l) => {
+                            let p = ((row * g.ink_w + col) * 3) as usize;
+                            [l[p], l[p + 1], l[p + 2]]
+                        }
+                        None if g.ink.get((row * g.ink_w + col) as usize) == Some(&true) => [6, 6, 6],
+                        None => [0, 0, 0],
+                    };
+                    if k != [0, 0, 0] {
+                        let e = cover.entry((pen + g.ink_x + col, row)).or_default();
+                        for c in 0..3 {
+                            e[c] = e[c].max(k[c]);
+                        }
+                    }
+                }
+            }
+            pen += g.advance;
+        }
+        cover.into_iter().collect()
     }
 
     fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32, clip: i32) -> i32 {

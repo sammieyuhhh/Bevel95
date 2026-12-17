@@ -77,6 +77,9 @@ struct Open {
     grab: Option<i32>,
     glow: Vec<(PointerPart, f32, i32)>,
     glow_at: Instant,
+    /// Drawn sharp at the size (2026-12-15, stage 6: `seven4::volume`): the letters' way; None: the
+    /// 100% picture enlarged.
+    hd: Option<bevel_core::seven4::bar::Letters>,
 }
 
 /// The Aero flyout's glass behind its window (without the reflection), whether that glass was read
@@ -155,6 +158,7 @@ pub fn open(owner: HWND) -> bool {
             grab: None,
             glow: Vec::new(),
             glow_at: Instant::now(),
+            hd: crate::tray_box::sharp_letters(factor),
         })
     });
     repaint(hwnd);
@@ -477,6 +481,13 @@ fn present() {
         let at = crate::layered::shadowed(o.rect, f);
         let small = crate::layered::shadowed(Rect::new(0, 0, o.layout.width, o.layout.height), Scale::ONE);
         let s = state(o);
+        // Drawn sharp at the size (stage 6): the frame from the new material, the face from its
+        // masters (only the client drawn again while the meter moves: `seven4::frame::paint`).
+        if let Some(letters) = o.hd {
+            let behind = bevel_core::seven4::frame::Behind { glass: &a.glass, at: (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y), screen: (a.monitor.w, a.monitor.h) };
+            let (over_black, coverage) = bevel_core::seven4::volume::paint(&o.layout, &s, f, letters, Some(behind));
+            return Some((o.hwnd, Rect::new(at.x, at.y, over_black.width, over_black.height), over_black, coverage));
+        }
         let draw = |fb: &mut Framebuffer| {
             let on_screen = (f.old(o.rect.x - a.monitor.x), f.old(o.rect.y - a.monitor.y));
             volume::paint_aero(fb, &o.layout, &a.glass, on_screen, (f.old_cover(a.monitor.w), f.old_cover(a.monitor.h)), &s);
@@ -499,6 +510,11 @@ fn paint(hwnd: HWND) {
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     with_open(|o| {
         if o.aero.is_some() {
+            return;
+        }
+        if let Some(letters) = o.hd {
+            let (big, _) = bevel_core::seven4::volume::paint(&o.layout, &state(o), o.factor, letters, None);
+            blit(hdc, &big, big.width);
             return;
         }
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);

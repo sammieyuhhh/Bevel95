@@ -23,7 +23,9 @@ Set-Location -LiteralPath $root
 # (the review of 2026-12-03, C4: "needs ... private/" was missed, and "probe" inside a path such as
 # private/probes/... left real proofs out; a probe is a test whose reason STARTS with "a probe":
 # it asserts nothing, so it is run and reported apart, never counted as a proof.)
-$include = '(?i)needs the|needs .*private|reads the owner''s private|reads the private|reads private/|in the owner''s private|installed on this PC'
+# (an outside review of 2026-12-16: "reads the Vista Reference PC's private captures" matched none
+# of these, so Vista's four comparisons were never run: "reads the ... private" added)
+$include = '(?i)needs the|needs .*private|reads the owner''s private|reads the private|reads the .*private|reads private/|in the owner''s private|installed on this PC'
 $exclude = '(?i)writes|rewrites|^a probe|timed|a measurement|measures|compare-refs|regen|taskbar|contacts github|internet'
 $probe = '(?i)^a probe'
 $pattern = '#\[ignore\s*=\s*"((?:[^"\\]|\\.)*)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn\s+(\w+)'

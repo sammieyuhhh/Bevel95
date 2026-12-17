@@ -539,7 +539,11 @@ pub fn upscale_on(full: &Framebuffer, under: &Framebuffer, ops: &[Op], scale: Sc
             continue;
         }
         let sh = op.pic.height / op.states.max(1);
-        let (w, h) = (times(scale, op.pic.width), times(scale, sh));
+        // The round arrow (no margins, not tiled) is made once at the rectangle it is laid in: 19
+        // times the size can be a column more or less than that rectangle at a size between whole
+        // numbers, and the stretch then doubled or dropped a column (an outside artist's review,
+        // 2026-12-15). Every other part keeps its master shrunk to its 1x size times the size.
+        let (w, h) = if op.master == Master::TrayChevron { (r.w, r.h) } else { (times(scale, op.pic.width), times(scale, sh)) };
         let p = shrunk(op.master, op.state, w, h);
         let m = op.margins;
         let margins = (times(scale, m.0), times(scale, m.1), times(scale, m.2), times(scale, m.3));
@@ -717,6 +721,41 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// An outside artist's review (2026-12-15): the round notification arrow (19 x 20 at 1x, no
+    /// margins, not tiled) is resampled from its master straight to the rectangle it is laid in at the
+    /// size, never first to 19 times the size and then stretched to that rectangle by a column more
+    /// or less. Six states, sizes 1.25 to 4 in quarters, four successive 1x places (the phases of every
+    /// place; 0 to 3 are those of 696 to 699: at 1.5 and x = 699 the rectangle is 29 wide where 19
+    /// times the size is 28, at 3.25 61 where it is 62), over an opaque underlay: byte for byte the
+    /// master resampled once to the final rectangle and laid over the underlay enlarged.
+    #[test]
+    fn the_round_arrow_is_sized_once_to_its_final_rectangle() {
+        const ARROW1: Pic = crate::art::pic_exactly::<{ 19 * 120 * 4 }>("xp/tray-chevron", Look::WinXp);
+        let arrow = rgba(&ARROW1, 19);
+        let mut wrong = Vec::new();
+        for state in 0..6 {
+            for quarters in 5..=16 {
+                for x in 0..4 {
+                    let under = Framebuffer::new(30, 30, 0xFF00_40C0);
+                    let at = Rect::new(x, 5, 19, 20);
+                    let mut fb = under.clone();
+                    let ((), ops) = record(|| paint_part_as(Master::TrayChevron, &mut fb, &arrow, 6, state, (0, 0, 0, 0), at, false));
+                    let s = Scale::from_quarters(quarters);
+                    let big = upscale_on(&fb, &under, &ops, s);
+                    let mut want = s.enlarge(&under);
+                    let place = s.rect(at);
+                    let p = resample(&master_pic(Master::TrayChevron, state), place.w, place.h);
+                    crate::xp::paint_part(&mut want, &p, 1, 0, (0, 0, 0, 0), place, false);
+                    let differ = big.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+                    if differ > 0 || (big.width, big.height) != (want.width, want.height) {
+                        wrong.push(format!("state {state}, {quarters} quarters, x {x} ({} wide): {differ} pixels differ", place.w));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} cases: {wrong:?}", wrong.len());
     }
 
     /// Area shrinking keeps a flat colour flat and its see-through share; enlarging too.

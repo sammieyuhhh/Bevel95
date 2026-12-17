@@ -687,15 +687,25 @@ pub fn layout(d: &DateTime, fonts: &Fonts) -> DateTimeLayout {
     DateTimeLayout { width: SIZE.0, height: SIZE.1, tabs, page: PAGE, parts }
 }
 
-/// Text cut off at `clip`'s edges, as a control's text is.
+/// Text cut off at `clip`'s edges, as a control's text is. Drawn over what is there (2026-12-16:
+/// over a see-through scratch, ClearType letters, the 7 and Vista looks', were blended with black
+/// and came out heavy in Run's list); the classic looks' solid letters come out as before.
 pub(crate) fn draw_clipped(fb: &mut Framebuffer, font: &Font, (x, y): (i32, i32), text: &str, color: u32, clip: Rect) {
-    let mut scratch = Framebuffer::new(clip.w, clip.h, 0);
+    let (fw, fh) = (fb.width, fb.height);
+    let inside = |i: i32, j: i32| (0..fw).contains(&(clip.x + i)) && (0..fh).contains(&(clip.y + j));
+    let mut scratch = Framebuffer::new(clip.w.max(0), clip.h.max(0), 0);
+    for j in 0..clip.h {
+        for i in 0..clip.w {
+            if inside(i, j) {
+                scratch.set(i, j, fb.get(clip.x + i, clip.y + j));
+            }
+        }
+    }
     font.draw(&mut scratch, x - clip.x, y - clip.y, text, color);
     for j in 0..clip.h {
         for i in 0..clip.w {
-            let p = scratch.get(i, j);
-            if p != 0 {
-                fb.set(clip.x + i, clip.y + j, p);
+            if inside(i, j) {
+                fb.set(clip.x + i, clip.y + j, scratch.get(i, j));
             }
         }
     }
@@ -1520,6 +1530,18 @@ impl kit::Form for DateTimeWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ClearType letters drawn clipped come out as drawn straight onto the same white (they were
+    /// blended with black and came out heavy in Run's list under 7 and Vista).
+    #[test]
+    fn clipped_cleartype_letters_blend_with_what_is_under_them() {
+        let font = crate::text::tahoma_cleartype(false);
+        let mut straight = Framebuffer::new(120, 20, 0xFFFF_FFFF);
+        font.draw(&mut straight, 2, 2, "made-up-one", 0xFF00_0000);
+        let mut clipped = Framebuffer::new(120, 20, 0xFFFF_FFFF);
+        draw_clipped(&mut clipped, font, (2, 2), "made-up-one", 0xFF00_0000, Rect::new(0, 0, 120, 20));
+        assert!(straight == clipped);
+    }
 
     #[test]
     fn calendar_arithmetic() {

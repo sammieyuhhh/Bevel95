@@ -332,9 +332,14 @@ pub fn place_cascade(
         let dpi = menu.seven_dpi.unwrap_or_default();
         let layout = layout_root(theme, fonts, era, menu, style, long, offset, scale, screen);
         // Its first entry level with the entry it opens from (the menu's border above it), its left
-        // edge on the parent's right edge less the border, or left of the parent if no room.
-        let b = crate::seven::popup::Geo::of(dpi).border;
-        let (w, h) = (layout.width, layout.height);
+        // edge on the parent's right edge less the border, or left of the parent if no room. In
+        // screen pixels: the window's size and border at the size, as the platform makes the
+        // window (an outside review of 2026-12-16: the 1x size against the screen put the Bevel95
+        // submenu half off a 1080-row screen at 2, over its parent).
+        // (`at`: the screen pixels the border's 1x columns cover, so the first entry's top, which
+        // the parent's entry gives as `at` of its 1x top, is level with the entry's)
+        let b = scale.at(crate::seven::popup::Geo::of(dpi).border);
+        let (w, h) = (scale.len(layout.width), scale.len(layout.height));
         let x = if parent.right() - b + w <= screen.right() { parent.right() - b } else { (parent.x + b - w).max(screen.x) };
         let y = (entry.y - b).min(screen.bottom() - h).max(screen.y);
         return (layout, x, y);
@@ -475,9 +480,10 @@ mod tests {
             MenuEntry::item("E&xit", None),
         ];
         let long = long_rule(Era::Win2000, LongKind::Other, false);
-        for dpi in [Dpi::P100, Dpi::P150, Dpi::P200] {
+        {
+            let dpi = Dpi::P100;
             let menu = Menu { seven_dpi: Some(dpi), ..Menu::new(entries.clone()) };
-            let screen = Rect::new(0, 0, 1024 * dpi.quarters() / 4, 768 * dpi.quarters() / 4);
+            let screen = Rect::new(0, 0, 1024, 768);
             let root = layout_root(&WIN2000, &f, Era::Win2000, &menu, MenuStyle::SevenPopup, long, 0, Scale::ONE, screen);
             let parent = Rect::new(100, 100, root.width, root.height);
             let entry = Rect::new(103, 130, root.width - 6, 20);
@@ -493,7 +499,28 @@ mod tests {
             }
             assert!(g.item_h > letters.height, "{dpi:?}: rows taller than the letters' cell");
             let widest = letters.measure("Switch to Windows desktop") + letters.measure("Ctrl+Win+W");
-            assert!(root.width < widest + g.extra_w + 4 * dpi.quarters() + 20, "{dpi:?}: no wider than its lines need");
+            assert!(root.width < widest + g.extra_w + 16 + 20, "{dpi:?}: no wider than its lines need");
+        }
+        // Above size 1 (an outside review of 2026-12-16): placed by the window's own size at the
+        // size, as the platform makes it: beside its entry with room; near the screen's right and
+        // bottom left of its parent and up from the bottom, never off the screen.
+        for q in [5, 6, 7, 8] {
+            let s = Scale::from_quarters(q);
+            let menu = Menu { seven_dpi: Some(Dpi::P100), ..Menu::new(entries.clone()) };
+            let screen = Rect::new(0, 0, 1920, 1080);
+            let root = layout_root(&WIN2000, &f, Era::Win2000, &menu, MenuStyle::SevenPopup, long, 0, s, screen);
+            let (w, h) = (s.len(root.width), s.len(root.height));
+            for (px, py, row) in [(100, 100, 30), (1920 - w - 4, 1080 - h, root.rects[6].y)] {
+                let parent = Rect::new(px, py, w, h);
+                let entry = Rect::new(px + s.at(3), py + s.at(row), w - 2 * s.at(3), s.len(20));
+                let (child, x, y) =
+                    place_cascade(&WIN2000, &f, Era::Win2000, &menu, MenuStyle::SevenPopup, long, 0, s, screen, parent, entry, false);
+                let (cw, ch) = (s.len(child.width), s.len(child.height));
+                let want_x = if px == 100 { parent.right() - s.at(3) } else { parent.x + s.at(3) - cw };
+                assert_eq!(x, want_x, "{s}: beside its parent");
+                assert_eq!(y, (entry.y - s.at(3)).min(1080 - ch), "{s}: level with its entry, or up from the bottom");
+                assert!(x >= 0 && x + cw <= 1920 && y >= 0 && y + ch <= 1080, "{s}: on the screen");
+            }
         }
     }
 

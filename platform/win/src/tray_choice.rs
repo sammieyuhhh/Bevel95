@@ -94,6 +94,11 @@ fn with_known<T>(hwnd: isize, f: impl FnOnce(&Known) -> T) -> T {
     f(&programs[&hwnd])
 }
 
+/// `f` with the program file behind an icon's window ("" when Windows will not say), not copied.
+pub fn with_program_of<T>(hwnd: isize, f: impl FnOnce(&str) -> T) -> T {
+    with_known(hwnd, |k| f(&k.program))
+}
+
 /// The program file behind an icon's window ("" when Windows will not say).
 pub fn program_of(hwnd: isize) -> String {
     with_known(hwnd, |k| k.program.clone())

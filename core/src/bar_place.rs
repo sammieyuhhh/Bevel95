@@ -191,8 +191,10 @@ pub enum Action {
     Nothing,
     /// The two agree.
     Agree,
-    /// Reserve the bar's strip again: given back and asked for afresh, so that Windows works the
-    /// work area out anew.
+    /// Reserve the bar's strip again: the registration renewed (ABM_NEW, a no-op when Windows still
+    /// has it) and the strip asked for again (ABM_QUERYPOS and ABM_SETPOS), so that Windows works the
+    /// work area out anew. Never given back first (2026-12-15: giving it back made the work area the
+    /// whole screen for a moment, and maximized windows grew over the bar).
     Reassert,
     /// Windows' own taskbar still reserves its strip: it is asked to hide itself again (the
     /// record's rules decide whether auto-hide may be switched on; nothing else is written), then
@@ -467,6 +469,69 @@ pub fn stale_maximized(frame: Edges, work: Edges, fullscreen: bool) -> Option<i3
     (!fullscreen && three_sides && frame.bottom < work.bottom).then_some(work.bottom - frame.bottom)
 }
 
+/// The rows a maximized window's height changes by so that it ends at the work area's bottom (on
+/// `monitor`, the main screen), or `None` to leave it: grown as `stale_maximized` grows it; and, only
+/// while the bar's own place is `settling` (`Settle`), shrunk when it reaches below the work area into
+/// the bar's strip but no further than the screen's bottom (the person's report of 2026-12-15: a
+/// maximized window stayed as large as the whole screen, which the work area was for a moment while
+/// the bar changed its height, and covered the bar). Nothing while something is `fullscreen`; a
+/// window is never made larger than the work area nor moved.
+pub fn refit_maximized(frame: Edges, work: Edges, monitor: Edges, fullscreen: bool, settling: bool) -> Option<i32> {
+    if let Some(rows) = stale_maximized(frame, work, fullscreen) {
+        return Some(rows);
+    }
+    let three_sides = (frame.left, frame.top, frame.right) == (work.left, work.top, work.right);
+    (settling && !fullscreen && three_sides && frame.bottom > work.bottom && frame.bottom <= monitor.bottom)
+        .then_some(work.bottom - frame.bottom)
+}
+
+/// Ticks of 100 ms the moment after a change of the bar's own place may last at most: 6 s.
+pub const SETTLE_MOST: u32 = 60;
+
+/// The moment after the bar's own place changed (a new height, the start, the way back from Windows'
+/// taskbar, a display change, a correction): Windows works the work area out again and moves
+/// maximized windows to it, and a maximized window may for that moment be as large as the whole
+/// screen. Meanwhile no maximized window counts as a fullscreen program
+/// (`maximized::fullscreen_settling`), and one left reaching into the bar's strip is fitted back
+/// (`refit_maximized`). It ends at the first look that finds the work area ending at the bar's top
+/// and no maximized window left to fit, and after `SETTLE_MOST` ticks whatever happened: a window
+/// that still covers the whole screen then is judged as before (a real fullscreen program is never
+/// held off for longer).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settle {
+    left: u32,
+}
+
+impl Settle {
+    /// The bar's place changed just now, the bar standing as `stand` (`stand`). Only a bar that
+    /// reserves its strip begins the moment: under its own Auto hide and under 3.1 it reserves
+    /// nothing, nothing is worked out again for it, and the moment would only hold the fullscreen
+    /// rule off for its full 6 s (a review of 2026-12-15, item 3).
+    pub fn begin(&mut self, stand: Stand) {
+        if stand == Stand::Reserves {
+            self.left = SETTLE_MOST;
+        }
+    }
+
+    /// One tick passed.
+    pub fn tick(&mut self) {
+        self.left = self.left.saturating_sub(1);
+    }
+
+    /// Whether the moment lasts.
+    pub fn active(&self) -> bool {
+        self.left > 0
+    }
+
+    /// A look at the bar's place: the work area ends at the bar's top (`agree`) and `fitted`
+    /// maximized windows were fitted just now. Settled when they agree and none was left to fit.
+    pub fn looked(&mut self, agree: bool, fitted: usize) {
+        if agree && fitted == 0 {
+            self.left = 0;
+        }
+    }
+}
+
 /// How many of the rows of a bar `height` rows tall, its top at `top`, are on the main screen whose
 /// bottom is `screen_bottom`: None when the whole bar is on it (no clip), else that many (0 at
 /// least). The bar's window is clipped to them, its drawing and its input alike (an outside review
@@ -531,6 +596,68 @@ mod tests {
     fn maximized_windows_are_left_alone_while_something_is_fullscreen() {
         let e = |left, top, right, bottom| Edges { left, top, right, bottom };
         assert_eq!(stale_maximized(e(0, 0, 2560, 1392), e(0, 0, 2560, 1400), true), None);
+    }
+
+    /// The person's report of 2026-12-15 (2560x1440, the classic bar 56 rows at size 2, 7's 72): a
+    /// maximized window grown to the whole screen while the work area was for a moment the whole
+    /// screen, or left at the classic work area's bottom after 7's taller bar took its place, is fitted
+    /// back to the work area's bottom while the bar's place settles; never outside that moment, never
+    /// while something is fullscreen, never one reaching below the screen (another screen's window) or
+    /// not fitting the work area's sides. Growing is as before, settling or not.
+    #[test]
+    fn a_maximized_window_reaching_into_the_strip_is_fitted_back_only_while_the_place_settles() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        let screen = e(0, 0, 2560, 1440);
+        let seven = e(0, 0, 2560, 1368);
+        let classic = e(0, 0, 2560, 1384);
+        assert_eq!(refit_maximized(screen, seven, screen, false, true), Some(-72), "the whole screen back to 7's work area");
+        assert_eq!(refit_maximized(classic, seven, screen, false, true), Some(-16), "the classic bottom under 7's taller bar");
+        assert_eq!(refit_maximized(screen, classic, screen, false, false), None, "not outside the moment");
+        assert_eq!(refit_maximized(screen, seven, screen, true, true), None, "never while something is fullscreen");
+        assert_eq!(refit_maximized(e(0, 0, 2560, 1450), seven, screen, false, true), None, "not past the screen's bottom");
+        assert_eq!(refit_maximized(e(0, 0, 1280, 1440), seven, screen, false, true), None, "not half the screen wide");
+        assert_eq!(refit_maximized(seven, seven, screen, false, true), None, "fits already");
+        // Growing as before (`stale_maximized`), in the moment or not.
+        assert_eq!(refit_maximized(seven, classic, screen, false, false), Some(16));
+        assert_eq!(refit_maximized(seven, classic, screen, false, true), Some(16));
+    }
+
+    /// The moment after the bar's place changed lasts until a look finds the work area at the bar
+    /// with nothing left to fit, and never longer than `SETTLE_MOST` ticks.
+    #[test]
+    fn the_moment_after_a_change_of_place_is_bounded() {
+        let mut s = Settle::default();
+        assert!(!s.active());
+        s.begin(Stand::Reserves);
+        assert!(s.active());
+        s.looked(false, 0);
+        assert!(s.active(), "the work area not at the bar yet");
+        s.looked(true, 1);
+        assert!(s.active(), "a window was fitted just now: one more look");
+        s.looked(true, 0);
+        assert!(!s.active(), "settled");
+        s.begin(Stand::Reserves);
+        for _ in 0..SETTLE_MOST - 1 {
+            s.tick();
+        }
+        assert!(s.active());
+        s.tick();
+        assert!(!s.active(), "never longer than the bound");
+    }
+
+    /// A review of 2026-12-15, item 3 (a): under Bevel95's own Auto hide and under 3.1 the bar
+    /// reserves nothing, so no moment begins (it ran its full 6 s there, holding the fullscreen rule
+    /// off for maximized windows); the stand is the one `bar::reposition` goes by.
+    #[test]
+    fn the_moment_begins_only_for_a_bar_that_reserves() {
+        let classic = BarStyle::Classic;
+        for (stand, begins) in [(stand(classic, false), true), (stand(classic, true), false), (stand(BarStyle::Win31, false), false)] {
+            let mut s = Settle::default();
+            s.begin(stand);
+            assert_eq!(s.active(), begins, "{stand:?}");
+        }
+        assert_eq!(stand(classic, true), Stand::Slides);
+        assert_eq!(stand(BarStyle::Win31, false), Stand::Hidden);
     }
     use crate::scale::Scale;
     use crate::theme::{self, BarStyle, Depth, Era};
@@ -608,11 +735,8 @@ mod tests {
                 heights.push(Scale::from_quarters(quarters).len(rows));
             }
         }
-        // Windows 7's own heights at 125%, 150% and 200% (drawn at the screen's pixels).
-        for quarters in [5, 6, 8] {
-            heights.push(crate::seven::Dpi::from_quarters(quarters).unwrap().height());
-        }
-        // The heights the brief names: 28 rows at 1.25 and 1.5, XP's 30 at 1.5, 7's 1.5.
+        // (Windows 7's own heights at 125 to 200% went with its per-size layouts on 2026-12-15.)
+        // The heights the brief names: 28 rows at 1.25, 1.5 and 2, XP's 30 at 1.5.
         for h in [35, 42, 45, 56] {
             assert!(heights.contains(&h), "{h}");
         }

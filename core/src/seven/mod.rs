@@ -30,7 +30,9 @@
 //!
 //! The Start menu is in [`menu`].
 
+pub mod date_time;
 pub mod flyout;
+pub mod framed;
 pub mod glass;
 pub mod jump;
 pub mod key_dialog;
@@ -41,6 +43,8 @@ pub mod peek;
 pub mod popup;
 pub mod preview;
 pub mod search;
+pub mod shut_down;
+pub mod taskbar_props;
 pub mod tray_drag;
 pub mod volume;
 pub mod window_anim;
@@ -102,177 +106,100 @@ pub const TIME_TOP: i32 = 8;
 pub const DATE_TOP: i32 = 25;
 /// The clock's letters: white.
 pub const CLOCK_COLOR: u32 = 0xFFFF_FFFF;
+/// The first row of the boxes under the pointer (a notification icon's, the clock's).
+pub const BOX_TOP: i32 = 2;
 
-/// The screen scale Windows 7 draws the bar for, in quarters of 100% (brief 118: Windows 7 had
-/// custom scalings, so every size Bevel95 offers, 1 to 8, is drawn by its rule). Measured on the
-/// owner's PC at 100, 125, 150, 175 and 200% (`private/probes/win7-pc/scales.md`): laid out anew
-/// (the bar icon + 8 high, slots icon + 28, the notification icons a quarter of 64 per quarter),
-/// Windows' own picture where one exists for the scale (the largest not above it: the orb, the
-/// hidden-icons arrow), every other part the 100% picture as a nine-grid (its margins 1:1, its
-/// middle nearest: one-pixel lines stay one pixel, the fades 39, Show desktop 15). Formulas are
-/// marked; values only measured at the five scales are tables, carried on past 200% by their last
-/// step (PROVISIONAL).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dpi {
-    quarters: i32,
-}
+/// Windows 7's 96 DPI (100%) measures, the only ones the 7 style keeps (2026-12-15, stage 9 of the
+/// 7 style from its masters: the person's decision "Windows 7's own per-size pictures and layouts
+/// go"; Windows 7's measured layouts at 125 to 200%, their tables and formulas, and its per-size
+/// pictures were deleted). Every size is this layout times the size (`enlarged`), drawn sharp from
+/// the masters (`seven4`) or this picture enlarged (`seven_drawn`). Measured on the Reference PC at
+/// 100% (`private/probes/win7-pc/scales.md`); the values are pinned by `the_96_dpi_values_stay`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Dpi;
 
-impl Default for Dpi {
-    fn default() -> Dpi {
-        Dpi::P100
-    }
-}
-
-/// Windows 7's own measured sizes in quarters (its 200, 175, 150, 125 and 100%), largest first.
-const MEASURED: [i32; 5] = [8, 7, 6, 5, 4];
-
-/// How the 7 style draws Bevel95's size `quarters` (2026-12-08, the person's decision: "a scaled
-/// version of the other ones" until 7's large sizes are measured): up to 2 Windows 7's own drawing
-/// at that size (`Dpi`, not enlarged: the factor is 1); above 2 the picture of a measured size,
-/// laid out and drawn there, enlarged as a whole, so every part, letter, picture and box keeps the
-/// proportions Windows 7 gave it. The size: the largest measured one that the size is a whole
-/// number of times (2.5 = 1.25 × 2, 3 = 1.5 × 2, 3.5 = 1.75 × 2, 3.75 = 1.25 × 3, 4 = 2 × 2,
-/// enlarged in clean blocks), else the largest that it is a quarter step of times, enlarged the
-/// even way (area average: 2.25 = 1.5 × 1.5, 2.75 = 1 × 2.75, 3.25 = 1 × 3.25). The window's
-/// layout, hit-testing and the strip it keeps all come from the measured size times the factor.
+/// How the 7 style lays out Bevel95's size `quarters`: always the 100% layout, enlarged by the size
+/// itself. The bar is 40 rows times the size (80 at 2), its slots 60 wide times the size; every
+/// window's layout, hit-testing and the strip the bar keeps come from the 100% layout times the size.
 pub fn enlarged(quarters: i32) -> (Dpi, crate::scale::Scale) {
-    use crate::scale::{Scale, Way};
-    let q = quarters.clamp(4, 32);
-    if q <= 8 {
-        return (Dpi { quarters: q }, Scale::ONE);
-    }
-    if let Some(&b) = MEASURED.iter().find(|&&b| q % b == 0) {
-        return (Dpi { quarters: b }, Scale::whole(q / b));
-    }
-    let b = MEASURED.iter().copied().find(|&b| (4 * q) % b == 0).unwrap_or(4);
-    (Dpi { quarters: b }, Scale::from_quarters(4 * q / b).with_way(Way::Even))
+    (Dpi::P100, crate::scale::Scale::from_quarters(quarters.clamp(4, 32)))
 }
 
 impl Dpi {
-    pub const P100: Dpi = Dpi { quarters: 4 };
-    pub const P125: Dpi = Dpi { quarters: 5 };
-    pub const P150: Dpi = Dpi { quarters: 6 };
-    pub const P175: Dpi = Dpi { quarters: 7 };
-    pub const P200: Dpi = Dpi { quarters: 8 };
+    pub const P100: Dpi = Dpi;
 
-    /// The scale for Bevel95's size in quarters (4 is 100%), any size it offers (4 to 32).
-    pub const fn from_quarters(quarters: i32) -> Option<Dpi> {
-        if quarters >= 4 && quarters <= 32 { Some(Dpi { quarters }) } else { None }
-    }
-
-    /// The scale in quarters.
-    pub const fn quarters(self) -> i32 {
-        self.quarters
-    }
-
-    /// A value measured at 100..200% (`table[q - 4]`), carried on past 200% by its last step.
-    const fn measured(self, table: [i32; 5]) -> i32 {
-        let q = self.quarters;
-        if q <= 8 { table[(q - 4) as usize] } else { table[4] + (table[4] - table[3]) * (q - 8) }
-    }
-
-    /// The bar's height (formula: the icon and 8).
+    /// The bar's height (the program picture and 8).
     pub const fn height(self) -> i32 {
-        self.icon() + 8
+        HEIGHT
     }
 
-    /// A program's picture, square (formula: 8 per quarter, Windows' large icon size).
+    /// A program's picture, square (Windows' large icon).
     pub const fn icon(self) -> i32 {
-        self.quarters * 8
+        ICON
     }
 
     /// A slot's full width (the picture and 14 on each side).
     pub const fn slot_w(self) -> i32 {
-        self.icon() + 28
+        SLOT_W
     }
 
-    /// The orb's bitmap (square: 54 is 6805, whose bar part the 100% cut is): the largest of
-    /// explorer.exe's four not above the scale (175% takes the 150% one, as on the owner's PC).
-    pub const fn orb_side(self) -> i32 {
-        match self.quarters {
-            8.. => 106,
-            6 | 7 => 81,
-            5 => 66,
-            _ => 54,
-        }
-    }
-
-    /// The left zone's last column (the orb's width and one).
+    /// The left zone's last column (the 54-pixel orb's width and one).
     pub const fn left_zone_end(self) -> i32 {
-        self.orb_side() + 1
+        LEFT_ZONE_END
     }
 
     /// The first slot's x.
     pub const fn first_slot(self) -> i32 {
-        self.left_zone_end() + 4
+        FIRST_SLOT
     }
 
-    /// The narrowest a slot's share gets before the bar pages (measured at 100%: a slot 12
-    /// narrower than its full width; the same 12 elsewhere, PROVISIONAL).
+    /// The narrowest a slot's share gets before the bar pages (measured: a slot 10 narrower than its
+    /// full width).
     pub const fn min_step(self) -> i32 {
-        self.slot_w() - 10
+        MIN_STEP
     }
 
-    /// A notification icon (square; formula: 4 per quarter), and the step from one to the next
-    /// (formula: one and a half icons).
+    /// A notification icon (square), and the step from one to the next.
     pub const fn tray_icon(self) -> i32 {
-        self.quarters * 4
+        TRAY_ICON
     }
 
     pub const fn tray_step(self) -> i32 {
-        self.tray_icon() * 3 / 2
+        TRAY_ICON_STEP
     }
 
-    /// The first notification icon's column from the zone's first one (table: 27, 38, 52, 60, 68).
+    /// The first notification icon's column from the zone's first one.
     pub const fn tray_x(self) -> i32 {
-        self.measured([27, 38, 52, 60, 68])
+        TRAY_ICON_X
     }
 
-    /// The icons' row (table: 13, 15, 17, 19, 22; centred and a row lower, two at 200%: the
-    /// owner's s200-desktop shows the speaker's foot on row 53).
+    /// The icons' row.
     pub const fn tray_y(self) -> i32 {
-        self.measured([13, 15, 17, 19, 22])
+        TRAY_ICON_Y
     }
 
-    /// The gap from the last icon to the clock's space (formula, PROVISIONAL: 9 at 100%, scaled).
+    /// The gap from the last icon to the clock's space (PROVISIONAL).
     pub const fn clock_gap(self) -> i32 {
-        9 * self.quarters / 4
+        CLOCK_GAP
     }
 
-    /// The hidden-icons arrow's theme picture (width, state height: the largest of 1062, 1063,
-    /// 1064 not above the scale) and its place from the zone's first column and the bar's top
-    /// (table, from the glyph's measured place: x 0, 3, 7, 11, 14; y 11, 13, 15, 19, 24).
-    const fn arrow_picture(self) -> (i32, i32, i32, i32) {
-        let (w, h) = match self.quarters {
-            6.. => (29, 28),
-            5 => (25, 24),
-            _ => (21, 20),
-        };
-        (w, h, self.measured([0, 3, 7, 11, 14]), self.measured([11, 13, 15, 19, 24]))
-    }
-
-    /// The clock's two lines' first rows (table: time 8, 9, 11, 12, 14; date 25, 31, 37, 42, 47).
+    /// The clock's two lines' first rows.
     pub const fn clock_rows(self) -> (i32, i32) {
-        (self.measured([8, 9, 11, 12, 14]), self.measured([25, 31, 37, 42, 47]))
+        (TIME_TOP, DATE_TOP)
     }
 
-    /// The stand-in letters' size for the scale (Tahoma, regular; PROVISIONAL: Windows 7 drew
-    /// Segoe UI 9 pt at the screen's DPI): 11 px at 100%, 2 more per quarter, at most 25 (the
-    /// largest stored: Windows' letter maker here takes no taller Tahoma; 2.75 and up keep it).
+    /// The stand-in letters' size (Tahoma, regular; PROVISIONAL: Windows 7 drew Segoe UI 9 pt).
     pub const fn letters_px(self) -> i32 {
-        let px = 11 + 2 * (self.quarters - 4);
-        if px > 25 { 25 } else { px }
+        11
     }
 
-    /// Windows 7's own letters' size (brief 120): Segoe UI 9 pt at the scale, 12, 15, 18, 21, 24 px
-    /// at 100..200% (3 a quarter); past 200% the 200% one (PROVISIONAL: no capture there).
+    /// Windows 7's own letters' size (brief 120): Segoe UI 9 pt, 12 px.
     pub const fn segoe_px(self) -> i32 {
-        let px = 12 + 3 * (self.quarters - 4);
-        if px > 24 { 24 } else { px }
+        12
     }
 
-    /// Windows 7's own letters at the scale: Segoe UI with ClearType as the owner's Windows 7
-    /// drew it (`text::segoe`), regular or the italic (the search box's hint).
+    /// Windows 7's own letters: Segoe UI with ClearType as the Reference PC's Windows 7 drew it
+    /// (`text::segoe`), regular or the italic (the search box's hint).
     pub fn letters(self, italic: bool) -> &'static Font {
         crate::text::segoe(self.segoe_px(), italic)
     }
@@ -312,7 +239,7 @@ pub enum Press {
 }
 
 impl Press {
-    fn index(self) -> i32 {
+    pub(crate) fn index(self) -> i32 {
         match self {
             Press::Normal => 0,
             Press::Hot => 1,
@@ -554,11 +481,9 @@ pub struct Layout {
     pub show_desktop: Rect,
     /// The page arrows, when the slots are a page of a full bar (up: the top half).
     pub pages: Option<Rect>,
-    /// The scale it is laid out for, and the bar's height.
+    /// The scale it is laid out for (96 DPI), and the bar's height.
     pub dpi: Dpi,
     pub height: i32,
-    /// How wide a theme picture's one-pixel margin lines are drawn (`thick_lines`; 1 as Windows 7).
-    pub thick: i32,
     /// The language button (`SevenBar::language`), right before the zone; the slots and the page
     /// arrows end before it. Empty (at the zone): no button.
     pub language: Rect,
@@ -604,7 +529,7 @@ pub fn icon_x(dpi: Dpi, w: i32, windows: usize) -> i32 {
 }
 
 /// The frame's width in a slot `w` wide holding `windows` windows.
-fn frame_w(w: i32, windows: usize) -> i32 {
+pub(crate) fn frame_w(w: i32, windows: usize) -> i32 {
     match windows {
         0 | 1 => w,
         2 => w - STACK_TWO,
@@ -649,14 +574,10 @@ pub fn layout_paged_with(dpi: Dpi, width: i32, slots: usize, icons: usize, clock
 }
 
 /// The column the box of hidden icons is centred on (brief 125): the middle of the arrow's
-/// picture, from the zone's first column (at 100% the button's 21 framed columns: the zone + 10,
-/// as on the owner's PC; elsewhere the theme picture's middle at its place).
-pub const fn overflow_centre(dpi: Dpi, zone: i32) -> i32 {
-    if dpi.quarters == 4 {
-        return zone + 10;
-    }
-    let (pw, _, px, _) = dpi.arrow_picture();
-    zone + px + (pw - 1) / 2
+/// picture, from the zone's first column (the button's 21 framed columns: the zone + 10, as on the
+/// owner's PC).
+pub const fn overflow_centre(_dpi: Dpi, zone: i32) -> i32 {
+    zone + 10
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -692,15 +613,8 @@ fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged
             r
         })
         .collect();
-    // The arrow: at 100% the measured 9x7 at +6, row 18; elsewhere the theme picture's own place.
-    let arrow = if !arrow_shown {
-        Rect::new(zone, 0, 0, 0)
-    } else if dpi == Dpi::P100 {
-        Rect::new(zone + ARROW_X, ARROW_Y, ARROW_W, ARROW_H)
-    } else {
-        let (pw, ph, px, py) = dpi.arrow_picture();
-        Rect::new(zone + px, py, pw, ph)
-    };
+    // The arrow: the measured 9x7 at +6, row 18.
+    let arrow = if arrow_shown { Rect::new(zone + ARROW_X, ARROW_Y, ARROW_W, ARROW_H) } else { Rect::new(zone, 0, 0, 0) };
     Layout {
         pages: paged.then(|| Rect::new(band_end - PAGE_W, 0, PAGE_W, h)),
         width,
@@ -715,29 +629,26 @@ fn lay(dpi: Dpi, width: i32, slots: usize, icons: usize, clock_space: i32, paged
         show_desktop,
         dpi,
         height: h,
-        thick: 1,
         language: Rect::new(band_end, 0, language, h),
     }
 }
 
 /// Windows 7's language button (its language bar docked in the bar), measured on the VM's "FR"
-/// over black and white backdrops at 96, 120, 144 and 192 dpi (168: its letters on the wallpaper,
-/// the width between, PROVISIONAL): the band from the programs' band's end (its fade ends there)
-/// to the zone, 35, 40, 47, 52, 58 wide; the letters' ink 11, 11, 12, 12, 13 in from its left,
-/// their tops on rows 13, 17, 20, 23, 26. Under the pointer and pressed (96, 120, 144, 192 dpi;
-/// 168 between): its box 7 in from the band's left, 20, 24, 28, 32, 36 wide and 26, 30, 34, 38,
-/// 42 high (its top and bottom rows empty), centred in the bar's height less 4.
-const LANGUAGE_FR_W: [i32; 5] = [35, 40, 47, 52, 58];
-const LANGUAGE_INK_X: [i32; 5] = [11, 11, 12, 12, 13];
-const LANGUAGE_TOP: [i32; 5] = [13, 17, 20, 23, 26];
-const LANGUAGE_BOX_W: [i32; 5] = [20, 24, 28, 32, 36];
-const LANGUAGE_BOX_H: [i32; 5] = [26, 30, 34, 38, 42];
+/// over black and white backdrops at 96 dpi: the band from the programs' band's end (its fade ends
+/// there) to the zone, 35 wide; the letters' ink 11 in from its left, their tops on row 13. Under the
+/// pointer and pressed: its box 7 in from the band's left, 20 wide and 26 high (its top and bottom
+/// rows empty), centred in the bar's height less 4.
+const LANGUAGE_FR_W: i32 = 35;
+const LANGUAGE_INK_X: i32 = 11;
+const LANGUAGE_TOP: i32 = 13;
+const LANGUAGE_BOX_W: i32 = 20;
+const LANGUAGE_BOX_H: i32 = 26;
 const LANGUAGE_BOX_PIC: ArtPic = crate::art::pic_exactly::<{ 13 * 87 * 4 }>("seven/lang-button-1046-pm", Look::Win7);
 
 /// The language button's box for its letters `text` (`language_w`'s band at `band`), in a bar
 /// `h` high.
-fn language_box(dpi: Dpi, font: &Font, text: &str, band: Rect) -> Rect {
-    let (w, h) = (dpi.measured(LANGUAGE_BOX_W) + ink(font, text).1 - ink(font, "FR").1, dpi.measured(LANGUAGE_BOX_H));
+pub(crate) fn language_box(_dpi: Dpi, font: &Font, text: &str, band: Rect) -> Rect {
+    let (w, h) = (LANGUAGE_BOX_W + ink(font, text).1 - ink(font, "FR").1, LANGUAGE_BOX_H);
     Rect::new(band.x + 7, (band.h - 4 - h) / 2, w, h)
 }
 
@@ -768,18 +679,24 @@ fn grid_index(d: i32, dn: i32, sn: i32, a: i32, b: i32) -> i32 {
 
 /// The language button's width for its letters `text` in `font` (the clock's letters): FR's
 /// measured width, wider or narrower by the letters' ink (PROVISIONAL: only FR was seen).
-pub fn language_w(dpi: Dpi, font: &Font, text: &str) -> i32 {
-    dpi.measured(LANGUAGE_FR_W) + ink(font, text).1 - ink(font, "FR").1
+pub fn language_w(_dpi: Dpi, font: &Font, text: &str) -> i32 {
+    LANGUAGE_FR_W + ink(font, text).1 - ink(font, "FR").1
 }
 
 /// Where the language button's letters `text` are drawn in `font` (the pen's column from the
 /// button's left, the cell's top row).
-pub fn language_letters_at(dpi: Dpi, font: &Font, text: &str) -> (i32, i32) {
-    (dpi.measured(LANGUAGE_INK_X) - ink(font, text).0, dpi.measured(LANGUAGE_TOP) - ink_top(font, text))
+pub fn language_letters_at(_dpi: Dpi, font: &Font, text: &str) -> (i32, i32) {
+    (LANGUAGE_INK_X - ink(font, text).0, LANGUAGE_TOP - ink_top(font, text))
+}
+
+/// The language button's letters' measured place: their ink's first column from the button's left,
+/// the row of their tops.
+pub(crate) const fn language_ink_place(_dpi: Dpi) -> (i32, i32) {
+    (LANGUAGE_INK_X, LANGUAGE_TOP)
 }
 
 /// The first row of the font's cell with ink in any of `text`'s letters.
-fn ink_top(font: &Font, text: &str) -> i32 {
+pub(crate) fn ink_top(font: &Font, text: &str) -> i32 {
     let first = |ch| {
         let g = font.glyph(ch);
         (0..font.height).find(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize]))
@@ -814,7 +731,7 @@ pub fn ink(font: &Font, text: &str) -> (i32, i32) {
 }
 
 /// The first row of the font's cell with ink in a digit (to put the digits' tops on a row).
-fn digit_top(font: &Font) -> i32 {
+pub(crate) fn digit_top(font: &Font) -> i32 {
     let g = font.glyph('0');
     (0..font.height).find(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize])).unwrap_or(0)
 }
@@ -833,11 +750,6 @@ const EDGE_PIC: ArtPic = crate::art::pic_exactly::<{ 8 * 120 * 4 }>("seven/stack
 const EDGE_FRONT_PIC: ArtPic = crate::art::pic_exactly::<{ 8 * 120 * 4 }>("seven/stack-edge-front-pm", Look::Win7);
 const ARROW_BUTTON_PIC: ArtPic = crate::art::pic_exactly::<{ 24 * 160 * 4 }>("seven/tray-arrow-button", Look::Win7);
 const PAGE_PIC: ArtPic = crate::art::pic_exactly::<{ 17 * 80 * 4 }>("seven/page-arrows", Look::Win7);
-const ORB_125_PIC: ArtPic = crate::art::pic_exactly::<{ 66 * 198 * 4 }>("seven/orb-125-pm", Look::Win7);
-const ORB_150_PIC: ArtPic = crate::art::pic_exactly::<{ 81 * 243 * 4 }>("seven/orb-150-pm", Look::Win7);
-const ORB_200_PIC: ArtPic = crate::art::pic_exactly::<{ 106 * 318 * 4 }>("seven/orb-200-pm", Look::Win7);
-const ARROW_120_PIC: ArtPic = crate::art::pic_exactly::<{ 25 * 72 * 4 }>("seven/tray-arrow-120-pm", Look::Win7);
-const ARROW_144_PIC: ArtPic = crate::art::pic_exactly::<{ 29 * 84 * 4 }>("seven/tray-arrow-144-pm", Look::Win7);
 const SHOW_PIC: ArtPic = crate::art::pic_exactly::<{ 15 * 120 * 4 }>("seven/show-desktop", Look::Win7);
 // Aero's (the theme's composited parts, explorer.exe's orb at 100%, Show desktop from the
 // captures over glass).
@@ -852,7 +764,7 @@ const CLOCK_BOX_PIC: ArtPic = crate::art::pic_exactly::<{ 55 * 87 * 4 }>("seven/
 // Windows 7's light over a button under the pointer (`Light`), measured: 121 x 80 cells of two
 // bytes (the colour's share, the white's share plus 64, of 255), rows 0..39 the button's inside,
 // 40..79 its 2-pixel rim, column 60 + k for a pixel k to the right of the light's middle.
-const LIGHT_PIC: ArtPic = crate::art::pic_exactly::<{ 121 * 80 * 2 }>("seven/hot-light", Look::Win7);
+pub(crate) const LIGHT_PIC: ArtPic =crate::art::pic_exactly::<{ 121 * 80 * 2 }>("seven/hot-light", Look::Win7);
 
 /// Pixel (x, y) of an RGBA picture `w` wide, as 0xAARRGGBB.
 fn px(rgba: impl AsRef<[u8]>, w: i32, x: i32, y: i32) -> u32 {
@@ -875,72 +787,37 @@ pub fn stretch_index(dx: i32, dw: i32, w: i32, left: i32, right: i32) -> i32 {
     }
 }
 
-/// `stretch_index` with the margins drawn `t` times as wide (each of their columns repeated `t`
-/// times, nearest neighbour): Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4;
-/// Windows 7 never did this). `t` 1 is `stretch_index`.
-pub fn stretch_thick(dx: i32, dw: i32, w: i32, left: i32, right: i32, t: i32) -> i32 {
-    if t <= 1 {
-        return stretch_index(dx, dw, w, left, right);
-    }
-    let (l2, r2) = (left * t, right * t);
-    if dx < l2 {
-        (dx / t).min(w - 1)
-    } else if dx >= dw - r2 {
-        (w - right + (dx - (dw - r2)) / t).clamp(0, w - 1)
-    } else {
-        let (sn, dn, k) = (i64::from(w - left - right), i64::from((dw - l2 - r2).max(1)), i64::from(dx - l2));
-        left + ((2 * k * sn + sn) / (2 * dn)).min(sn - 1) as i32
-    }
-}
-
-/// How wide a one-pixel line of a theme picture's margins is drawn at `dpi` with Bevel95's own
-/// option "Thicker lines at larger sizes" `on` (brief 120, step 4; the owner: "making the
-/// two-edges 2x for anything say 1.5x and above"): 2 from 1.5, 3 from 3; 1 below 1.5 or off.
-/// Windows 7 never did this: its lines stayed one pixel at every size.
-pub const fn thick_lines(dpi: Dpi, on: bool) -> i32 {
-    if !on {
-        return 1;
-    }
-    match dpi.quarters() {
-        12.. => 3,
-        6.. => 2,
-        _ => 1,
-    }
-}
-
 /// The 100% picture's row (of 40) that row `y` of a bar `h` high is drawn from, the picture's
-/// sizing margins `top` and `bottom` kept (the identity at 100%), drawn `t` times as thick.
-fn row_of(y: i32, h: i32, top: i32, bottom: i32, t: i32) -> i32 {
-    stretch_thick(y, h, HEIGHT, top, bottom, t)
+/// sizing margins `top` and `bottom` kept (the identity at 100%).
+fn row_of(y: i32, h: i32, top: i32, bottom: i32) -> i32 {
+    stretch_index(y, h, HEIGHT, top, bottom)
 }
 
 /// Lays state `state` (1-based, 40 rows each) of a premultiplied picture `w` wide, stretched to
 /// `dw` columns and `h` rows with margins of 3 (the theme's sizing margins: nearest, as Windows
-/// does at every scale, found exact at 125% and 150%; `t` times as thick: `thick_lines`), over
-/// `fb` at (x, 0).
+/// does), over `fb` at (x, 0).
 #[allow(clippy::too_many_arguments)]
-fn lay_stretched(fb: &mut Framebuffer, pic: ArtPic, w: i32, state: i32, x: i32, dw: i32, h: i32, t: i32) {
+fn lay_stretched(fb: &mut Framebuffer, pic: ArtPic, w: i32, state: i32, x: i32, dw: i32, h: i32) {
     let pic = pic.bytes();
     for y in 0..h {
-        let sy = (state - 1) * HEIGHT + row_of(y, h, 3, 3, t);
+        let sy = (state - 1) * HEIGHT + row_of(y, h, 3, 3);
         for dx in 0..dw {
-            let sx = stretch_thick(dx, dw, w, 3, 3, t);
+            let sx = stretch_index(dx, dw, w, 3, 3);
             fb.over_premultiplied(x + dx, y, px(pic, w, sx, sy));
         }
     }
 }
 
 /// Lays state `press` of a notification box picture `w` wide (TrayNotify's: 3 states of 29 rows,
-/// sizing margins 2, 2, 14, 14, kept as they are at every scale: measured at 150%), `lit` of 255
-/// of it, stretched over `at`; normal is empty.
-fn lay_box(fb: &mut Framebuffer, pic: ArtPic, w: i32, press: Press, lit: u8, at: Rect, t: i32) {
+/// sizing margins 2, 2, 14, 14), `lit` of 255 of it, stretched over `at`; normal is empty.
+fn lay_box(fb: &mut Framebuffer, pic: ArtPic, w: i32, press: Press, lit: u8, at: Rect) {
     if press == Press::Normal {
         return;
     }
     for y in 0..at.h {
         let sy = press.index() * 29 + stretch_index(y, at.h, 29, 14, 14);
         for x in 0..at.w {
-            fb.over_premultiplied(at.x + x, at.y + y, mix(0, px(pic.bytes(), w, stretch_thick(x, at.w, w, 2, 2, t), sy), lit));
+            fb.over_premultiplied(at.x + x, at.y + y, mix(0, px(pic.bytes(), w, stretch_index(x, at.w, w, 2, 2), sy), lit));
         }
     }
 }
@@ -951,11 +828,10 @@ fn draw_centred(fb: &mut Framebuffer, icon: &Icon, x: i32, y: i32, side: i32) {
 }
 
 /// Lays `light` over a button `w` wide and `h` high at column `x0` (under its frame): the light
-/// measured at 100%, its distances and middle rows stretched at other scales.
-fn paint_light(fb: &mut Framebuffer, dpi: Dpi, light: Light, x0: i32, w: i32, h: i32) {
+/// measured at 100% (its middle rows stretched to a taller button).
+fn paint_light(fb: &mut Framebuffer, light: Light, x0: i32, w: i32, h: i32) {
     let table = LIGHT_PIC.bytes();
-    let q = dpi.quarters();
-    let middle = light.x - x0 + 2 * q / 4;
+    let middle = light.x - x0 + 2;
     let lit = i32::from(light.lit);
     let colour = [(light.colour >> 16) & 0xFF, (light.colour >> 8) & 0xFF, light.colour & 0xFF].map(|c| c as i32);
     for y in 1..h - 1 {
@@ -966,7 +842,7 @@ fn paint_light(fb: &mut Framebuffer, dpi: Dpi, light: Light, x0: i32, w: i32, h:
                 continue;
             }
             let rim = x < 3 || x >= w - 3 || y < 3 || y >= h - 3;
-            let k = ((x - middle) * 4 / q).clamp(-60, 60);
+            let k = (x - middle).clamp(-60, 60);
             let i = ((if rim { 40 + sy } else { sy }) * 121 + 60 + k) as usize * 2;
             let tint = (i32::from(table[i]) * lit + 127) / 255;
             let white = ((i32::from(table[i + 1]) - 64) * lit + 127).div_euclid(255);
@@ -1009,7 +885,7 @@ fn paint_progress(fb: &mut Framebuffer, progress: Progress, x0: i32, w: i32, h: 
 
 /// Paints a program slot in `r` (its progress, a flashing one's orange, its light, its frame, a
 /// stack's edge, its picture).
-fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
+fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect) {
     let frame_w = frame_w(r.w, slot.windows);
     if let Some(progress) = slot.progress {
         paint_progress(fb, progress, r.x, frame_w, r.h);
@@ -1017,24 +893,24 @@ fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
     if let Some((orange, lit)) = slot.flash.map(flash_look) {
         // The orange under the running frame, its light between (no light from the pointer).
         for y in 0..r.h {
-            let sy = 6 * HEIGHT + row_of(y, r.h, 3, 3, t);
+            let sy = 6 * HEIGHT + row_of(y, r.h, 3, 3);
             for dx in 0..frame_w {
-                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_thick(dx, frame_w, SLOT_W, 3, 3, t), sy), orange));
+                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_index(dx, frame_w, SLOT_W, 3, 3), sy), orange));
             }
         }
         // Its middle one column right of the button's (measured at 100%).
-        paint_light(fb, dpi, Light { x: r.x + frame_w / 2 - 1, colour: FLASH_LIGHT, lit }, r.x, frame_w, r.h);
+        paint_light(fb, Light { x: r.x + frame_w / 2 - 1, colour: FLASH_LIGHT, lit }, r.x, frame_w, r.h);
     } else if let Some(light) = slot.light {
-        paint_light(fb, dpi, light, r.x, frame_w, r.h);
+        paint_light(fb, light, r.x, frame_w, r.h);
     }
     if let Some(state) = slot.frame_state() {
-        lay_stretched(fb, BUTTON_PIC, SLOT_W, state, r.x, frame_w, r.h, t);
+        lay_stretched(fb, BUTTON_PIC, SLOT_W, state, r.x, frame_w, r.h);
     } else if slot.launch > 0 {
         // The launch feedback: the frame in front, faded (`launch_look`).
         for y in 0..r.h {
-            let sy = 3 * HEIGHT + row_of(y, r.h, 3, 3, t);
+            let sy = 3 * HEIGHT + row_of(y, r.h, 3, 3);
             for dx in 0..frame_w {
-                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_thick(dx, frame_w, SLOT_W, 3, 3, t), sy), slot.launch));
+                fb.over_premultiplied(r.x + dx, y, mix(0, px(BUTTON_PIC.bytes(), SLOT_W, stretch_index(dx, frame_w, SLOT_W, 3, 3), sy), slot.launch));
             }
         }
     }
@@ -1046,7 +922,7 @@ fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
         let pic = (if slot.kind == SlotKind::Front || slot.hot { EDGE_FRONT_PIC } else { EDGE_PIC }).bytes();
         for y in 0..r.h {
             // The theme's sizing margins for the edge (TaskBand2 parts 13, 14): top 4, bottom 35.
-            let sy = (edge - 1) * HEIGHT + row_of(y, r.h, 4, 35, t);
+            let sy = (edge - 1) * HEIGHT + row_of(y, r.h, 4, 35);
             for x in 0..STACK_EDGE_W {
                 fb.over_premultiplied(r.x + frame_w + x, y, px(pic, STACK_EDGE_W, x, sy));
             }
@@ -1059,21 +935,11 @@ fn paint_slot(fb: &mut Framebuffer, dpi: Dpi, slot: &Slot, r: Rect, t: i32) {
 }
 
 /// The bar's background color at column `x`, row `y` (the fill with its zones and fades, the two
-/// top lines, Show desktop). Above 100% the rows below the two top lines are the 100% third row
-/// (the theme's fills are 3 rows high: the captures at 125% and 150% agree), Show desktop is
-/// stretched with its sizing margins (top 15, bottom 2).
+/// top lines, Show desktop with its sizing margins: top 15, bottom 2).
 pub fn background(l: &Layout, x: i32, y: i32) -> u32 {
     if x >= l.show_desktop.x {
-        return px(SHOW_PIC, SHOW_DESKTOP_W, (x - l.show_desktop.x).min(SHOW_DESKTOP_W - 1), row_of(y, l.height, 15, 2, l.thick));
+        return px(SHOW_PIC, SHOW_DESKTOP_W, (x - l.show_desktop.x).min(SHOW_DESKTOP_W - 1), row_of(y, l.height, 15, 2));
     }
-    // (the two top lines `thick` rows each with "Thicker lines at larger sizes")
-    let y = if l.dpi == Dpi::P100 {
-        y
-    } else if y < 2 * l.thick {
-        y / l.thick
-    } else {
-        2
-    };
     let left_end = l.dpi.left_zone_end();
     // (the programs' band ends at the language button, which stands on the zone's own colour)
     let band_end = l.language.x;
@@ -1096,9 +962,9 @@ pub fn background(l: &Layout, x: i32, y: i32) -> u32 {
 /// at the end. Rows as `background`'s; the captures over black and white agree to the unit.
 pub fn aero_overlay(l: &Layout, x: i32, y: i32) -> u32 {
     if x >= l.show_desktop.x {
-        return px(AERO_SHOW_PIC, SHOW_DESKTOP_W, (x - l.show_desktop.x).min(SHOW_DESKTOP_W - 1), row_of(y, l.height, 15, 2, l.thick));
+        return px(AERO_SHOW_PIC, SHOW_DESKTOP_W, (x - l.show_desktop.x).min(SHOW_DESKTOP_W - 1), row_of(y, l.height, 15, 2));
     }
-    let row = if y < 2 * l.thick { y / l.thick } else { 2 };
+    let row = y.min(2);
     let left_end = l.dpi.left_zone_end();
     if x <= left_end || x >= l.language.x {
         return px(AERO_BAR_PIC, 1, 0, row);
@@ -1106,21 +972,17 @@ pub fn aero_overlay(l: &Layout, x: i32, y: i32) -> u32 {
     px(AERO_BAND_PIC, 79, stretch_index(x - left_end - 1, l.language.x - left_end - 1, 79, FADE, FADE), row)
 }
 
-/// The orb's premultiplied picture (side, bytes), where explorer.exe's bitmap is drawn: above
-/// 100%, and at 100% under Aero (6805; Basic's is cut from its captures).
-fn orb_picture(dpi: Dpi, aero: bool) -> Option<(i32, &'static [u8])> {
-    match dpi.orb_side() {
-        106 => Some((106, ORB_200_PIC.bytes())),
-        81 => Some((81, ORB_150_PIC.bytes())),
-        66 => Some((66, ORB_125_PIC.bytes())),
-        54 if aero => Some((54, ORB_100_PIC.bytes())),
-        _ => None,
-    }
+/// The orb's premultiplied picture (side, bytes) where explorer.exe's bitmap is drawn: under Aero
+/// (6805, 54 square; Basic's is cut from its captures).
+fn orb_picture(aero: bool) -> Option<(i32, &'static [u8])> {
+    aero.then(|| (54, ORB_100_PIC.bytes()))
 }
 
 /// Paints the bar into `fb` (at least `l.width` x `l.height`) at the layout's scale. `font` draws
 /// the clock.
 pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
+    // (kept while the 7 style above size 1 is drawn from its masters: `seven4::bar::record`)
+    crate::seven4::bar::note(bar, l);
     let h = l.height;
     let show = bar.show_desktop.index() * HEIGHT;
     if let Some(glass) = &bar.glass {
@@ -1131,7 +993,7 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
                     fb.over_premultiplied(x, y, aero_overlay(l, x, y));
                 } else {
                     let sx = x - l.show_desktop.x;
-                    fb.over_premultiplied(x, y, px(AERO_SHOW_PIC, SHOW_DESKTOP_W, sx.min(SHOW_DESKTOP_W - 1), show + row_of(y, h, 15, 2, l.thick)));
+                    fb.over_premultiplied(x, y, px(AERO_SHOW_PIC, SHOW_DESKTOP_W, sx.min(SHOW_DESKTOP_W - 1), show + row_of(y, h, 15, 2)));
                 }
             }
         }
@@ -1143,11 +1005,11 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
         }
         for y in 0..h {
             for x in 0..SHOW_DESKTOP_W {
-                fb.set(l.show_desktop.x + x, y, px(SHOW_PIC, SHOW_DESKTOP_W, x, show + row_of(y, h, 15, 2, l.thick)));
+                fb.set(l.show_desktop.x + x, y, px(SHOW_PIC, SHOW_DESKTOP_W, x, show + row_of(y, h, 15, 2)));
             }
         }
     }
-    match orb_picture(l.dpi, bar.glass.is_some()) {
+    match orb_picture(bar.glass.is_some()) {
         None => {
             let (orb_row, glow) = match bar.orb {
                 Orb::Normal => (0, None),
@@ -1187,26 +1049,21 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
         }
     }
     for (slot, r) in bar.slots.iter().zip(&l.slots) {
-        paint_slot(fb, l.dpi, slot, *r, l.thick);
+        paint_slot(fb, l.dpi, slot, *r);
     }
     if let Some(p) = l.pages {
-        // Above 100% stretched to the height (PROVISIONAL: no capture shows a full bar there).
         let row = if bar.pages == Press::Normal { 0 } else { HEIGHT };
         for y in 0..h {
             for x in 0..PAGE_W {
-                fb.set(p.x + x, y, px(PAGE_PIC, PAGE_W, x, row + row_of(y, h, 3, 3, l.thick)));
+                fb.set(p.x + x, y, px(PAGE_PIC, PAGE_W, x, row + row_of(y, h, 3, 3)));
             }
         }
     }
     let dpi = l.dpi;
-    // (the box open: the button's fourth state at 100%, pressed elsewhere)
-    let arrow = match (bar.arrow_open, dpi == Dpi::P100) {
-        (true, true) => 3,
-        (true, false) => Press::Pressed.index(),
-        _ => bar.arrow.index(),
-    };
+    // (the box open: the button's fourth state)
+    let arrow = if bar.arrow_open { 3 } else { bar.arrow.index() };
     // (nothing hidden: no arrow, brief 125)
-    if l.arrow_shown && dpi == Dpi::P100 && bar.glass.is_some() {
+    if l.arrow_shown && bar.glass.is_some() {
         // Aero: the theme's own button over the glass (TrayNotifyHoriz::Button 1062, or
         // TrayNotifyHorizOpen's 1066 while the box is open: normal, under the pointer, pressed),
         // its arrow at the arrow's place (found over the captures to the unit).
@@ -1217,33 +1074,21 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
                 fb.over_premultiplied(l.arrow.x - 6 + x, l.arrow.y - 7 + y, px(pic, 21, x, state * 20 + y));
             }
         }
-    } else if l.arrow_shown && dpi == Dpi::P100 {
+    } else if l.arrow_shown {
         for y in 0..HEIGHT {
             for x in 0..ARROW_BUTTON_W {
                 fb.set(l.arrow_button.x + x, y, px(ARROW_BUTTON_PIC, ARROW_BUTTON_W, x, arrow * HEIGHT + y));
             }
         }
-    } else if l.arrow_shown {
-        // The theme's own picture for the DPI, unscaled (under the pointer and pressed: its own
-        // states, PROVISIONAL: no capture at these scales shows them). At 100% with no 96-DPI
-        // picture cut (1062 is the capture's button): only 125% takes 1063.
-        let (pw, ph, ..) = dpi.arrow_picture();
-        let pic = (if pw == 25 { ARROW_120_PIC } else { ARROW_144_PIC }).bytes();
-        for y in 0..ph {
-            for x in 0..pw {
-                fb.over_premultiplied(l.arrow.x + x, l.arrow.y + y, px(pic, pw, x, arrow * ph + y));
-            }
-        }
     }
     // Under the pointer each notification icon and the clock has the theme's box, under the icon
     // and the letters: as wide as the icon's step (the icon in its middle) and as the clock's
-    // space, from a row of 2 a 100% (rounded down) to the bottom (measured exact at 100% and 150%,
-    // as at 125%; PROVISIONAL above).
-    let top = l.dpi.quarters() / 2;
+    // space, from row 2 to the bottom (measured).
+    let top = BOX_TOP;
     for (&(press, lit), r) in bar.tray_boxes.iter().zip(&l.tray_icons) {
-        lay_box(fb, TRAY_BOX_PIC, 31, press, lit, Rect::new(r.x - r.w / 4, top, r.w * 3 / 2, h - top), l.thick);
+        lay_box(fb, TRAY_BOX_PIC, 31, press, lit, Rect::new(r.x - r.w / 4, top, r.w * 3 / 2, h - top));
     }
-    lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, Rect::new(l.clock.0, top, l.clock.1 - l.clock.0 + 1, h - top), l.thick);
+    lay_box(fb, CLOCK_BOX_PIC, 55, bar.clock_box, 255, Rect::new(l.clock.0, top, l.clock.1 - l.clock.0 + 1, h - top));
     // The language button: under the pointer or pressed, its box; its letters white, at their
     // measured place (in Segoe UI 9 pt with ClearType: Windows 7's a row or two shorter,
     // PROVISIONAL).
@@ -1253,9 +1098,8 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
         let (x, y) = language_letters_at(dpi, font, &bar.language);
         font.draw(fb, b.x + x, y, &bar.language, CLOCK_COLOR);
     }
-    // Each notification icon at the scale's size (16, 20, 24, 28, 32: Windows 7's own, scales.md),
-    // from the program's own picture (handed at its own size: shrunk by averaging; a 16 enlarged
-    // the same way, area by area, never nearest; brief 120, the owner's tiny icons at 1.5).
+    // Each notification icon at 16, from the program's own picture (handed at its own size: shrunk
+    // by averaging).
     for (icon, r) in bar.tray_icons.iter().zip(&l.tray_icons) {
         if icon.width == r.w && icon.height == r.h {
             draw_centred(fb, icon, r.x, r.y, r.w);
@@ -1265,14 +1109,12 @@ pub fn paint(fb: &mut Framebuffer, bar: &SevenBar, l: &Layout, font: &Font) {
     }
     // The clock's two lines at their measured rows, in Windows 7's own letters (brief 120): each
     // line's pen width (the sum of its advances, as Windows' DT_CENTER measures it) centred in the
-    // clock's space less a column a quarter above 100%, the odd column to the left; with the stand-in
-    // letters, as before, by the ink.
+    // clock's space, the odd column to the left; with the stand-in letters, as before, by the ink.
     let top = digit_top(font);
     let (time_top, date_top) = dpi.clock_rows();
     for (text, row) in [(&bar.time, time_top), (&bar.date, date_top)] {
         let x = if font.is_smooth() {
-            // (Windows keeps a column at the right per quarter above 100%: measured at 125..200%.)
-            l.clock.0 + (l.clock.1 - l.clock.0 + 1 - (dpi.quarters() - 4) - font.measure(text)).div_euclid(2)
+            l.clock.0 + (l.clock.1 - l.clock.0 + 1 - font.measure(text)).div_euclid(2)
         } else {
             let (ink_x, ink_w) = ink(font, text);
             clock_line_x(l.clock, ink_w) - ink_x
@@ -1327,66 +1169,35 @@ mod tests {
         assert_eq!(per_page(p, 40), 0);
     }
 
-    /// Brief 116, step 5: the bar at 125% and 150% as on the owner's PC (1024 wide): 48 and 56
-    /// high, the left zone to 67 and 82, slots 68 and 76 wide from 71 and 86 (the running Explorer,
-    /// second, at 141 and 164), the notification icons 20 and 24 square 30 and 36 apart from the
-    /// zone + 38 and + 52, a row below centre (15 and 17), the arrow's picture at + 3 and + 7.
+    /// 2026-12-15, stage 9: Windows 7's per-size tables and formulas went; the 96 DPI values stay,
+    /// pinned here to the numbers the tables and formulas gave at 100% (`Dpi`'s methods, the
+    /// language button, the arrow, the boxes' first row).
     #[test]
-    fn the_bar_at_125_and_150_percent() {
-        for (dpi, h, slot, second, zone_end, icon_x0, icon_y, arrow_x) in
-            [(Dpi::P125, 48, 68, 141, 67, 38, 15, 3), (Dpi::P150, 56, 76, 164, 82, 52, 17, 7)]
-        {
-            let l = layout_at(dpi, 1024, 3, 2, 80);
-            assert_eq!((l.height, dpi.left_zone_end()), (h, zone_end));
-            assert_eq!(l.slots[1], Rect::new(second, 0, slot, h));
-            assert_eq!(l.tray_icons[0].x - l.zone, icon_x0);
-            assert_eq!(l.tray_icons[0].y, icon_y);
-            assert_eq!(l.tray_icons[1].x - l.tray_icons[0].x, dpi.tray_icon() * 3 / 2);
-            assert_eq!(l.arrow.x - l.zone, arrow_x);
-            assert_eq!(l.show_desktop, Rect::new(1009, 0, 15, h));
-        }
-        assert_eq!(Dpi::from_quarters(5), Some(Dpi::P125));
-        // Brief 118: every size Bevel95 offers is a scale (175% takes the 150% orb).
-        assert_eq!(Dpi::from_quarters(7), Some(Dpi::P175));
-        assert_eq!((Dpi::P175.orb_side(), Dpi::P175.height(), Dpi::P175.slot_w(), Dpi::P175.tray_icon()), (81, 64, 84, 28));
-        assert_eq!((Dpi::from_quarters(3), Dpi::from_quarters(33)), (None, None));
-        assert_eq!(Dpi::from_quarters(12).map(|d| (d.height(), d.orb_side(), d.tray_x())), Some((104, 106, 100)));
-        // At 100% every rule gives the measured 100% bar.
-        assert_eq!(layout_at(Dpi::P100, 1024, 3, 2, 70), layout(1024, 3, 2, 70));
+    fn the_96_dpi_values_stay() {
+        let d = Dpi::P100;
+        assert_eq!((d.height(), d.icon(), d.slot_w(), d.left_zone_end(), d.first_slot(), d.min_step()), (40, 32, 60, 55, 59, 50));
+        assert_eq!((d.tray_icon(), d.tray_step(), d.tray_x(), d.tray_y(), d.clock_gap(), d.clock_rows()), (16, 24, 27, 13, 9, (8, 25)));
+        assert_eq!((d.letters_px(), d.segoe_px()), (11, 12));
+        // (the 54-pixel orb's width and one; the old table's 100% column: 35, 11, 13, 20, 26)
+        assert_eq!((LANGUAGE_FR_W, LANGUAGE_INK_X, LANGUAGE_TOP, LANGUAGE_BOX_W, LANGUAGE_BOX_H), (35, 11, 13, 20, 26));
+        assert_eq!(language_ink_place(d), (11, 13));
+        assert_eq!((BOX_TOP, overflow_centre(d, 100)), (2, 110));
+        let l = layout_at(d, 1024, 3, 2, 70);
+        assert_eq!(l, layout(1024, 3, 2, 70));
+        assert_eq!(l.arrow, Rect::new(l.zone + 6, 18, 9, 7));
+        assert_eq!(l.show_desktop, Rect::new(1009, 0, 15, 40));
     }
 
-    /// 2026-12-08: above 2 the 7 style is a measured size's picture enlarged; up to 2 Windows 7's
-    /// own drawing, not enlarged.
+    /// 2026-12-15: every size is the 100% layout times the size (the bar 40 x the size: 50, 60, 70,
+    /// 80, 100, 120, 140, 160 at 1.25 .. 4).
     #[test]
-    fn above_two_a_measured_size_is_enlarged() {
-        use crate::scale::{Scale, Way};
-        for q in 4..=8 {
-            assert_eq!(enlarged(q), (Dpi::from_quarters(q).unwrap(), Scale::ONE), "{q}");
-        }
-        let table = [
-            (9, Dpi::P150, 6),   // 2.25 = 1.5 x 1.5, the even way
-            (10, Dpi::P125, 8),  // 2.5 = 1.25 x 2
-            (11, Dpi::P100, 11), // 2.75 = 1 x 2.75, the even way
-            (12, Dpi::P150, 8),  // 3 = 1.5 x 2
-            (13, Dpi::P100, 13), // 3.25 = 1 x 3.25, the even way
-            (14, Dpi::P175, 8),  // 3.5 = 1.75 x 2
-            (15, Dpi::P125, 12), // 3.75 = 1.25 x 3
-            (16, Dpi::P200, 8),  // 4 = 2 x 2
-            (24, Dpi::P200, 12), // 6 = 2 x 3
-            (32, Dpi::P200, 16), // 8 = 2 x 4
-        ];
-        for (q, base, factor) in table {
+    fn every_size_is_the_100_percent_layout_enlarged() {
+        for q in 4..=32 {
             let (d, f) = enlarged(q);
-            assert_eq!((d, f.quarters()), (base, factor), "{q}");
-            assert_eq!(d.quarters() * f.quarters(), q * 4, "{q}: the measured size times the factor is the size");
-            if !f.is_whole() {
-                assert_eq!(f.way, Way::Even);
-            }
+            assert_eq!((d, f.quarters()), (Dpi::P100, q), "{q}");
+            assert_eq!(f.len(d.height()), 10 * q, "{q}: the bar 40 rows times the size");
         }
-        for q in 9..=32 {
-            let (d, f) = enlarged(q);
-            assert!(d.quarters() <= 8 && d.quarters() * f.quarters() == q * 4, "{q}");
-        }
+        assert_eq!([5, 6, 7, 8, 10, 12, 14, 16].map(|q| enlarged(q).1.len(HEIGHT)), [50, 60, 70, 80, 100, 120, 140, 160]);
     }
 
     #[test]
@@ -1436,14 +1247,13 @@ mod tests {
         }
     }
 
-    /// The owner's fault of 2026-11-26 (tiny notification icons at 1.5): each icon fills its box,
-    /// 16, 20, 24, 28, 32 at 100..200%, whether the program handed a larger picture (shrunk) or a
-    /// 16 (enlarged), never drawn at 16 in the middle of a larger box.
+    /// Each notification icon fills its 16-pixel box, whether the program handed a larger picture
+    /// (shrunk) or a 16.
     #[test]
     fn notification_icons_take_the_scales_size() {
         let full = |side: i32| Icon { width: side, height: side, pixels: vec![0xFF20_6040; (side * side) as usize] };
-        for (q, want) in [(4, 16), (5, 20), (6, 24), (7, 28), (8, 32)] {
-            let dpi = Dpi::from_quarters(q).unwrap();
+        {
+            let (q, want, dpi) = (4, 16, Dpi::P100);
             assert_eq!(dpi.tray_icon(), want);
             for given in [16, 32, 48] {
                 let bar = SevenBar { tray_icons: vec![full(given)], clock_space: 70, ..SevenBar::default() };
@@ -1458,12 +1268,13 @@ mod tests {
         }
     }
 
-    /// A notification icon's box under the pointer stands from row 2 at 100% and row 3 at 150%
-    /// (its picture's first two rows are empty, so it shows from rows 4 and 5), the icon's step
-    /// wide with the icon in its middle (measured on Windows 7 at both, 2026-12-08).
+    /// A notification icon's box under the pointer stands from row 2 (its picture's first two rows
+    /// are empty, so it shows from row 4), the icon's step wide with the icon in its middle
+    /// (measured on Windows 7, 2026-12-08).
     #[test]
     fn the_notification_box_takes_the_scales_place() {
-        for (dpi, first_row, step) in [(Dpi::P100, 4, 24), (Dpi::P150, 5, 36)] {
+        {
+            let (dpi, first_row, step) = (Dpi::P100, 4, 24);
             let l = layout_at(dpi, 1024, 0, 1, 70);
             let bar = SevenBar { tray_icons: vec![Icon { width: 16, height: 16, pixels: vec![0; 256] }], clock_space: 70, ..SevenBar::default() };
             let painted = |boxes: Vec<(Press, u8)>| {
@@ -1476,19 +1287,6 @@ mod tests {
             let r = l.tray_icons[0];
             assert_eq!(changed.iter().map(|p| p.1).min(), Some(first_row), "{dpi:?}");
             assert_eq!((changed.iter().map(|p| p.0).min(), changed.iter().map(|p| p.0).max()), (Some(r.x - r.w / 4), Some(r.x - r.w / 4 + step - 1)), "{dpi:?}");
-        }
-    }
-
-    /// Brief 120, step 4: "Thicker lines at larger sizes" doubles a margin's columns from 1.5 and
-    /// triples them from 3, the middle stretched as before; off, or below 1.5, Windows 7's own rule.
-    #[test]
-    fn thicker_lines_double_the_margins() {
-        assert_eq!((thick_lines(Dpi::P125, true), thick_lines(Dpi::P150, true), thick_lines(Dpi::P200, true)), (1, 2, 2));
-        assert_eq!((thick_lines(Dpi::from_quarters(12).unwrap(), true), thick_lines(Dpi::P200, false)), (3, 1));
-        let cols: Vec<i32> = (0..12).map(|x| stretch_thick(x, 12, 5, 1, 1, 2)).collect();
-        assert_eq!(cols, [0, 0, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4]);
-        for x in 0..20 {
-            assert_eq!(stretch_thick(x, 20, 9, 3, 2, 1), stretch_index(x, 20, 9, 3, 2));
         }
     }
 
@@ -1615,7 +1413,8 @@ mod tests {
     /// slots and the page arrows end before it; without it, nothing moves.
     #[test]
     fn the_language_button_stands_before_the_zone() {
-        for dpi in [Dpi::P100, Dpi::P150, Dpi::P200] {
+        {
+            let dpi = Dpi::P100;
             let none = layout_with(dpi, 1024, 4, 2, 70, true, 0);
             let with = layout_with(dpi, 1024, 4, 2, 70, true, 30);
             assert_eq!((with.zone, &with.tray_icons), (none.zone, &none.tray_icons));
@@ -1632,7 +1431,8 @@ mod tests {
     #[test]
     fn the_arrow_shows_only_with_something_hidden() {
         let font = Font::parse(include_str!("../../tests/fixtures/tahoma-11px.font")).unwrap();
-        for dpi in [Dpi::P100, Dpi::P150, Dpi::P200] {
+        {
+            let dpi = Dpi::P100;
             let with = layout_with(dpi, 1024, 0, 2, 70, true, 0);
             let without = layout_with(dpi, 1024, 0, 2, 70, false, 0);
             assert!(with.arrow_shown && !without.arrow_shown);
@@ -1651,7 +1451,5 @@ mod tests {
         }
         assert_eq!(layout_with(Dpi::P100, 1024, 0, 2, 70, true, 0).zone, 864);
         assert_eq!(overflow_centre(Dpi::P100, 864), 874);
-        assert_eq!(overflow_centre(Dpi::P125, 100), 100 + 3 + 12);
-        assert_eq!(overflow_centre(Dpi::P150, 100), 100 + 7 + 14);
     }
 }

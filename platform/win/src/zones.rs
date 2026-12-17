@@ -110,6 +110,61 @@ pub fn now() -> SYSTEMTIME {
     t
 }
 
+/// The zone with key `key` (`None`: the PC's own).
+fn zone_of(key: Option<&str>) -> DYNAMIC_TIME_ZONE_INFORMATION {
+    key.and_then(find).unwrap_or_else(pc_zone)
+}
+
+/// The name Windows shows for the zone with key `key` (`None`: the PC's own) in its lists, as
+/// Windows 7's Date and Time showed it ("(UTC-08:00) Pacific Time (US & Canada)"): the zone's
+/// "Display" value in Windows' own list of zones (only read). Its standard name if that cannot be read.
+pub fn display_name(key: Option<&str>) -> String {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let zone = zone_of(key);
+    let name = key_of(&zone);
+    let sub: Vec<u16> = format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\{name}").encode_utf16().chain([0]).collect();
+    let value: Vec<u16> = "Display".encode_utf16().chain([0]).collect();
+    let mut buf = [0u16; 256];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: valid null-terminated strings and a buffer of the size given; only read.
+    let read = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    if read == 0 {
+        let got = text(&buf);
+        if !got.is_empty() {
+            return got;
+        }
+    }
+    text(&zone.StandardName)
+}
+
+/// The zone's daylight saving rules for `year` (Windows 7's note under the zone): when it begins
+/// and ends and by how many minutes the clock moves; `None` without daylight saving time (or with
+/// Bevel95's clock keeping standard time all year, `dst` off).
+pub fn dst_rules(key: Option<&str>, dst: bool, year: u16) -> Option<(bevel_core::seven::date_time::Rule, bevel_core::seven::date_time::Rule, i32)> {
+    if !dst {
+        return None;
+    }
+    let zone = zone_of(key);
+    let mut tzi = TIME_ZONE_INFORMATION::default();
+    // SAFETY: valid pointers; on failure the zone's own rule is used.
+    let (daylight, standard, bias) = if unsafe { GetTimeZoneInformationForYear(year, &zone, &mut tzi) } != 0 {
+        (tzi.DaylightDate, tzi.StandardDate, tzi.DaylightBias)
+    } else {
+        (zone.DaylightDate, zone.StandardDate, zone.DaylightBias)
+    };
+    if daylight.wMonth == 0 || standard.wMonth == 0 || bias == 0 {
+        return None;
+    }
+    let rule = |t: SYSTEMTIME| bevel_core::seven::date_time::Rule {
+        month: u32::from(t.wMonth),
+        week: u32::from(t.wDay),
+        weekday: u32::from(t.wDayOfWeek),
+        hour: u32::from(t.wHour),
+        minute: u32::from(t.wMinute),
+    };
+    Some((rule(daylight), rule(standard), -bias))
+}
+
 /// The name of the zone Bevel95's clock keeps, as Windows gives it: its daylight name while
 /// daylight saving time is on.
 pub fn clock_zone_name() -> String {

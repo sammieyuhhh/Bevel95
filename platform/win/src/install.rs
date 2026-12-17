@@ -2946,7 +2946,7 @@ fn say_in_look(era: Era, depth: Depth, text: &str) {
     bevel_winkit::look::dpi_aware();
     let (screen, dpi) = bevel_winkit::look::main_screen();
     let look = setup_look(era, depth, bevel_core::scale::Scale::whole(scale_for_dpi(dpi)));
-    confirm::show_message(Place { look, era, kind: kit::Kind::Tool, work: screen }, NAME, text);
+    confirm::show_message(Place::plain(look, era, kit::Kind::Tool, screen), NAME, text);
     kit::run_until_closed::<MessageHost>();
 }
 

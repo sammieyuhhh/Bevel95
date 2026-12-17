@@ -7,15 +7,15 @@ use bevel_winkit::confirm::{self, Place};
 
 use crate::bar::with_app;
 use crate::file_ops::Target;
-use crate::kit::{Kind, Look};
+use crate::kit::Kind;
 
-/// Where the bar's questions go: the bar's look, in the middle of the bar's screen.
+/// Where the bar's questions go: the bar's look, in the middle of the bar's screen; under the 7 and
+/// Vista styles in that style's frame and dialog look (2026-12-16: Quick Launch's Delete, the Size
+/// question and the bar's messages there were 2000's dress).
 fn place() -> Option<Place> {
-    with_app(|app| {
-        let fonts = app.fonts();
-        let look = Look { theme: bevel_core::theme::windows_theme(app.theme), regular: fonts.regular.clone(), bold: fonts.bold.clone(), scale: app.scale };
-        Place { look, era: app.era, kind: Kind::Tool, work: app.monitor }
-    })
+    let seven = crate::kit::seven_glass();
+    let look = crate::kit::look_framed(seven.is_some())?;
+    with_app(|app| Place { look, era: app.era, kind: Kind::Tool, work: app.monitor, seven })
 }
 
 /// Delete on the selected icons: the look's question for one file, one folder or several items.

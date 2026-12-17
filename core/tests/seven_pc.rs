@@ -358,152 +358,23 @@ fn seven_tray_box_matches_the_owners_pc() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
-/// The bar at 125% and 150% (brief 116, step 5) against the owner's captures, by part: 0 differing
-/// pixels wanted outside the clock's letters and the icons (the pinned IE under the pointer and the
-/// running Explorer under the pointer carry the coloured light: reported, not counted). The clock's
-/// space (its width is the caller's: PROVISIONAL) is the one that puts the zone where the capture
-/// has it (825 and 781).
-#[test]
-#[ignore = "reads the owner's private Windows 7 captures (BEVEL95_PRIVATE or private/)"]
-fn seven_bar_matches_the_owners_pc_at_125_and_150() {
-    use bevel_core::seven::Dpi;
-    let n = Press::Normal;
-    let pinned = |hot: bool| Slot { hot, ..Slot::new(SlotKind::Pinned, None) };
-    // (capture, scale, bar top, zone, orb, IE under the pointer, Explorer's slot, light)
-    type Scene<'a> = (&'a str, Dpi, i32, i32, Orb, bool, Slot, bool);
-    let mut scenes: Vec<Scene> = Vec::new();
-    for (p, dpi, top, zone) in [("dpi125", Dpi::P125, 720, 825), ("dpi150", Dpi::P150, 712, 781)] {
-        let name = |s: &str| -> &'static str { Box::leak(format!("{p}-{s}").into_boxed_str()) };
-        scenes.push((name("desktop"), dpi, top, zone, Orb::Normal, false, pinned(false), false));
-        scenes.push((name("orb-hot"), dpi, top, zone, Orb::Hot, false, pinned(false), false));
-        scenes.push((name("task-running"), dpi, top, zone, Orb::Normal, false, Slot::new(SlotKind::Running, None), false));
-        scenes.push((name("task-running-front"), dpi, top, zone, Orb::Normal, false, Slot::new(SlotKind::Front, None), false));
-        scenes.push((name("task-running-hot"), dpi, top, zone, Orb::Normal, false, Slot { hot: true, ..Slot::new(SlotKind::Running, None) }, true));
-        scenes.push((name("task-pinned-hot"), dpi, top, zone, Orb::Normal, true, pinned(false), true));
-    }
-    let mut wrong = Vec::new();
-    let mut light = Vec::new();
-    for (name, dpi, top, zone, orb, ie_hot, explorer, lit) in scenes {
-        let shot = capture(name);
-        let space = (20..200).find(|&c| seven::layout_at(dpi, shot.width, 3, 2, c).zone == zone).expect("a clock space for the zone");
-        let mut bar = bar_scene(vec![pinned(ie_hot), explorer, pinned(false)], orb, n, n);
-        bar.clock_space = space;
-        let l = seven::layout_at(dpi, shot.width, 3, 2, space);
-        let rows = compare_bar_in(&shot, top, &bar, &l);
-        // The orb at 125%: 4 pixels a step off at the glow's edge (the premultiplication's
-        // rounding, not found); under the pointer the captures keep a trace of the pointer's
-        // removal (6 and 60 pixels): reported, not counted.
-        let orb_allowed = match (dpi, orb) {
-            (_, Orb::Hot) => usize::MAX,
-            (Dpi::P125, _) => 4,
-            _ => 0,
-        };
-        let mut found = Vec::new();
-        print_counts(&format!("{name}{}", if lit { " (the coloured light left out)" } else { "" }), &rows, &mut found);
-        for (part, (_, ne, _)) in &rows {
-            if *ne == 0 || (part.starts_with("orb") && *ne <= orb_allowed) || part.contains("letters") {
-                continue;
-            }
-            if lit { &mut light } else { &mut wrong }.push(format!("{name} {part}: {ne} differ"));
-        }
-    }
-    println!("not counted (the light): {light:?}");
-    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
-}
+// Retired on 2026-12-15 (stage 9 of the 7 style from its masters): the proofs and probes of
+// Windows 7's own bar at 125, 150, 175 and 200% (`seven_bar_matches_the_owners_pc_at_125_and_150`,
+// `..._at_every_scale`, `probe_bar_200`, `probe_orb_dpi`, the clock's lines and the menus at those
+// scales, `make_owner_pictures`). Those layouts and pictures are gone: every size is the 100% layout
+// times the size, drawn from Bevel95's own masters or the 100% picture enlarged. The captures stay
+// in the private folder; the 100% proofs below stand.
 
-/// The bar at 125%, 150%, 175% and 200% (brief 118: every scale by Windows 7's own rule) against
-/// the owner's captures, by part: for each capture the count of slots and each slot's state that
-/// fit it best (pinned, running or in front, one to three windows), the clock's space putting the
-/// zone where the capture has it. 0 differing pixels wanted outside the letters and icons.
+/// Where Windows 7 put the clock's two lines at 100%: the shift (right, down) of the time's and the
+/// date's line from where `seven::paint` puts them that leaves the fewest differing pixels.
 #[test]
-#[ignore = "reads the owner's private Windows 7 captures (BEVEL95_PRIVATE or private/)"]
-fn seven_bar_matches_the_owners_pc_at_every_scale() {
-    use bevel_core::seven::Dpi;
-    let mut states = vec![Slot::new(SlotKind::Pinned, None)];
-    for kind in [SlotKind::Running, SlotKind::Front] {
-        for windows in 1..=3 {
-            states.push(Slot { windows, ..Slot::new(kind, None) });
-        }
-    }
-    let scenes = [
-        ("dpi125-desktop", Dpi::P125, 720, 825, Orb::Normal),
-        ("s125-bar-front-notepad", Dpi::P125, 720, 825, Orb::Normal),
-        ("dpi150-desktop", Dpi::P150, 712, 781, Orb::Normal),
-        ("s150-bar-front-notepad", Dpi::P150, 712, 781, Orb::Normal),
-        ("s175-desktop", Dpi::P175, 704, 749, Orb::Normal),
-        ("s175-bar-front-notepad", Dpi::P175, 704, 749, Orb::Normal),
-        ("s175-orb-hot", Dpi::P175, 704, 749, Orb::Hot),
-        ("s200-desktop", Dpi::P200, 696, 713, Orb::Normal),
-        ("s200-bar-front-notepad", Dpi::P200, 696, 713, Orb::Normal),
-        ("s200-orb-hot", Dpi::P200, 696, 713, Orb::Hot),
-    ];
-    let mut wrong = Vec::new();
-    for (name, dpi, top, measured_zone, orb) in scenes {
-        let shot = capture(name);
-        // The zone where this capture has it (its tray may hold other icons than the desktop's):
-        // the first column from 300 whose row 2 is the end zone's colour for 8 columns on.
-        let zone = (300..shot.width - 30)
-            .find(|&x| (0..8).all(|k| rgb(shot.get(x + k, top + 2)) == 0x8194AA))
-            .unwrap_or(measured_zone);
-        if zone != measured_zone {
-            println!("{name}: the zone at {zone} (the desktop's at {measured_zone})");
-        }
-        let mut best: Option<(usize, String, Counts)> = None;
-        for icons in [2usize, 3] {
-            let Some(space) = (10..300).find(|&c| seven::layout_at(dpi, shot.width, 3, icons, c).zone == zone) else { continue };
-            for count in 3..=5usize {
-                let mut bar = bar_scene(vec![Slot::new(SlotKind::Pinned, None); count], orb, Press::Normal, Press::Normal);
-                bar.tray_icons.resize(icons, Icon { width: 16, height: 16, pixels: vec![0; 256] });
-                bar.clock_space = space;
-                let l = seven::layout_at(dpi, shot.width, count, icons, space);
-                for i in 0..count {
-                    let mut pick = (usize::MAX, 0);
-                    for (k, s) in states.iter().enumerate() {
-                        bar.slots[i] = s.clone();
-                        let rows = compare_bar_in(&shot, top, &bar, &l);
-                        let d: usize = rows.iter().filter(|(p, _)| p.ends_with(&format!(" x{}", l.slots[i].x))).map(|(_, r)| r.1).sum();
-                        if d < pick.0 {
-                            pick = (d, k);
-                        }
-                    }
-                    bar.slots[i] = states[pick.1].clone();
-                }
-                let rows = compare_bar_in(&shot, top, &bar, &l);
-                let differ: usize = rows.values().map(|r| r.1).sum();
-                if best.as_ref().is_none_or(|b| differ < b.0) {
-                    best = Some((differ, format!("{count} slots, {icons} icons"), rows));
-                }
-            }
-        }
-        let (_, what, rows) = best.expect("a layout for the capture");
-        print_counts(&format!("{name} [{what}]"), &rows, &mut Vec::new());
-        // Reported, not counted: the orb at 125% (4 pixels a step off: the premultiplication's
-        // rounding), under the pointer at every scale (the captures' pointer trace).
-        for (part, (_, ne, _)) in &rows {
-            let allowed = part.starts_with("orb") && (orb == Orb::Hot || (dpi == Dpi::P125 && *ne <= 4));
-            if *ne > 0 && !allowed && !part.contains("letters") {
-                wrong.push(format!("{name} {part}: {ne} differ"));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
-}
-
-/// Where Windows 7 put the clock's two lines at each scale: the shift (right, down) of the time's
-/// and the date's line from where `seven::paint` puts them that leaves the fewest differing pixels.
-#[test]
-#[ignore = "a probe: the clock's lines at every scale"]
+#[ignore = "a probe: the clock's lines at 100%"]
 fn probe_clock_lines() {
-    for (name, dpi, top, zone) in [
-        ("desktop", Dpi::P100, 728, 864),
-        ("s125-bar-front-notepad", Dpi::P125, 720, 825),
-        ("s150-bar-front-notepad", Dpi::P150, 712, 781),
-        ("s175-desktop", Dpi::P175, 704, 749),
-        ("s200-desktop", Dpi::P200, 696, 713),
-    ] {
+    {
+        let (name, dpi, top, zone) = ("desktop", Dpi::P100, 728, 864);
         let shot = capture(name);
         let icons = 2;
-        let Some(space) = (10..300).find(|&c| seven::layout_at(dpi, shot.width, 3, icons, c).zone == zone) else { continue };
+        let Some(space) = (10..300).find(|&c| seven::layout_at(dpi, shot.width, 3, icons, c).zone == zone) else { return };
         let l = seven::layout_at(dpi, shot.width, 3, icons, space);
         let font = dpi.letters(false);
         let (time_row, date_row) = dpi.clock_rows();
@@ -520,7 +391,7 @@ fn probe_clock_lines() {
         for (what, row, texts) in [("time", time_row, (0..60).map(|m| format!("3:{m:02} PM")).collect::<Vec<_>>()), ("date", date_row, vec!["11/25/2026".to_string()])] {
             let mut best = (usize::MAX, 0, 0, String::new());
             for text in &texts {
-                let x = l.clock.0 + (l.clock.1 - l.clock.0 + 1 - (dpi.quarters() - 4) - font.measure(text)).div_euclid(2);
+                let x = l.clock.0 + (l.clock.1 - l.clock.0 + 1 - font.measure(text)).div_euclid(2);
                 for dy in -4..=4 {
                     for dx in -6..=6 {
                         let mut fb = base.clone();
@@ -536,54 +407,8 @@ fn probe_clock_lines() {
                     }
                 }
             }
-            println!("{} {what} {:?}: shift {},{} leaves {} differing", dpi.quarters() * 25, best.3, best.1, best.2, best.0);
+            println!("100 {what} {:?}: shift {},{} leaves {} differing", best.3, best.1, best.2, best.0);
         }
-    }
-}
-
-/// Prints where the 200% desktop bar differs (3 pinned slots, 2 icons).
-#[test]
-#[ignore = "a probe: the 200% bar's differing pixels"]
-fn probe_bar_200() {
-    use bevel_core::seven::Dpi;
-    let shot = capture("s200-desktop");
-    let space = (10..300).find(|&c| seven::layout_at(Dpi::P200, shot.width, 3, 2, c).zone == 713).unwrap();
-    let mut bar = bar_scene(vec![Slot::new(SlotKind::Pinned, None); 3], Orb::Normal, Press::Normal, Press::Normal);
-    bar.clock_space = space;
-    let l = seven::layout_at(Dpi::P200, shot.width, 3, 2, space);
-    let mut fb = Framebuffer::new(shot.width, l.height, 0);
-    seven::paint(&mut fb, &bar, &l, &bevel_core::text::stored("Tahoma", 19, false).unwrap());
-    let out: Vec<String> = (0..l.height)
-        .flat_map(|y| (0..shot.width).map(move |x| (x, y)))
-        .filter(|&(x, y)| x > 107 && !(l.clock.0..=l.clock.1).contains(&x) && !l.slots.iter().any(|r| r.contains(x, y)) && !l.tray_icons.iter().any(|r| r.contains(x, y)))
-        .filter(|&(x, y)| rgb(fb.get(x, y)) != rgb(shot.get(x, 696 + y)))
-        .map(|(x, y)| format!("({x},{y}) {:06X}/{:06X}", rgb(fb.get(x, y)), rgb(shot.get(x, 696 + y))))
-        .collect();
-    println!("{} differ: {:?}", out.len(), out);
-}
-
-/// Prints the orb's differing pixels at 125% and 150% (mine, the capture's).
-#[test]
-#[ignore = "a probe: the orb's remaining pixels at 125% and 150%"]
-fn probe_orb_dpi() {
-    use bevel_core::seven::Dpi;
-    for (name, dpi, top, zone, orb) in [("dpi125-desktop", Dpi::P125, 720, 825, Orb::Normal), ("dpi125-orb-hot", Dpi::P125, 720, 825, Orb::Hot), ("dpi150-orb-hot", Dpi::P150, 712, 781, Orb::Hot)] {
-        let shot = capture(name);
-        let space = (20..200).find(|&c| seven::layout_at(dpi, shot.width, 3, 2, c).zone == zone).unwrap();
-        let mut bar = bar_scene(vec![], orb, Press::Normal, Press::Normal);
-        bar.clock_space = space;
-        let l = seven::layout_at(dpi, shot.width, 0, 2, space);
-        let mut fb = Framebuffer::new(shot.width, l.height, 0);
-        seven::paint(&mut fb, &bar, &l, &bevel_core::text::stored("Tahoma", 11, false).unwrap());
-        let mut out = Vec::new();
-        for y in 0..l.height {
-            for x in 0..=dpi.left_zone_end() {
-                if rgb(fb.get(x, y)) != rgb(shot.get(x, top + y)) {
-                    out.push(format!("({x},{y}) {:06X}/{:06X}", rgb(fb.get(x, y)), rgb(shot.get(x, top + y))));
-                }
-            }
-        }
-        println!("{name}: {} differ: {:?}", out.len(), &out[..out.len().min(12)]);
     }
 }
 
@@ -702,7 +527,7 @@ const OWNERS_PROGRAMS: [&str; 10] = [
 ];
 
 fn owners_menu_at(dpi: Dpi, hot: Option<Hot>, pressed: bool) -> SevenMenu {
-    let room = 728 - 8 * (dpi.quarters() - 4);
+    let room = 728;
     let (height, p, r, tile) = sm::fit(dpi, 10, &owners_right(), room);
     SevenMenu {
         programs: OWNERS_PROGRAMS[..p].iter().enumerate().map(|(k, n)| ProgramRow { name: (*n).into(), icon: None, submenu: k == 0 }).collect(),
@@ -719,8 +544,7 @@ fn owners_menu_at(dpi: Dpi, hot: Option<Hot>, pressed: bool) -> SevenMenu {
 
 /// Paints `menu` and counts by part against the capture's menu, its top at `top`; the letters
 /// (since brief 120 Windows 7's own) counted as parts of their own. Masked: the program pictures
-/// (live pictures), the rounded corners (the desktop shows there), and at 200% the row of
-/// the tenth right-column line (Windows shows it cut by the search band; Bevel95 leaves it out).
+/// (live pictures) and the rounded corners (the desktop shows there).
 /// The user's picture inside its frame is counted apart (a stand-in shrunk by averaging).
 fn compare_menu(shot: &Framebuffer, top: i32, menu: &SevenMenu) -> Counts {
     compare_menu_known(shot, top, menu, &[])
@@ -763,7 +587,7 @@ fn menu_over(shot: &Framebuffer, under: Option<&Framebuffer>, w: i32, h: i32, to
 /// state the menu does not draw), reported as `(rectangle, what)` and not counted. The rounded
 /// corners are counted over the owner's desktop at the menu's scale (`desktop_at`; brief 125).
 fn compare_menu_known(shot: &Framebuffer, top: i32, menu: &SevenMenu, known: &[(Rect, &str)]) -> Counts {
-    compare_menu_over(shot, top, menu, known, desktop_at(menu.dpi.quarters()).as_ref())
+    compare_menu_over(shot, top, menu, known, desktop_at(4).as_ref())
 }
 
 /// `compare_menu_known` over `under` (None: the background is not known, the corners are masked).
@@ -806,7 +630,6 @@ fn compare_menu_over(shot: &Framebuffer, top: i32, menu: &SevenMenu, known: &[(R
             // (from the caret's column: some captures show it blinking at the box's left)
             let hint = letters(x, y, b.x + 5, b, &menu.search_hint) || (b.x + 4..b.x + 9).contains(&x) && (b.y + 1..b.bottom() - 1).contains(&y);
             let shut = letters(x, y, l.shut_down.x + 8, l.shut_down.inset(1, 2, 1, 1), &menu.shut_down);
-            let tenth = menu.dpi == Dpi::P200 && full.entry_rows.last().is_some_and(|r| x >= g.left_w && (r.y..l.band_top).contains(&y));
             let corner = !(6..g.width - 6).contains(&x) && !(6..h - 2).contains(&y);
             let trace = known.iter().find(|(r, _)| r.contains(x, top + y)).map(|(_, what)| *what);
             let part = if let Some(what) = trace {
@@ -844,7 +667,7 @@ fn compare_menu_over(shot: &Framebuffer, top: i32, menu: &SevenMenu, known: &[(R
             } else {
                 "right column"
             };
-            let masked = icon || tenth || (corner && !background_known);
+            let masked = icon || (corner && !background_known);
             let equal = rgb(fb.get(x, y)) == rgb(shot.get(x, top + y));
             if !masked && !equal && std::env::var_os("DIFFS").is_some_and(|v| v.to_string_lossy() == part || v == "all") {
                 println!("    {part} differ at {x},{y}: mine {:06X} shot {:06X}", rgb(fb.get(x, y)), rgb(shot.get(x, top + y)));
@@ -860,8 +683,9 @@ fn compare_menu_over(shot: &Framebuffer, top: i32, menu: &SevenMenu, known: &[(R
 #[test]
 #[ignore = "a probe: the letters' places in the menu"]
 fn probe_menu_letters() {
-    for (q, name, top) in [(4, "startmenu", 252), (5, "dpi125-startmenu", 144), (6, "dpi150-startmenu", 34), (7, "s175-startmenu", 0), (8, "s200-startmenu", 0)] {
-        let dpi = Dpi::from_quarters(q).unwrap();
+    {
+        let (q, name, top) = (4, "startmenu", 252);
+        let dpi = Dpi::P100;
         let shot = capture(name);
         let menu = owners_menu_at(dpi, None, false);
         let h = menu.height;
@@ -930,56 +754,27 @@ fn probe_menu_letters() {
 fn seven_menu_matches_the_owners_pc() {
     let mut wrong = Vec::new();
     let mut known = Vec::new();
-    let top_of = |q: i32| match q {
-        4 => 252,
-        5 => 144,
-        6 => 34,
-        _ => 0,
-    };
-    let cases: Vec<(i32, &str, Option<Hot>, bool)> = vec![
-        (4, "startmenu", None, false),
-        (4, "sm-shutdown-hot", Some(Hot::ShutDown), false),
-        (4, "sm-shutdown-pressed", Some(Hot::ShutDown), true),
-        (4, "sm-left-hot-calculator", Some(Hot::Program(2)), false),
-        (4, "sm-allprograms-hot", Some(Hot::AllPrograms), false),
-        (4, "sm-right-hot-documents", Some(Hot::Right(1)), false),
-        (5, "dpi125-startmenu", None, false),
-        (5, "s125-sm-left-hot", Some(Hot::Program(2)), false),
-        (5, "s125-sm-right-hot", Some(Hot::Right(1)), false),
-        (6, "dpi150-startmenu", None, false),
-        (6, "s150-sm-left-hot", Some(Hot::Program(2)), false),
-        (6, "s150-sm-right-hot", Some(Hot::Right(1)), false),
-        (7, "s175-startmenu", None, false),
-        (7, "s175-sm-left-hot", Some(Hot::Program(2)), false),
-        (7, "s175-sm-right-hot", Some(Hot::Right(1)), false),
-        (8, "s200-startmenu", None, false),
-        (8, "s200-sm-left-hot", Some(Hot::Program(2)), false),
-        (8, "s200-sm-right-hot", Some(Hot::Right(1)), false),
+    // (100% only since 2026-12-15: Windows 7's menus at 125 to 200% went with their layouts)
+    let cases: Vec<(&str, Option<Hot>, bool)> = vec![
+        ("startmenu", None, false),
+        ("sm-shutdown-hot", Some(Hot::ShutDown), false),
+        ("sm-shutdown-pressed", Some(Hot::ShutDown), true),
+        ("sm-left-hot-calculator", Some(Hot::Program(2)), false),
+        ("sm-allprograms-hot", Some(Hot::AllPrograms), false),
+        ("sm-right-hot-documents", Some(Hot::Right(1)), false),
     ];
-    for (q, name, hot, pressed) in cases {
-        let dpi = Dpi::from_quarters(q).unwrap();
-        // Known in four captures: the pointer's trace left by taking it out (the right entry under the
-        // pointer at 150, 175 and 200%), and
-        // the search box's inner corners while Shut down is pressed (its focus shown otherwise:
-        // the menu draws no such state).
+    for (name, hot, pressed) in cases {
+        // Known in one capture: the search box's inner corners while Shut down is pressed (its
+        // focus shown otherwise: the menu draws no such state).
         let places: Vec<(Rect, &str)> = match name {
-            "s150-sm-right-hot" => vec![(Rect::new(452, 252, 14, 26), "the pointer's trace (reported)")],
-            "s175-sm-right-hot" => vec![(Rect::new(520, 110, 14, 28), "the pointer's trace (reported)")],
-            "s200-sm-right-hot" => vec![(Rect::new(593, 122, 14, 30), "the pointer's trace (reported)")],
             "sm-shutdown-pressed" => vec![(Rect::new(21, 686, 2, 22), "search box, Shut down pressed (reported)"), (Rect::new(241, 686, 2, 22), "search box, Shut down pressed (reported)")],
             _ => Vec::new(),
         };
-        let mut menu = owners_menu_at(dpi, hot, pressed);
-        if name == "s150-sm-right-hot" {
-            // That capture's tenth program was Notepad.
-            if let Some(p) = menu.programs.get_mut(9) {
-                p.name = "Notepad".into();
-            }
-        }
-        let rows = compare_menu_known(&capture(name), top_of(q), &menu, &places);
+        let menu = owners_menu_at(Dpi::P100, hot, pressed);
+        let rows = compare_menu_known(&capture(name), 252, &menu, &places);
         let (counted, reported): (Counts, Counts) = rows.into_iter().partition(|(part, _)| !part.contains("reported"));
-        print_counts(&format!("{} {name}", q * 25), &counted, &mut wrong);
-        print_counts(&format!("{} {name}", q * 25), &reported, &mut known);
+        print_counts(&format!("100 {name}"), &counted, &mut wrong);
+        print_counts(&format!("100 {name}"), &reported, &mut known);
     }
     for (name, hot) in [("sm-shutdown-arrow-hot (the pointer left in)", Hot::ShutDownArrow), ("sm-right-hot-user (the tile's picture)", Hot::Right(0))] {
         let file = name.split(' ').next().unwrap();
@@ -1062,7 +857,7 @@ fn compare_all_programs(shot: &Framebuffer, top: i32, menu: &SevenMenu) -> Count
     let l = sm::layout(menu, top + h);
     let g = l.geo;
     // (over the owner's desktop: the rounded corners counted, brief 125)
-    let (mut fb, background_known) = menu_over(shot, desktop_at(menu.dpi.quarters()).as_ref(), g.width, h, top);
+    let (mut fb, background_known) = menu_over(shot, desktop_at(4).as_ref(), g.width, h, top);
     sm::paint(&mut fb, menu, &l);
     let font = menu.dpi.letters(false);
     let px = menu.dpi.segoe_px();
@@ -1114,22 +909,14 @@ fn compare_all_programs(shot: &Framebuffer, top: i32, menu: &SevenMenu) -> Count
 fn seven_all_programs_match_the_owners_pc() {
     let mut wrong = Vec::new();
     let mut letters = Vec::new();
-    for (q, name, top, accessories) in [
-        (4, "sm-allprograms", 252, false),
-        (4, "sm-allprograms-accessories", 252, true),
-        (5, "s125-sm-allprograms", 144, false),
-        (6, "s150-sm-allprograms", 34, false),
-        (7, "s175-sm-allprograms", 0, false),
-        (8, "s200-sm-allprograms", 0, false),
-    ] {
-        let dpi = Dpi::from_quarters(q).unwrap();
-        let mut menu = owners_menu_at(dpi, None, false);
+    for (name, top, accessories) in [("sm-allprograms", 252, false), ("sm-allprograms-accessories", 252, true)] {
+        let mut menu = owners_menu_at(Dpi::P100, None, false);
         menu.programs.clear();
         menu.list = Some(owners_list(accessories));
         let rows = compare_all_programs(&capture(name), top, &menu);
         let (counted, reported): (Counts, Counts) = rows.into_iter().partition(|(part, _)| !part.contains("letters"));
-        print_counts(&format!("{} {name}", q * 25), &counted, &mut wrong);
-        print_counts(&format!("{} {name}", q * 25), &reported, &mut letters);
+        print_counts(&format!("100 {name}"), &counted, &mut wrong);
+        print_counts(&format!("100 {name}"), &reported, &mut letters);
     }
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
@@ -1179,7 +966,7 @@ fn count_parts(fb: &Framebuffer, shot: &Framebuffer, at: (i32, i32), part_of: im
 }
 
 /// Windows 7's own popup menu, its list of a stack's windows and its tooltip (brief 120) against
-/// the owner's captures: the bar's menu at 100..200%, the list of the Explorer stack's three
+/// the Reference PC's captures: the bar's menu at 100%, the list of the Explorer stack's three
 /// windows at 100% (as it opens and with its last entry under the pointer), the clock's tooltip at
 /// 100%. The letters are reported apart; everything else counted (0 differing wanted).
 #[test]
@@ -1189,14 +976,10 @@ fn seven_popups_match_the_owners_pc() {
     use bevel_core::seven::popup;
     let mut wrong = Vec::new();
     let mut letters = Vec::new();
-    for (q, name, top, off) in [
-        (4, "taskbar-menu", 542, vec![]),
-        (5, "s125-taskbar-menu", 522, vec![2, 3, 4]),
-        (6, "s150-taskbar-menu", 494, vec![2, 3, 4]),
-        (7, "s175-taskbar-menu", 450, vec![2, 3, 4]),
-        (8, "s200-taskbar-menu", 430, vec![2, 3, 4]),
-    ] {
-        let dpi = Dpi::from_quarters(q).unwrap();
+    // (100% only since 2026-12-15: the menus at 125 to 200% went with Windows 7's layouts)
+    {
+        let (q, name, top, off): (i32, &str, i32, Vec<usize>) = (4, "taskbar-menu", 542, vec![]);
+        let dpi = Dpi::P100;
         let menu = owners_bar_menu(&off);
         let l = popup::layout(&menu, dpi);
         let mut fb = Framebuffer::new(l.width, l.height, 0);
@@ -1340,8 +1123,9 @@ fn best_shift(full: &Framebuffer, base: &Framebuffer, shot: &Framebuffer, at: (i
 #[ignore = "a probe: the popup letters' places"]
 fn probe_popup_letters() {
     use bevel_core::seven::popup;
-    for (q, name, top, off) in [(4, "taskbar-menu", 542, vec![]), (5, "s125-taskbar-menu", 522, vec![]), (6, "s150-taskbar-menu", 494, vec![2, 3, 4]), (7, "s175-taskbar-menu", 450, vec![2, 3, 4]), (8, "s200-taskbar-menu", 430, vec![2, 3, 4])] {
-        let dpi = Dpi::from_quarters(q).unwrap();
+    {
+        let (q, name, top, off): (i32, &str, i32, Vec<usize>) = (4, "taskbar-menu", 542, vec![]);
+        let dpi = Dpi::P100;
         let menu = owners_bar_menu(&off);
         let mut blank = menu.clone();
         for e in &mut blank.entries {
@@ -1374,18 +1158,6 @@ fn probe_popup_letters() {
     popup::tooltip_paint(&mut base, dpi, "", 0xFF00_0000);
     let (n, dx, dy) = best_shift(&full, &base, &capture("tray-clock-tooltip"), (1024 - w, 728 - h), |x, y| (x < 4 || x >= w - 4) && (y < 4 || y >= h - 4));
     println!("100 tooltip: shift {dx},{dy} leaves {n}");
-}
-
-/// The widths of the bar's menu's longest line in Windows 7's letters at each scale (a probe for
-/// the popup menus' width rule).
-#[test]
-#[ignore = "a probe: the popup menu's widths"]
-fn probe_popup_widths() {
-    for q in 4..=8 {
-        let dpi = Dpi::from_quarters(q).unwrap();
-        let f = dpi.letters(false);
-        println!("{} px {}: side by side {} toolbars {} lock {}", q * 25, dpi.segoe_px(), f.measure("Show windows side by side"), f.measure("Toolbars"), f.measure("Lock the taskbar"));
-    }
 }
 
 /// Brief 120, step 5: does any theme picture make the Start menu's search box? Each candidate
@@ -1483,35 +1255,12 @@ fn bevel_menu(dpi: Dpi, f: impl FnOnce(&mut SevenMenu)) -> Framebuffer {
 #[ignore = "writes pictures for the owner into the private folder"]
 fn make_owner_pictures() {
     use bevel_core::seven::popup;
-    // 01: the letters at 1.5: the stand-in of before, Bevel95's Windows 7 letters now, the capture.
+    // (01, 03, 04, 06 and 07, at 1.5 and 2 and of the thicker lines, went with Windows 7's per-size
+    // layouts on 2026-12-15.)
+    // 02: All Programs opened in place, at 100% with Accessories open.
     {
-        let dpi = Dpi::P150;
-        let shot = capture("dpi150-startmenu");
-        let now = bevel_menu(dpi, |_| {});
-        let mut before = bevel_menu(dpi, |m| m.programs.iter_mut().for_each(|p| p.name.clear()));
-        let menu = owners_menu_at(dpi, None, false);
-        let l = sm::layout(&menu, 768);
-        let tahoma = bevel_core::text::stored("Tahoma", dpi.letters_px(), false).unwrap();
-        let name_x = sm::PANE_X + 2 + sm::ROW_ICON_IN + l.geo.icon + 6;
-        for (p, r) in menu.programs.iter().zip(&l.program_rows) {
-            tahoma.draw(&mut before, name_x, r.y + (r.h - tahoma.height) / 2, &p.name, sm::PANE_TEXT);
-        }
-        let mut shot_menu = Framebuffer::new(now.width, now.height, 0);
-        for y in 0..now.height {
-            for x in 0..now.width {
-                shot_menu.set(x, y, shot.get(x, 34 + y));
-            }
-        }
-        let part = Rect::new(60, 10, 260, 170);
-        let mut s = Sheet::new(3 * (3 * 260 + 20) + 20, 46 + 3 * 170 + 10, "1. The letters at size 1.5, enlarged 3 times (program names in the Start menu)");
-        s.add(&before, part, 3, "Before: the Tahoma stand-in");
-        s.add(&now, part, 3, "Now: Windows 7's own Segoe UI with ClearType");
-        s.add(&shot_menu, part, 3, "Your Windows 7 (capture)");
-        s.save("01-letters-150.png");
-    }
-    // 02, 03: All Programs opened in place, at 100% with Accessories open and at 150%.
-    for (n, q, name, top, accessories) in [(2, 4, "sm-allprograms-accessories", 252, true), (3, 6, "s150-sm-allprograms", 34, false)] {
-        let dpi = Dpi::from_quarters(q).unwrap();
+        let (n, q, name, top, accessories) = (2, 4, "sm-allprograms-accessories", 252, true);
+        let dpi = Dpi::P100;
         let shot = capture(name);
         let now = bevel_menu(dpi, |m| {
             m.programs.clear();
@@ -1530,19 +1279,6 @@ fn make_owner_pictures() {
         s.add(&now, r, zoom, "Bevel95 (pictures left out)");
         s.add(&shot_menu, r, zoom, "Your Windows 7 (capture)");
         s.save(&format!("0{n}-all-programs-{}.png", q * 25));
-    }
-    // 04: the bar's menu at 1.5.
-    {
-        let dpi = Dpi::P150;
-        let menu = owners_bar_menu(&[2, 3, 4]);
-        let l = popup::layout(&menu, dpi);
-        let mut fb = Framebuffer::new(l.width, l.height, 0);
-        popup::paint(&mut fb, &menu, &l, dpi);
-        let shot = capture("s150-taskbar-menu");
-        let mut s = Sheet::new(2 * (3 * l.width + 20) + 20, 46 + 3 * l.height + 10, "4. The bar's menu in Windows 7's look at size 1.5, enlarged 3 times");
-        s.add(&fb, Rect::new(0, 0, l.width, l.height), 3, "Bevel95");
-        s.add(&shot, Rect::new(600, 494, l.width, l.height), 3, "Your Windows 7 (capture)");
-        s.save("04-bar-menu-150.png");
     }
     // 05: a stack's list and the clock's tooltip at 100%.
     {
@@ -1569,36 +1305,6 @@ fn make_owner_pictures() {
         }
         s.save("05-list-and-tooltip-100.png");
     }
-    // 06, 07: thicker lines off and on, at 1.5 and at 2: the bar's left part and the menu's foot.
-    for (n, dpi) in [(6, Dpi::P150), (7, Dpi::P200)] {
-        let mut bar = bar_scene(explorer_states(), Orb::Normal, Press::Normal, Press::Normal);
-        bar.time = "3:20 PM".into();
-        bar.date = "11/25/2026".into();
-        bar.clock_space = seven::clock_space_for(dpi.letters(false), &bar.time, &bar.date);
-        let draw_bar = |thick: bool| {
-            let mut l = seven::layout_at(dpi, 1024, bar.slots.len(), 2, bar.clock_space);
-            l.thick = seven::thick_lines(dpi, thick);
-            let mut fb = Framebuffer::new(1024, l.height, 0);
-            seven::paint(&mut fb, &bar, &l, dpi.letters(false));
-            fb
-        };
-        let (off, on) = (draw_bar(false), draw_bar(true));
-        let bw = 360.min(off.width);
-        let (moff, mon) = (bevel_menu(dpi, |_| {}), bevel_menu(dpi, |m| m.thick = true));
-        let foot = Rect::new(0, moff.height - 160 * dpi.quarters() / 4, moff.width, 160 * dpi.quarters() / 4);
-        let mut s = Sheet::new(2 * (3 * bw + 20) + 20, 46 + 3 * off.height + 40 + 2 * foot.h + 10, &format!("{n}. Thicker lines at size {}: off (as Windows 7) and on (Bevel95's own), enlarged 3 times (the menu's foot 2 times)", dpi.quarters() as f32 / 4.0));
-        s.add(&off, Rect::new(0, 0, bw, off.height), 3, "Off: one-pixel lines, as Windows 7");
-        s.add(&on, Rect::new(0, 0, bw, on.height), 3, "On: two-pixel lines");
-        let y0 = 46 + 3 * off.height + 30;
-        for (k, src) in [(0, &moff), (1, &mon)] {
-            for y in 0..foot.h * 2 {
-                for x in 0..(foot.w * 2).min(3 * bw + 10) {
-                    s.fb.set(10 + k * (3 * bw + 20) + x, y0 + y, 0xFF00_0000 | src.get(foot.x + x / 2, foot.y + y / 2));
-                }
-            }
-        }
-        s.save(&format!("0{n}-thicker-lines-{}.png", dpi.quarters() * 25));
-    }
 }
 
 /// Where Windows 7 puts All Programs' row names: the shift (from where the core draws them) that
@@ -1606,8 +1312,9 @@ fn make_owner_pictures() {
 #[test]
 #[ignore = "a probe: the list's letters"]
 fn probe_list_letters() {
-    for (q, name, top) in [(4, "sm-allprograms", 252), (5, "s125-sm-allprograms", 144), (6, "s150-sm-allprograms", 34), (7, "s175-sm-allprograms", 0), (8, "s200-sm-allprograms", 0)] {
-        let dpi = Dpi::from_quarters(q).unwrap();
+    {
+        let (q, name, top) = (4, "sm-allprograms", 252);
+        let dpi = Dpi::P100;
         let shot = capture(name);
         let mut menu = owners_menu_at(dpi, None, false);
         menu.programs.clear();
@@ -2413,6 +2120,68 @@ fn cut_seven_menu_art() {
             write_rgba(&format!("menu-search-glass-{q}"), &glass);
         }
     }
+}
+
+/// Shut down's arrow glyph while the menu searches (2026-12-16): the theme's StartPanelPriv part 24
+/// (the arrow 791, equal to 767 byte for byte) has its own glyph 792 at 96 DPI, dark (404040),
+/// premultiplied as stored, where part 23 has the white 768; part 38 (the button 788, equal to 787)
+/// has the text colour 000000 where part 37 has FFFFFF. The owner's Windows 7 Basic capture
+/// `sm-search-c` shows exactly 792 and black letters (`seven_search_shut_down_matches_the_owners_pc`).
+#[test]
+#[ignore = "writes art/assets/seven from the owner's Windows 7; run on request"]
+fn cut_seven_search_shut_down_glyph() {
+    write_rgba("menu-search-shutdown-glyph-96-pm", &theme_image(792));
+}
+
+/// Shut down while the menu searches, against the owner's Windows 7 Basic capture (`sm-search-c`,
+/// "c" typed, the results showing; 2026-12-16): the button and its arrow part with the glyph,
+/// every pixel counted but the letters' box (`compare_menu`'s rule), which is counted apart: its
+/// fully covered pixels must be the capture's (black), its smoothed ones are reported (Windows blends
+/// them lighter over this band than the stored blend table does: PROVISIONAL). Before the change of
+/// 2026-12-16 Bevel95 drew the white glyph and white letters there (350 of 2304 pixels differed).
+#[test]
+#[ignore = "reads the owner's private Windows 7 captures (BEVEL95_PRIVATE or private/)"]
+fn seven_search_shut_down_matches_the_owners_pc() {
+    use bevel_core::seven::search::Search;
+    let shot = capture("sm-search-c");
+    let top = 252;
+    let menu = SevenMenu { search: Some(Search { text: "c".into(), ..Search::default() }), ..owners_menu_at(Dpi::P100, None, false) };
+    let l = sm::layout(&menu, top + menu.height);
+    let mut fb = Framebuffer::new(l.geo.width, menu.height, 0xFF00_0000);
+    sm::paint(&mut fb, &menu, &l);
+    let font = menu.dpi.letters(false);
+    let face = l.shut_down.inset(1, 2, 1, 1);
+    let (x0, rows, mid) = (l.shut_down.x + 8, menu.dpi.segoe_px() * 3 / 4 + 2, face.y + face.h / 2);
+    let letters = |x: i32, y: i32| (x0 - 2..x0 + font.measure(&menu.shut_down) * 8 / 5 + 6).contains(&x) && (mid - rows..mid + rows).contains(&y);
+    let (mut equal, mut differ, mut ink, mut ink_wrong, mut smoothed) = (0, 0, 0, 0, 0);
+    for r in [l.shut_down, l.shut_down_arrow] {
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                let (mine, theirs) = (rgb(fb.get(x, y)), rgb(shot.get(x, top + y)));
+                if letters(x, y) && r == l.shut_down {
+                    if theirs == 0 || mine == 0 {
+                        ink += 1;
+                        ink_wrong += usize::from(mine != theirs);
+                    } else if mine != theirs {
+                        smoothed += 1;
+                    }
+                    continue;
+                }
+                if mine == theirs {
+                    equal += 1;
+                } else {
+                    differ += 1;
+                    if std::env::var_os("DIFFS").is_some() {
+                        println!("    differ at {x},{y}: mine {mine:06X} shot {theirs:06X}");
+                    }
+                }
+            }
+        }
+    }
+    println!("Shut down while searching (Basic), outside the letters: {equal} equal, {differ} differ");
+    println!("  the letters' black (fully covered) pixels: {ink}, {ink_wrong} not black in both; smoothed pixels differing (reported): {smoothed}");
+    assert_eq!((differ, ink_wrong), (0, 0));
+    assert!(ink > 0);
 }
 
 /// What the Start menu opens and the bar's other menus at every size (brief 120, step 3): the

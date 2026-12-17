@@ -226,6 +226,112 @@ fn a_list_above_or_below_the_form_leaves_no_pixels_behind() {
     }
 }
 
+/// GitHub issue 68: Run's list of earlier commands opened under every look, at sizes 1, 1.5, 2 and 4,
+/// with one and with several commands (one of them long and not Latin), opened, moved in, closed:
+/// the window is fitted to the form and its list as `reshape` fits it, then painted whole.
+#[test]
+fn runs_list_opens_and_paints_in_every_look_and_size() {
+    use bevel_core::dialog::{Dialog, DialogKind, DialogWindow};
+    use bevel_core::kit::Key;
+    for xp in [false, true] {
+        for q in [4, 6, 8, 16] {
+            for n in [1usize, 3, 20] {
+                let s = Scale::from_quarters(q);
+                if xp {
+                    luna::use_folder_masters();
+                }
+                let look = Look {
+                    theme: if xp { &WINXP } else { &WIN2000 },
+                    regular: bevel_core::text::stored("Tahoma", 11, false).unwrap(),
+                    bold: bevel_core::text::stored("Tahoma", 11, true).unwrap(),
+                    scale: s,
+                };
+                let mut history: Vec<String> = (0..n).map(|i| format!("command {i}")).collect();
+                history[0] = "C:\\Program Files\\\u{4E2D}\u{6587}\\a very long folder name indeed\\program.exe /with /arguments".into();
+                let dialog = if xp { Dialog::new_xp(DialogKind::Run) } else { Dialog::new(DialogKind::Run, Era::Win2000) };
+                let mut form = DialogWindow::new(dialog, history);
+                form.layout(&look.fonts());
+                let (w, h) = form.size();
+                let mut host = window(TestWindow::<_, false>(form), look, (w, h));
+                for step in 0..6 {
+                    {
+                        let form = &mut host.hosted.0;
+                        match step {
+                            0 => form.screen_bottom = i32::MAX,
+                            1 => form.open_list(),
+                            2 | 3 => {
+                                let _ = bevel_core::kit::Form::key(form, Key::Down, Default::default());
+                            }
+                            4 => form.close_list(true),
+                            _ => {
+                                form.screen_bottom = 1;
+                                form.open_list();
+                            }
+                        }
+                    }
+                    let b = bounds(host.hosted.form(), host.dy());
+                    host.origin = (-b.x, -b.y);
+                    host.extent = (b.w, b.h);
+                    assert!(host.origin.1 >= host.dy(), "XP's frame above the form stays in the window (xp {xp} step {step})");
+                    let all = Rect::new(0, 0, s.len(b.w), s.len(b.h));
+                    let mut shown = false;
+                    host.paint(false, clip(all), |fb, r, _, _| {
+                        assert!(r.right() <= fb.width && r.bottom() <= fb.height, "xp {xp} {q}/4 {n} step {step}");
+                        shown = true;
+                    });
+                    assert!(shown, "xp {xp} {q}/4 {n} step {step}");
+                }
+            }
+        }
+    }
+}
+
+/// The same for Windows 7's own Run in Windows 7's frame (Aero and Basic), its parts laid from
+/// their masters above size 1.
+#[test]
+fn sevens_run_list_opens_and_paints_at_every_size() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::dialog::{Dialog, DialogWindow};
+    use bevel_core::seven::framed::SevenFramed;
+    bevel_core::aero_controls::set_upscaled(true);
+    // (Vista's Run too since 2026-12-16: the same client in Vista Basic's frame, Vista's dress.)
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    for (basic, vista) in [(false, false), (true, false), (true, true)] {
+        for q in [4, 6, 8, 16] {
+            let s = Scale::from_quarters(q);
+            let look = Look {
+                theme: if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS },
+                regular: bevel_core::text::stored("Tahoma", 11, false).unwrap(),
+                bold: bevel_core::text::stored("Tahoma", 11, true).unwrap(),
+                scale: s,
+            };
+            let history = vec!["\u{4E2D}\u{6587} command".to_string(), "notepad".into(), "C:\\a\\long\\path\\to\\something.exe".into()];
+            let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF40_6080), at: (0, 0), screen: (1920, 1080), basic, active: true, vista };
+            let mut form = SevenFramed::new(DialogWindow::new(Dialog::new_seven_run(), history), Some(glass));
+            form.layout(&look.fonts());
+            let (w, h) = form.size();
+            let mut host = window(TestWindow::<_, false>(form), look, (w, h));
+            for step in 0..3 {
+                match step {
+                    0 => host.hosted.0.inner.screen_bottom = i32::MAX,
+                    1 => host.hosted.0.inner.open_list(),
+                    _ => {
+                        host.hosted.0.inner.screen_bottom = 1;
+                        host.hosted.0.inner.open_list();
+                    }
+                }
+                let b = bounds(host.hosted.form(), host.dy());
+                host.origin = (-b.x, -b.y);
+                host.extent = (b.w, b.h);
+                let all = Rect::new(0, 0, s.len(b.w), s.len(b.h));
+                let mut shown = false;
+                host.paint(false, clip(all), |_, _, _, _| shown = true);
+                assert!(shown, "basic {basic} vista {vista} {q}/4 step {step}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_small_exposure_keeps_capacity_but_restoring_a_large_window_releases_it() {
     let mut host = folder::<false>(false, Scale::whole(2), (960, 640));

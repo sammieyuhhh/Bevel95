@@ -1010,6 +1010,18 @@ pub const WIN7_DIALOGS: Theme = Theme {
     ..WIN7
 };
 
+/// Bevel95's windows under the Vista style (2026-12-16, the person's rule that a look never shows
+/// another Windows' dress): Windows Vista's system colours, the same as Windows 7's (the face F0F0F0,
+/// the edges, the selection 3399FF: Vista's Basic captures), the controls drawn by the Aero skin in
+/// Vista's dress (`aero_controls::dressed`: Vista's own push button, drop-down and close face, Windows
+/// 7's pictures where Vista's are the same bytes). The host dresses every window of this theme.
+pub const VISTA_DIALOGS: Theme = Theme { slug: "winvista-dialogs", bar_style: BarStyle::Vista, ..WIN7_DIALOGS };
+
+/// Whether a window painted with `theme` wears Vista's dress (`VISTA_DIALOGS`).
+pub fn is_vista_dress(theme: &Theme) -> bool {
+    theme.colors.aero && theme.bar_style == BarStyle::Vista
+}
+
 // The three looks on a 16-color screen: the same sizes, the colors each Windows took there
 // (the Reference PCs in 16 colors: private/probes/colors16/survey.txt, docs/theme-spec.md "16
 // Colors"). A color outside the 16 that is kept here (the tooltip's) is an area that 95 and 98
