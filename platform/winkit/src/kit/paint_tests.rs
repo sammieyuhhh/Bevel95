@@ -332,6 +332,67 @@ fn sevens_run_list_opens_and_paints_at_every_size() {
     }
 }
 
+/// Windows 7's and Vista's frame above size 1 drawn from the masters (2026-12-17): the host shows the
+/// window as a layered window, and its picture is the core's (`kit_corners::sharp`: the corners the
+/// frame master's own with their shares), premultiplied; see-through at the outermost corner pixel,
+/// opaque in the middle; with Run's list open past the window, opaque over the list and see-through
+/// beside it. At size 1 and in the classic looks it is not layered.
+#[test]
+fn sevens_frame_above_one_is_a_layered_picture_with_the_master_s_corners() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::dialog::{Dialog, DialogWindow};
+    use bevel_core::seven::framed::SevenFramed;
+    bevel_core::aero_controls::set_upscaled(true);
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    for (basic, vista) in [(false, false), (true, false), (true, true)] {
+        for q in [4, 5, 6, 7, 8, 12] {
+            let s = Scale::from_quarters(q);
+            let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+            let look = Look { theme, regular: bevel_core::text::tahoma_cleartype(false).clone(), bold: bevel_core::text::tahoma_cleartype(true).clone(), scale: s };
+            let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF6F_8DB4), at: (100, 100), screen: (1920, 1080), basic, active: true, vista };
+            let mut form = SevenFramed::new(DialogWindow::new(Dialog::new_seven_run(), vec!["notepad".into()]), Some(glass));
+            form.layout(&look.fonts());
+            let (w, h) = form.size();
+            let mut host = window(TestWindow::<_, false>(form), look, (w, h));
+            assert_eq!(wants_layered(&host), q > 4, "basic {basic} vista {vista} {q}/4");
+            if q == 4 {
+                continue;
+            }
+            let (pixels, pw, ph) = host.paint_layered().expect("a picture");
+            assert_eq!((pw, ph), (s.len(w), s.len(h)));
+            let g = host.hosted.0.frame_glass().cloned().unwrap();
+            let fonts = host.look.fonts();
+            let (big, shares) = bevel_core::kit_corners::sharp((w, h), s, true, &g, |one| {
+                bevel_core::aero_controls::dressed(vista, || host.hosted.0.paint(one, theme, &fonts))
+            });
+            let want = bevel_core::fb::premultiplied(&big, &shares);
+            let differ = pixels.iter().zip(&want).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "basic {basic} vista {vista} {q}/4: the host's picture is the core's");
+            assert_eq!(pixels[0] >> 24, 0, "see-through at the corner");
+            assert_eq!(pixels[(ph / 2 * pw + pw / 2) as usize] >> 24, 255, "opaque in the middle");
+            assert!(pixels.iter().any(|p| (1..255).contains(&(p >> 24))), "a soft edge");
+            // Run's list open past the window's foot: the window is taller, the list opaque.
+            host.hosted.0.inner.screen_bottom = i32::MAX;
+            host.hosted.0.inner.open_list();
+            let b = bounds(host.hosted.form(), host.dy());
+            host.origin = (-b.x, -b.y);
+            host.extent = (b.w, b.h);
+            let (pixels, pw, ph) = host.paint_layered().expect("a picture");
+            assert_eq!((pw, ph), (s.len(b.w), s.len(b.h)));
+            let d = host.hosted.form().drop_rect().unwrap();
+            let inside = s.rect(Rect::new(d.x + host.origin.0, d.y + host.origin.1, d.w, d.h));
+            let at = |x: i32, y: i32| pixels[(y * pw + x) as usize] >> 24;
+            assert_eq!(at(inside.x + inside.w / 2, inside.bottom() - 2), 255, "the list is opaque");
+            if inside.right() + 1 < pw && inside.bottom() > s.len(h) {
+                assert_eq!(at(pw - 1, inside.bottom() - 2), 0, "beside the list, past the window: see-through");
+            }
+        }
+    }
+    // A classic window: never.
+    let host = folder::<false>(false, Scale::whole(2), (400, 300));
+    assert!(!wants_layered(&host));
+}
+
 #[test]
 fn a_small_exposure_keeps_capacity_but_restoring_a_large_window_releases_it() {
     let mut host = folder::<false>(false, Scale::whole(2), (960, 640));

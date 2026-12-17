@@ -20,7 +20,8 @@
 
 use crate::system_pointers::{Decision, Set};
 
-/// Whose pointers at which whole factor.
+/// Whose pointers at which grade (`system_pointers::grade`: the whole factor, or Windows 7's drawn
+/// sharp at the size).
 pub type Look = (Set, i32);
 
 /// While the look's pointers are on, the arrow is looked at this often (milliseconds), and two

@@ -235,7 +235,7 @@ pub fn sync(look: Option<Look>) {
     if let Some(look) = look {
         let changed = STATE.with(|s| s.borrow_mut().logged.replace((decision, look)) != Some((decision, look)));
         if changed {
-            log(&format!("pointers: {} for {} at factor {}", decision.word(), look.0.title(), look.1));
+            log(&format!("pointers: {} for {} at {}", decision.word(), look.0.title(), grade_words(look.1)));
         }
     }
     let action =
@@ -398,6 +398,16 @@ impl Session for Live {
     }
 }
 
+/// A pointer grade in the log's words: "factor 2", or "size 1.5 drawn sharp" (`sp::grade`).
+fn grade_words(grade: i32) -> String {
+    if grade >= sp::SHARP {
+        let q = grade - sp::SHARP;
+        format!("size {} drawn sharp ({} px)", f64::from(q) / 4.0, 8 * q)
+    } else {
+        format!("factor {grade}")
+    }
+}
+
 /// Puts the look's pointers on, all or none, and says how it went.
 fn apply(look: Look) -> Outcome {
     let (set, factor) = look;
@@ -406,8 +416,9 @@ fn apply(look: Look) -> Outcome {
         Applied::Done => {
             let arrow = arrow_fingerprint();
             log(&format!(
-                "pointers: {}'s 14 pointers put on at factor {factor} ({} ms; the arrow now {})",
+                "pointers: {}'s 14 pointers put on at {} ({} ms; the arrow now {})",
                 set.title(),
+                grade_words(factor),
                 started.elapsed().as_millis(),
                 arrow_size().map_or_else(|| "not read".to_string(), |(w, h)| format!("{w}x{h}"))
             ));
@@ -648,10 +659,12 @@ mod tests {
     /// Every pointer of every look at factors 1 to 4 is made by Windows from the bytes the core
     /// writes (nothing is handed to Windows' pointer roles: the session's pointers are untouched),
     /// with its size and hot spot, and an animation keeps its frames (frame 0 and 5 draw differently).
+    /// Windows 7's drawn sharp from the masters too (2026-12-17), at 1.25 to 5.
     #[test]
     fn windows_makes_every_pointer_from_the_cores_bytes() {
         for set in Set::ALL {
-            for factor in 1..=4 {
+            let sharp = if set == Set::Win7 { [5, 6, 7, 8, 10, 12, 16, 20].map(|q| sp::SHARP + q).to_vec() } else { Vec::new() };
+            for factor in (1..=4).chain(sharp) {
                 for role in Role::ALL {
                     let p = sp::picture(set, role, factor);
                     let side = sp::canvas(&p);

@@ -96,6 +96,14 @@ impl SevenTaskbarWindow {
         (self.auto_hide, self.peek) != self.opened
     }
 
+    /// What the person changed here, field by field, against what each showed when the window opened
+    /// or last applied: (Auto-hide, Aero Peek), each `Some` only when changed here. Only those are put
+    /// into effect: a field changed elsewhere meanwhile (Peek on the Show desktop menu) is never
+    /// written back with this window's old value (an outside review of 2026-12-16).
+    pub fn changes(&self) -> (Option<bool>, Option<bool>) {
+        ((self.auto_hide != self.opened.0).then_some(self.auto_hide), (self.peek != self.opened.1).then_some(self.peek))
+    }
+
     /// After OK or Apply: what it shows is in effect.
     pub fn applied(&mut self) {
         self.opened = (self.auto_hide, self.peek);
@@ -217,7 +225,10 @@ impl Form for SevenTaskbarWindow {
         0..aero_controls::TOP
     }
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
-        if self.glass.basic { Vec::new() } else { crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, SIZE.0, SIZE.1) }
+        aero_controls::corner_cuts(&self.glass, SIZE.0, SIZE.1)
+    }
+    fn frame_glass(&self) -> Option<&aero_controls::Glass> {
+        Some(&self.glass)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
         Some(match part {
@@ -343,6 +354,22 @@ mod tests {
         let fonts = Fonts { regular: crate::text::tahoma_cleartype(false), bold: crate::text::tahoma_cleartype(true) };
         w.layout(&fonts);
         w
+    }
+
+    /// Only what was changed here is put into effect, each field against its own value when the
+    /// window opened (an outside review of 2026-12-16: Peek unticked on the Show desktop menu while
+    /// the window was open came back on when only Auto-hide was applied here).
+    #[test]
+    fn only_the_fields_changed_here_are_applied() {
+        let mut w = window(false);
+        assert_eq!(w.changes(), (None, None));
+        w.auto_hide = true;
+        assert_eq!(w.changes(), (Some(true), None), "Peek untouched here: not written");
+        w.applied();
+        assert_eq!(w.changes(), (None, None));
+        w.peek = false;
+        w.auto_hide = false;
+        assert_eq!(w.changes(), (Some(false), Some(false)));
     }
 
     /// Auto-hide and Aero Peek follow a click, Space and their access keys; Apply is usable only

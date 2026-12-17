@@ -1853,6 +1853,10 @@ pub fn open_item(id: String) {
     // XP folder windows: under the XP style the 2000 look's folder program draws XP's window,
     // unless `xp_folders = windows`.
     let era = if xp { crate::start_menu::xp_own_folders().then_some(bevel_core::theme::Era::Win2000) } else { era };
+    // The style in use decides, never the desktop's look kept from an earlier style (an outside review
+    // of 2026-12-16: under 7 and Vista Quick Search's My Computer still opened Bevel95's folders after
+    // a classic or XP desktop): under 7 and Vista Windows' own.
+    let era = era.filter(|_| crate::start_menu::own_folders_now());
     let folder = if id == "::my-documents" && era != Some(bevel_core::theme::Era::Win95) {
         crate::start_menu::documents_folder().map(|p| p.to_string_lossy().into_owned())
     } else {

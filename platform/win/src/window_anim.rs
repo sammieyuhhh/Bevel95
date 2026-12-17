@@ -85,10 +85,14 @@ pub fn opened<H: Hosted>(hwnd: HWND, seven: bool, aero: bool) {
         return;
     }
     let Some(picture) = kit::picture::<H>() else { return };
-    // SAFETY: our own window, made see-through until its picture has grown in.
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
-        SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+    // A window the kit shows as a layered window (Windows 7's frame above size 1 drawn from its
+    // masters: `kit_corners`) is kept unseen by the kit; any other is made see-through here.
+    if !kit::hold_unseen(hwnd, true) {
+        // SAFETY: our own window, made see-through until its picture has grown in.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        }
     }
     start(hwnd, picture, rect_of(hwnd));
 }
@@ -158,8 +162,16 @@ fn step(g: &mut Ghost) -> bool {
     }
     let ms = g.start.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;
     let Some((scale, alpha, down)) = window_anim::look(opening, ms) else { return false };
-    let frame = window_anim::scaled(&g.picture, scale, down);
+    let mut frame = window_anim::scaled(&g.picture, scale, down);
     let coverage: Vec<u8> = frame.pixels.iter().map(|&p| (p >> 24) as u8).collect();
+    // (its straight colours over black, as a layered window takes them: a soft edge, the round
+    // corners' own, keeps its colour)
+    for p in &mut frame.pixels {
+        let a = *p >> 24;
+        if a < 255 {
+            *p = [16, 8, 0].iter().fold(0xFF00_0000, |acc, &s| acc | ((((*p >> s) & 255) * a + 127) / 255) << s);
+        }
+    }
     if !crate::layered::present_faded(g.hwnd, g.at, &frame, &coverage, (alpha * 255.0 + 0.5) as u8) {
         log(&format!("window animation: a frame was refused ({}x{} picture for {}x{})", frame.width, frame.height, g.at.w, g.at.h));
         return false;
@@ -172,9 +184,10 @@ fn show_real(real: HWND) {
     if real.is_null() {
         return;
     }
-    // SAFETY: our own window (if it still exists): seen again, and no longer layered.
+    // SAFETY: our own window (if it still exists): seen again, and no longer layered (unless the kit
+    // shows it as a layered window: then only seen again).
     unsafe {
-        if IsWindow(real) != 0 {
+        if IsWindow(real) != 0 && !kit::hold_unseen(real, false) {
             SetLayeredWindowAttributes(real, 0, 255, LWA_ALPHA);
             SetWindowLongPtrW(real, GWL_EXSTYLE, GetWindowLongPtrW(real, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize));
             windows_sys::Win32::Graphics::Gdi::InvalidateRect(real, null(), 0);

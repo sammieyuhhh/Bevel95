@@ -81,25 +81,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
     v("vista4/tray-net-internet", include_bytes!("../assets/vista4/tray-net-internet-400-pm.rgba")),
     v("vista4/tray-net-limited", include_bytes!("../assets/vista4/tray-net-limited-400-pm.rgba")),
     v("vista4/tray-battery-16", include_bytes!("../assets/vista4/tray-battery-vista-16-400-pm.rgba")),
-    // The dialog masters of 2026-12-16 (`tools/dev/dialogs-kit.ps1`), imported for Vista's windows to come.
+    // The dialog masters of 2026-12-16 (`tools/dev/dialogs-kit.ps1`) that something draws (2026-12-16:
+    // the 15 others, the clocks, the combo's button parts, the tree glyphs, the caption face V-max, the
+    // search's clear button and magnifier, the previews, stay in the hand-off folder until used).
     v("vista4/dialogs/V-banner", include_bytes!("../assets/vista4/dialogs/V-banner-400-pm.rgba")),
-    v("vista4/dialogs/V-clock-face", include_bytes!("../assets/vista4/dialogs/V-clock-face-400-pm.rgba")),
-    v("vista4/dialogs/V-clock-face-small", include_bytes!("../assets/vista4/dialogs/V-clock-face-small-400-pm.rgba")),
-    v("vista4/dialogs/V-clock-glass", include_bytes!("../assets/vista4/dialogs/V-clock-glass-400-pm.rgba")),
-    v("vista4/dialogs/V-clock-glass-small", include_bytes!("../assets/vista4/dialogs/V-clock-glass-small-400-pm.rgba")),
-    v("vista4/dialogs/V-clock-hands", include_bytes!("../assets/vista4/dialogs/V-clock-hands-400-pm.rgba")),
     v("vista4/dialogs/V-close", include_bytes!("../assets/vista4/dialogs/V-close-400-pm.rgba")),
     v("vista4/dialogs/V-combo", include_bytes!("../assets/vista4/dialogs/V-combo-400-pm.rgba")),
-    v("vista4/dialogs/V-combo-button", include_bytes!("../assets/vista4/dialogs/V-combo-button-400-pm.rgba")),
-    v("vista4/dialogs/V-combo-dropbutton", include_bytes!("../assets/vista4/dialogs/V-combo-dropbutton-400-pm.rgba")),
-    v("vista4/dialogs/V-explorer-tree-glyphs", include_bytes!("../assets/vista4/dialogs/V-explorer-tree-glyphs-400-pm.rgba")),
     v("vista4/dialogs/V-list-selected", include_bytes!("../assets/vista4/dialogs/V-list-selected-400-pm.rgba")),
-    v("vista4/dialogs/V-max", include_bytes!("../assets/vista4/dialogs/V-max-400-pm.rgba")),
-    v("vista4/dialogs/V-notification-preview-bg", include_bytes!("../assets/vista4/dialogs/V-notification-preview-bg-400-pm.rgba")),
-    v("vista4/dialogs/V-notification-preview-icons", include_bytes!("../assets/vista4/dialogs/V-notification-preview-icons-400-pm.rgba")),
     v("vista4/dialogs/V-push", include_bytes!("../assets/vista4/dialogs/V-push-400-pm.rgba")),
-    v("vista4/dialogs/V-search-clear", include_bytes!("../assets/vista4/dialogs/V-search-clear-400-pm.rgba")),
-    v("vista4/dialogs/V-search-more-glass", include_bytes!("../assets/vista4/dialogs/V-search-more-glass-400-pm.rgba")),
-    v("vista4/dialogs/V-taskbar-preview", include_bytes!("../assets/vista4/dialogs/V-taskbar-preview-400-pm.rgba")),
-    v("vista4/dialogs/V-tree-glyphs", include_bytes!("../assets/vista4/dialogs/V-tree-glyphs-400-pm.rgba")),
 ];

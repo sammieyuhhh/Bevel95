@@ -281,6 +281,89 @@ fn draw(w1: i32, h1: i32, scale: Scale, face: &Framebuffer, behind: Behind<'_>, 
     }
 }
 
+/// The four round corners of a window `w1` x `h1` (1x, frame included) in this frame at `scale`, as
+/// a kit window in Windows 7's Aero frame shows them above size 1 (2026-12-17, the person's enlarged
+/// corner: "a staircase"): each pixel of an L round each corner (seven 1x pixels along the edge, six
+/// across it: the whole round and its outer lines, none of the caption's glass or the inner lines a
+/// caption window lays elsewhere), at (x, y) in the window's final pixels, its colour over black
+/// (0xFF alpha byte) and its share: the master's own silhouette (byte C), so what lies outside the
+/// round is what is behind the window, the edge blended with it. The shadow is left out (a kit window
+/// has none); the colour is the field's at that pixel as `draw` gives it, no more than its share.
+pub fn corners(w1: i32, h1: i32, scale: Scale, behind: Behind<'_>) -> Vec<(i32, i32, u32, u8)> {
+    corners_with_glass(w1, h1, scale, behind).into_iter().map(|(x, y, c, cover, _)| (x, y, c, cover)).collect()
+}
+
+/// `corners`, each pixel with the glass's share of its colour as well (the field's G0 and G1 bytes
+/// together: 0 on the frame's dark lines, near 255 in its glass).
+pub fn corners_with_glass(w1: i32, h1: i32, scale: Scale, behind: Behind<'_>) -> Vec<(i32, i32, u32, u8, u8)> {
+    let [l, t, r, b] = SHADOW;
+    let xs = edges(w1, l, r, scale);
+    let ys = edges(h1, t, b, scale);
+    let cols = super::sliced_axis(&[0, 148, 152, FIELD_W], &xs);
+    let rows = super::sliced_axis(&[0, 144, 148, FIELD_H], &ys);
+    let [sl, st, ..] = shadow(scale);
+    let (ww, wh) = (scale.len(w1), scale.len(h1));
+    let s = f64::from(scale.quarters()) / 4.0;
+    let (gw, gh) = (behind.glass.width, behind.glass.height);
+    let xt = bilinear_taps(ww, gw.max(1), scale);
+    let yt = bilinear_taps(wh, gh.max(1), scale);
+    let reflection = crate::seven::glass::window_reflection(behind.at.0 as f32 + ww as f32 / 2.0, 0.9, behind.screen.0, behind.screen.1);
+    let src = FIELD.bytes();
+    // A final column or row's distance into its corner's L, in 1x pixels counted on the screen's
+    // pixels as the enlarged picture lays them (`Scale::at`): under 6, 6, or more.
+    let depth = |p: i32, n1: i32| -> i32 {
+        let near = if p < scale.at(n1 / 2) { (0..7).find(|&k| p < scale.at(k + 1)) } else { (0..7).find(|&k| p >= scale.at(n1 - k - 1)) };
+        near.unwrap_or(7)
+    };
+    let mut out = Vec::new();
+    for v in 0..wh {
+        let dv = depth(v, h1);
+        if dv >= 7 {
+            continue;
+        }
+        for u in 0..ww {
+            let du = depth(u, w1);
+            if du >= 7 || (du == 6 && dv == 6) {
+                continue;
+            }
+            let (x, y) = ((u + sl) as usize, (v + st) as usize);
+            let mut c = [0f32; 8];
+            for &(j, fj) in &rows[y] {
+                let line = &src[j as usize * FIELD_W as usize * 8..(j as usize + 1) * FIELD_W as usize * 8];
+                let mut across = [0f32; 8];
+                for &(i, fi) in &cols[x] {
+                    for (k, a) in across.iter_mut().enumerate() {
+                        *a += f32::from(line[i as usize * 8 + k]) * fi as f32;
+                    }
+                }
+                for (k, a) in c.iter_mut().enumerate() {
+                    *a += across[k] * fj as f32;
+                }
+            }
+            let c = c.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+            let (g0, a0, g1, a1, lit, cover) = (c[1], c[2], c[3], c[4], c[5], c[6]);
+            let gl = if gw <= 0 || gh <= 0 {
+                0xFF00_0000
+            } else {
+                let ((x0, x1, tx), (y0, y1, ty)) = (xt[u as usize], yt[v as usize]);
+                let row = |j: usize| &behind.glass.pixels[j * gw as usize..(j + 1) * gw as usize];
+                lerp(lerp(row(y0)[x0], row(y0)[x1], tx), lerp(row(y1)[x0], row(y1)[x1], tx), ty)
+            };
+            let (grey, ra) = reflection(behind.at.0 + u, behind.at.1 + v);
+            let side = if 2 * u < ww { u } else { ww - 1 - u };
+            let white = 1.0 - (1.0 - 0.75 * glow(side, v, s)) * (1.0 - band(v, h1, s));
+            let ch = |sh: u32| -> u32 {
+                let g = ((gl >> sh) & 255) as f32;
+                let r = g * (1.0 - ra) + grey;
+                let v = f32::from(g0) * g / 255.0 + f32::from(a0) + (f32::from(g1) * r / 255.0 + f32::from(a1)) * (1.0 - white) + f32::from(lit) * white;
+                ((v + 0.5) as u32).min(u32::from(cover))
+            };
+            out.push((u, v, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0), cover, g0.saturating_add(g1)));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +425,36 @@ mod tests {
             forget();
             let whole = paint(w1, h1, s, &second, behind);
             assert!(again == whole, "q {q}");
+        }
+    }
+
+    /// A kit window's corners are the field's own: the same coefficients as the whole field gives at
+    /// those pixels (sampled the same way), see-through outside the round, opaque inside it, partly
+    /// see-through on its edge; nothing outside the four corners.
+    #[test]
+    fn a_window_s_corners_are_the_field_s_own() {
+        let (w1, h1) = (300, 200);
+        let glass = Framebuffer::new(w1, h1, 0xFF6F_8DB4);
+        for q in [5, 6, 7, 8, 12] {
+            let s = Scale::from_quarters(q);
+            let behind = Behind { glass: &glass, at: (100, 100), screen: (1920, 1080) };
+            let corners = corners(w1, h1, s, behind);
+            let f = field(w1, h1, s);
+            let [sl, st, ..] = shadow(s);
+            let (ww, wh) = (s.len(w1), s.len(h1));
+            assert!(corners.iter().all(|c| (0..ww).contains(&c.0) && (0..wh).contains(&c.1)));
+            for &(x, y, over_black, cover) in &corners {
+                let i = (((y + st) * f.w + x + sl) * 8) as usize;
+                assert_eq!(cover, f.data[i + 6], "q {q} ({x}, {y}): the silhouette's share");
+                assert!(over_black >> 24 == 0xFF && [16, 8, 0].iter().all(|sh| (over_black >> sh) & 255 <= u32::from(cover)));
+            }
+            let at = |x: i32, y: i32| corners.iter().find(|c| (c.0, c.1) == (x, y)).map(|c| c.3);
+            for (x, y) in [(0, 0), (ww - 1, 0), (0, wh - 1), (ww - 1, wh - 1)] {
+                assert_eq!(at(x, y), Some(0), "q {q}: the outermost pixel ({x}, {y}) is see-through");
+            }
+            assert_eq!(at(s.at(5), s.at(5)), Some(255), "q {q}: inside the round");
+            assert!(corners.iter().any(|c| c.3 > 0 && c.3 < 255), "q {q}: a soft edge");
+            assert_eq!(at(ww / 2, 0), None, "q {q}: the top's middle is not a corner's");
         }
     }
 

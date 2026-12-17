@@ -343,10 +343,329 @@ pub fn original(set: Set, role: Role) -> Picture {
     }
 }
 
-/// The role's picture in `set` enlarged by `factor` (Windows 7's 48-pixel pictures are never used:
-/// 1.5 is not a whole factor; at every factor its 32-pixel one is enlarged).
+/// The 48-pixel picture's name (Windows 7's files hold 32 and 48 pixels, nothing larger).
+const fn pic48_name(role: Role, aero: bool) -> &'static str {
+    macro_rules! names {
+        ($($r:ident => $n:literal),* $(,)?) => {
+            match role { $(Role::$r => if aero { concat!("seven/pointer/", $n, "-48") } else { concat!("pointer/", $n, "-48") }),* }
+        };
+    }
+    names!(Arrow => "arrow", IBeam => "ibeam", Wait => "wait", Cross => "cross", Up => "up", SizeNwse => "size-nwse",
+        SizeNesw => "size-nesw", SizeWe => "size-we", SizeNs => "size-ns", SizeAll => "size-all", No => "no", Hand => "hand",
+        AppStarting => "app-starting", Help => "help")
+}
+
+/// Windows 7's 48-pixel pictures (its Aero files' second frame, its user32's 48-pixel I-beam and
+/// cross), looked up while the core is built; their hot spots are the second of each role's two.
+static SOURCES_48: [Source; 14] = {
+    let placeholder = Source::Rows { rows: art::rows("pointer/arrow", Look::Win95), hot: 0 };
+    let mut out = [placeholder; 14];
+    let mut r = 0;
+    while r < 14 {
+        let role = Role::ALL[r];
+        let aero = is_aero(role);
+        out[r] = if aero {
+            let steps: &'static [u32] = match role {
+                Role::Wait => art::colors("seven/pointer/wait/steps", Look::Win7),
+                Role::AppStarting => art::colors("seven/pointer/app-starting/steps", Look::Win7),
+                _ => &[],
+            };
+            Source::Rgba { pic: art::pic(pic48_name(role, true), Look::Win7), hot: art::colors(hot_name(role, true), Look::Win7)[1], steps }
+        } else {
+            Source::Rows { rows: art::rows(pic48_name(role, false), Look::Win7), hot: art::colors(hot_name(role, false), Look::Win7)[1] }
+        };
+        r += 1;
+    }
+    out
+};
+
+/// A source's picture (`original`'s reading).
+fn read(source: Source) -> Picture {
+    match source {
+        Source::Rows { rows, hot } => {
+            let (_, _, hot) = unpack(hot);
+            let frame = (0..rows.h).flat_map(|y| (0..rows.w).map(move |x| (x, y))).map(|(x, y)| row_px(rows, x, y)).collect();
+            Picture { w: rows.w, h: rows.h, hot, frames: vec![frame], steps: Vec::new() }
+        }
+        Source::Rgba { pic, hot, steps } => {
+            let (w, h, hot) = unpack(hot);
+            let size = (w * h * 4) as usize;
+            let frames = pic
+                .bytes()
+                .chunks_exact(size)
+                .map(|f| f.as_chunks::<4>().0.iter().map(|c| if c[3] == 0 { Px::Clear } else { Px::Argb(u32::from_be_bytes([c[3], c[0], c[1], c[2]])) }).collect())
+                .collect();
+            Picture { w, h, hot, frames, steps: steps.iter().map(|s| ((s >> 16) as usize, s & 0xFFFF)).collect() }
+        }
+    }
+}
+
+/// Windows 7's 48-pixel picture of `role` (Vista's pointers are Windows 7's).
+pub fn original_48(role: Role) -> Picture {
+    let r = Role::ALL.iter().position(|&x| x == role).unwrap_or(0);
+    read(SOURCES_48[r])
+}
+
+impl Picture {
+    /// The picture resized smoothly by `k` (straight alpha, mixed premultiplied, bilinear between the
+    /// pixels' middles), the hot spot at its place times `k`, rounded. For colour pictures only (one-bit pictures, with inverted pixels, are
+    /// enlarged by whole factors: `enlarged`).
+    pub fn resized(&self, k: f64) -> Picture {
+        let (w, h) = (((f64::from(self.w)) * k).round() as i32, (f64::from(self.h) * k).round() as i32);
+        let premultiplied = |p: Px| -> [f64; 4] {
+            match p {
+                Px::Argb(c) => {
+                    let a = f64::from(c >> 24) / 255.0;
+                    [f64::from((c >> 16) & 255) * a, f64::from((c >> 8) & 255) * a, f64::from(c & 255) * a, a * 255.0]
+                }
+                _ => [0.0; 4],
+            }
+        };
+        let frames = (0..self.frames.len())
+            .map(|f| {
+                let at = |x: i32, y: i32| if x < 0 || y < 0 || x >= self.w || y >= self.h { [0.0; 4] } else { premultiplied(self.px(f, x, y)) };
+                (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let (u, v) = ((f64::from(x) + 0.5) / k - 0.5, (f64::from(y) + 0.5) / k - 0.5);
+                        let (u0, v0) = (u.floor(), v.floor());
+                        let (tu, tv) = (u - u0, v - v0);
+                        let (u0, v0) = (u0 as i32, v0 as i32);
+                        let (a, b, c, d) = (at(u0, v0), at(u0 + 1, v0), at(u0, v0 + 1), at(u0 + 1, v0 + 1));
+                        let m: Vec<f64> = (0..4).map(|i| (a[i] * (1.0 - tu) + b[i] * tu) * (1.0 - tv) + (c[i] * (1.0 - tu) + d[i] * tu) * tv).collect();
+                        let alpha = m[3].round().clamp(0.0, 255.0);
+                        if alpha < 1.0 {
+                            return Px::Clear;
+                        }
+                        let ch = |v: f64| ((v * 255.0 / alpha).round().clamp(0.0, 255.0)) as u32;
+                        Px::Argb((alpha as u32) << 24 | ch(m[0]) << 16 | ch(m[1]) << 8 | ch(m[2]))
+                    })
+                    .collect()
+            })
+            .collect();
+        let hot = ((f64::from(self.hot.0) * k).round() as i32, (f64::from(self.hot.1) * k).round() as i32);
+        Picture { w, h, hot: (hot.0.clamp(0, w - 1), hot.1.clamp(0, h - 1)), frames, steps: self.steps.clone() }
+    }
+}
+
+/// The role's picture in `set` at `factor` (the size rounded to a whole number: the pointer
+/// 32 x `factor` pixels). Windows 95 to XP's one-bit pointers: every pixel a block. Windows 7's (and
+/// Vista's, which are 7's), since the person's report of 2026-12-16 ("in high res 7 mode I have a
+/// pixelated mouse"): never its 32-pixel picture enlarged in blocks above 1. Its files hold 32 and 48
+/// pixels only (read from the person's own Windows 7 files: two frames each), so its colour pointers
+/// are its 48-pixel picture resized smoothly to 32 x `factor` (enlarged from 48: nothing larger
+/// exists); its one-bit I-beam and cross (inverted pixels cannot be mixed) the 48-pixel one doubled
+/// at 3 and its 32-pixel one enlarged by whole factors at 2 and 4 (the nearest native size that
+/// divides the size wanted).
+/// Since 2026-12-17 a pointer `grade` of `SHARP` and more is Windows 7's drawn sharp at the size
+/// (`grade`, `sharp_picture`); below it the factor, as before.
 pub fn picture(set: Set, role: Role, factor: i32) -> Picture {
-    original(set, role).enlarged(factor)
+    if factor >= SHARP {
+        return sharp_picture(role, factor - SHARP);
+    }
+    if !matches!(set, Set::Win7) || factor < 2 {
+        return original(set, role).enlarged(factor);
+    }
+    let big = original_48(role);
+    if big.is_one_bit() {
+        return if (32 * factor) % 48 == 0 { big.enlarged(32 * factor / 48) } else { original(set, role).enlarged(factor) };
+    }
+    big.resized(f64::from(32 * factor) / 48.0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows 7's (and Vista's) pointers drawn sharp above size 1 (2026-12-17): from masters of 64, 96 and
+// 128 pixels drawn new for Bevel95 from Windows 7's own 32 and 48 pixel pictures (`art/src/
+// seven_pointers.rs`, `tools/dev/pointers-kit.ps1`), at the final size: 32 x the size (40 at 1.25, 48
+// at 1.5, 64 at 2), each reduced smoothly from the next larger master (never a smaller one enlarged:
+// above 4, where none is larger, the 128 one is enlarged), the hot spot the master's own scaled.
+
+/// The grades from here up are Windows 7's pointers drawn sharp: `SHARP` + the size in quarters.
+pub const SHARP: i32 = 1000;
+
+/// The grade a pointer of `set` is made at, at the size `quarters`/4: Windows 7's (and Vista's)
+/// drawn sharp from the masters above size 1 where the style draws sharp (`sharp`: `seven_drawn` /
+/// `vista_drawn = upscaled`), `SHARP` + `quarters`; everywhere else the whole factor (`factor`), as
+/// before.
+pub const fn grade(set: Set, quarters: i32, sharp: bool) -> i32 {
+    if matches!(set, Set::Win7) && sharp && quarters > 4 { SHARP + quarters } else { factor(quarters) }
+}
+
+/// The masters' sides.
+pub const MASTER_SIDES: [i32; 3] = [64, 96, 128];
+
+const fn hd_name(role: Role, side: usize, aero: bool) -> &'static str {
+    macro_rules! names {
+        ($($r:ident => $n:literal),* $(,)?) => {
+            match role { $(Role::$r => match (aero, side) {
+                (true, 0) => concat!("seven/pointer/hd/", $n, "-64"),
+                (true, 1) => concat!("seven/pointer/hd/", $n, "-96"),
+                (true, _) => concat!("seven/pointer/hd/", $n, "-128"),
+                (false, 0) => concat!("pointer/hd/", $n, "-64"),
+                (false, 1) => concat!("pointer/hd/", $n, "-96"),
+                (false, _) => concat!("pointer/hd/", $n, "-128"),
+            }),* }
+        };
+    }
+    names!(Arrow => "arrow", IBeam => "ibeam", Wait => "wait", Cross => "cross", Up => "up", SizeNwse => "size-nwse",
+        SizeNesw => "size-nesw", SizeWe => "size-we", SizeNs => "size-ns", SizeAll => "size-all", No => "no", Hand => "hand",
+        AppStarting => "app-starting", Help => "help")
+}
+
+const fn hd_hot_name(role: Role, side: usize, aero: bool) -> &'static str {
+    macro_rules! names {
+        ($($r:ident => $n:literal),* $(,)?) => {
+            match role { $(Role::$r => match (aero, side) {
+                (true, 0) => concat!("seven/pointer/hd/", $n, "-64/hot"),
+                (true, 1) => concat!("seven/pointer/hd/", $n, "-96/hot"),
+                (true, _) => concat!("seven/pointer/hd/", $n, "-128/hot"),
+                (false, 0) => concat!("pointer/hd/", $n, "-64/hot"),
+                (false, 1) => concat!("pointer/hd/", $n, "-96/hot"),
+                (false, _) => concat!("pointer/hd/", $n, "-128/hot"),
+            }),* }
+        };
+    }
+    names!(Arrow => "arrow", IBeam => "ibeam", Wait => "wait", Cross => "cross", Up => "up", SizeNwse => "size-nwse",
+        SizeNesw => "size-nesw", SizeWe => "size-we", SizeNs => "size-ns", SizeAll => "size-all", No => "no", Hand => "hand",
+        AppStarting => "app-starting", Help => "help")
+}
+
+/// The masters, by side (64, 96, 128) and role, looked up while the core is built; the animations'
+/// steps Windows 7's own.
+static MASTERS: [[Source; 14]; 3] = {
+    let placeholder = Source::Rows { rows: art::rows("pointer/arrow", Look::Win95), hot: 0 };
+    let mut out = [[placeholder; 14]; 3];
+    let mut s = 0;
+    while s < 3 {
+        let mut r = 0;
+        while r < 14 {
+            let role = Role::ALL[r];
+            let aero = is_aero(role);
+            out[s][r] = if aero {
+                let steps: &'static [u32] = match role {
+                    Role::Wait => art::colors("seven/pointer/wait/steps", Look::Win7),
+                    Role::AppStarting => art::colors("seven/pointer/app-starting/steps", Look::Win7),
+                    _ => &[],
+                };
+                Source::Rgba { pic: art::pic(hd_name(role, s, true), Look::Win7), hot: art::colors(hd_hot_name(role, s, true), Look::Win7)[0], steps }
+            } else {
+                Source::Rows { rows: art::rows(hd_name(role, s, false), Look::Win7), hot: art::colors(hd_hot_name(role, s, false), Look::Win7)[0] }
+            };
+            r += 1;
+        }
+        s += 1;
+    }
+    out
+};
+
+/// The master of `role` `side` pixels (64, 96 or 128) as drawn: its frames, its hot spot, its steps.
+pub fn master(role: Role, side: i32) -> Picture {
+    let s = MASTER_SIDES.iter().position(|&m| m == side).unwrap_or(2);
+    let r = Role::ALL.iter().position(|&x| x == role).unwrap_or(0);
+    read(MASTERS[s][r])
+}
+
+/// The master a pointer `target` pixels large is made from: the smallest one at least as large, or
+/// the largest when none is.
+pub fn master_for(target: i32) -> i32 {
+    MASTER_SIDES.iter().copied().find(|&m| m >= target).unwrap_or(MASTER_SIDES[2])
+}
+
+/// A hot spot `hot` of a picture drawn `k` times as large: the pixel its middle falls in.
+pub fn hot_scaled(hot: (i32, i32), k: f64) -> (i32, i32) {
+    (((f64::from(hot.0) + 0.5) * k).floor() as i32, ((f64::from(hot.1) + 0.5) * k).floor() as i32)
+}
+
+/// Windows 7's `role` drawn sharp at the size `quarters`/4: 32 x the size pixels (8 x `quarters`), its
+/// master of that size as it is, else the next larger master reduced smoothly by area (colour, mixed
+/// premultiplied) or by the pixel under each new pixel's middle (the one-bit I-beam and cross: an
+/// inverted pixel cannot be mixed); the hot spot scaled (`hot_scaled`); an animation's every frame, its
+/// steps kept.
+pub fn sharp_picture(role: Role, quarters: i32) -> Picture {
+    let target = 8 * quarters.max(1);
+    let side = master_for(target);
+    let m = master(role, side);
+    if target == side {
+        return m;
+    }
+    let k = f64::from(target) / f64::from(side);
+    if k > 1.0 && !m.is_one_bit() {
+        return m.resized(k);
+    }
+    if m.is_one_bit() { m.sampled(k) } else { m.reduced(k) }
+}
+
+/// The area of source pixels `[i / k, (i + 1) / k)` each output pixel `i` of `n_out` covers, as
+/// (source pixel, share) pairs; past the source's last pixel nothing (see-through), so a pixel the
+/// rounded size reaches past it is only partly covered.
+fn area_taps(n_in: i32, n_out: i32, k: f64) -> Vec<Vec<(i32, f64)>> {
+    (0..n_out)
+        .map(|i| {
+            let (a, b) = (f64::from(i) / k, f64::from(i + 1) / k);
+            (a.floor() as i32..b.ceil() as i32)
+                .filter(|&j| (0..n_in).contains(&j))
+                .map(|j| (j, (b.min(f64::from(j + 1)) - a.max(f64::from(j))).max(0.0) * k))
+                .filter(|&(_, w)| w > 0.0)
+                .collect()
+        })
+        .collect()
+}
+
+impl Picture {
+    /// The picture `k` (below 1) times as large, each new pixel the mean of the source area it covers
+    /// (colours mixed premultiplied), its size rounded, the hot spot `hot_scaled`. Colour only.
+    pub fn reduced(&self, k: f64) -> Picture {
+        let (w, h) = ((f64::from(self.w) * k).round().max(1.0) as i32, (f64::from(self.h) * k).round().max(1.0) as i32);
+        let (xt, yt) = (area_taps(self.w, w, k), area_taps(self.h, h, k));
+        let frames = (0..self.frames.len())
+            .map(|f| {
+                let pm: Vec<[f64; 4]> = self.frames[f]
+                    .iter()
+                    .map(|&p| match p {
+                        Px::Argb(c) => {
+                            let a = f64::from(c >> 24) / 255.0;
+                            [f64::from((c >> 16) & 255) * a, f64::from((c >> 8) & 255) * a, f64::from(c & 255) * a, a * 255.0]
+                        }
+                        _ => [0.0; 4],
+                    })
+                    .collect();
+                (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let mut m = [0.0f64; 4];
+                        for &(sy, wy) in &yt[y as usize] {
+                            for &(sx, wx) in &xt[x as usize] {
+                                let p = pm[(sy * self.w + sx) as usize];
+                                for i in 0..4 {
+                                    m[i] += p[i] * wx * wy;
+                                }
+                            }
+                        }
+                        let alpha = m[3].round().clamp(0.0, 255.0);
+                        if alpha < 1.0 {
+                            return Px::Clear;
+                        }
+                        let ch = |v: f64| ((v * 255.0 / alpha).round().clamp(0.0, 255.0)) as u32;
+                        Px::Argb((alpha as u32) << 24 | ch(m[0]) << 16 | ch(m[1]) << 8 | ch(m[2]))
+                    })
+                    .collect()
+            })
+            .collect();
+        let hot = hot_scaled(self.hot, k);
+        Picture { w, h, hot: (hot.0.clamp(0, w - 1), hot.1.clamp(0, h - 1)), frames, steps: self.steps.clone() }
+    }
+
+    /// The picture `k` times as large, each new pixel the source pixel under its middle (one-bit
+    /// pictures: nothing mixed), its size rounded, the hot spot `hot_scaled`.
+    pub fn sampled(&self, k: f64) -> Picture {
+        let (w, h) = ((f64::from(self.w) * k).round().max(1.0) as i32, (f64::from(self.h) * k).round().max(1.0) as i32);
+        let at = |i: i32, n: i32| (((f64::from(i) + 0.5) / k).floor() as i32).clamp(0, n - 1);
+        let frames = (0..self.frames.len())
+            .map(|f| (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| self.px(f, at(x, self.w), at(y, self.h))).collect())
+            .collect();
+        let hot = hot_scaled(self.hot, k);
+        Picture { w, h, hot: (hot.0.clamp(0, w - 1), hot.1.clamp(0, h - 1)), frames, steps: self.steps.clone() }
+    }
 }
 
 /// The side of the square a pointer is made in: a multiple of 32 holding the picture.
@@ -680,6 +999,207 @@ mod tests {
         assert_eq!(set_for(Era::Win2000, BarStyle::Classic), Set::Win2000);
         assert_eq!(set_for(Era::Win2000, BarStyle::Xp), Set::WinXp);
         assert_eq!(set_for(Era::Win2000, BarStyle::Seven), Set::Win7);
+    }
+
+    /// The person's report of 2026-12-16 ("in high res 7 mode I have a pixelated mouse"): above size 1
+    /// Windows 7's colour pointers are its 48-pixel pictures resized smoothly to 32 x the factor, never
+    /// its 32-pixel ones enlarged in blocks; the hot spot follows; the one-bit I-beam and cross stay
+    /// one bit, from the native size that divides the size wanted.
+    #[test]
+    fn sevens_pointers_above_size_1_are_never_blocks() {
+        for f in [2, 3, 4] {
+            for role in Role::ALL {
+                let p = picture(Set::Win7, role, f);
+                assert!(canvas(&p) <= 32 * f, "{role:?} at {f}: canvas {}", canvas(&p));
+                assert!(p.hot.0 < p.w && p.hot.1 < p.h);
+                let blocks = original(Set::Win7, role).enlarged(f);
+                if matches!(role, Role::IBeam | Role::Cross) {
+                    assert!(p.is_one_bit(), "{role:?}: one bit stays one bit");
+                    if f == 3 {
+                        assert_eq!(p, original_48(role).enlarged(2), "{role:?} at 3: the 48-pixel picture doubled");
+                    }
+                    continue;
+                }
+                assert_ne!(p, blocks, "{role:?} at {f}: not the 32-pixel picture in blocks");
+                // Smooth: the drawing's edges hold partly covered pixels, and the picture is about the
+                // 48-pixel one's size times 32 f / 48.
+                let big = original_48(role);
+                assert_eq!(p.w, (f64::from(big.w) * f64::from(32 * f) / 48.0).round() as i32, "{role:?}");
+                assert_eq!(p.frames.len(), big.frames.len());
+                assert_eq!(p.steps, big.steps, "{role:?}: the animation's steps kept");
+            }
+        }
+        // The arrow at 2: its hot spot at the tip (Windows 7's 48-pixel arrow's (1, 0) times 4/3).
+        assert_eq!(picture(Set::Win7, Role::Arrow, 2).hot, (1, 0));
+        // At size 1 and in every other look: as before.
+        assert_eq!(picture(Set::Win7, Role::Arrow, 1), original(Set::Win7, Role::Arrow));
+        assert_eq!(picture(Set::Win2000, Role::Arrow, 2), original(Set::Win2000, Role::Arrow).enlarged(2));
+    }
+
+    /// The masters' frame sizes and hot spots as the delivery's manifest gives them (Import.csv), the
+    /// animations' 18 frames with Windows 7's own steps (busy 3 ticks a frame, working 2).
+    #[test]
+    fn the_masters_are_as_delivered() {
+        #[rustfmt::skip]
+        let manifest: [(Role, [u32; 3]); 14] = [
+            (Role::Arrow, [0x1824_0100, 0x2436_0100, 0x3048_0100]),
+            (Role::IBeam, [0x1321_060F, 0x1C32_0917, 0x2543_0B1E]),
+            (Role::Wait, [0x2525_1212, 0x3838_1C1C, 0x4B4B_2525]),
+            (Role::Cross, [0x2626_1311, 0x3A3A_1D1B, 0x4E4E_2724]),
+            (Role::Up, [0x1425_0A00, 0x1E38_0F00, 0x284B_1400]),
+            (Role::SizeNwse, [0x2121_1010, 0x3232_1919, 0x4343_2121]),
+            (Role::SizeNesw, [0x2121_1010, 0x3232_1919, 0x4343_2121]),
+            (Role::SizeWe, [0x2E14_170A, 0x461E_230F, 0x5E28_2F14]),
+            (Role::SizeNs, [0x142E_0A17, 0x1E46_0F23, 0x285E_142F]),
+            (Role::SizeAll, [0x2E2E_1717, 0x4646_2323, 0x5E5E_2F2F]),
+            (Role::No, [0x2020_0F0F, 0x3030_1717, 0x4040_1E1E]),
+            (Role::Hand, [0x1F2C_0C00, 0x2E42_1200, 0x3D58_1800]),
+            (Role::AppStarting, [0x2C38_010E, 0x4253_0115, 0x586F_011C]),
+            (Role::Help, [0x282C_0100, 0x3C42_0100, 0x5058_0100]),
+        ];
+        for (role, packed) in manifest {
+            for (i, side) in MASTER_SIDES.into_iter().enumerate() {
+                let m = master(role, side);
+                let (w, h, hot) = unpack(packed[i]);
+                assert_eq!((m.w, m.h, m.hot), (w, h, hot), "{role:?} {side}");
+                assert!(m.w <= side && m.h <= side);
+                assert_eq!(m.is_one_bit(), matches!(role, Role::IBeam | Role::Cross), "{role:?} {side}");
+                let (frames, ticks) = match role {
+                    Role::Wait => (18, 3),
+                    Role::AppStarting => (18, 2),
+                    _ => (1, 0),
+                };
+                assert_eq!(m.frames.len(), frames, "{role:?} {side}");
+                assert_eq!(m.steps, (0..frames).filter(|_| ticks > 0).map(|f| (f, ticks)).collect::<Vec<_>>(), "{role:?} {side}");
+                assert_eq!(m.steps, original_48(role).steps, "{role:?}: Windows 7's own steps");
+            }
+        }
+    }
+
+    /// A naive reference for `reduced`: each new pixel the mean of its source area, measured on a grid
+    /// of 16 x 16 points per new pixel (premultiplied), for comparing within a level or two.
+    fn reference(p: &Picture, k: f64, frame: usize, x: i32, y: i32) -> [f64; 4] {
+        let mut m = [0.0; 4];
+        for j in 0..16 {
+            for i in 0..16 {
+                let (u, v) = ((f64::from(x) + (f64::from(i) + 0.5) / 16.0) / k, (f64::from(y) + (f64::from(j) + 0.5) / 16.0) / k);
+                let (u, v) = (u.floor() as i32, v.floor() as i32);
+                if u >= p.w || v >= p.h {
+                    continue;
+                }
+                if let Px::Argb(c) = p.px(frame, u, v) {
+                    let a = f64::from(c >> 24) / 255.0;
+                    let add = [f64::from((c >> 16) & 255) * a, f64::from((c >> 8) & 255) * a, f64::from(c & 255) * a, a * 255.0];
+                    for n in 0..4 {
+                        m[n] += add[n] / 256.0;
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// Windows 7's pointers drawn sharp (2026-12-17), every role at 1.25, 1.5, 2 and 3: 32 x the size
+    /// pixels from the next larger master (never a smaller one enlarged): at 2 and 3 the 64 and 96
+    /// masters themselves; at 1.25 and 1.5 the 64 master reduced by area (within two levels of a
+    /// plain reference, premultiplied), the one-bit ones by the pixel under each new pixel's middle;
+    /// the hot spot the master's own scaled exactly (`hot_scaled`), every frame and step kept.
+    #[test]
+    fn sharp_pointers_come_from_their_masters() {
+        for role in Role::ALL {
+            for q in [5, 6, 8, 12] {
+                let p = picture(Set::Win7, role, grade(Set::Win7, q, true));
+                let target = 8 * q;
+                let side = master_for(target);
+                assert!(side >= target, "{role:?} at {q}: from a larger master");
+                let m = master(role, side);
+                let k = f64::from(target) / f64::from(side);
+                assert_eq!(p.hot, hot_scaled(m.hot, k), "{role:?} at {q}: the hot spot");
+                assert_eq!((p.w, p.h), ((f64::from(m.w) * k).round() as i32, (f64::from(m.h) * k).round() as i32), "{role:?} at {q}");
+                assert_eq!((p.frames.len(), &p.steps), (m.frames.len(), &m.steps), "{role:?} at {q}");
+                assert!(canvas(&p) <= 32 * factor(q).max(2), "{role:?} at {q}: canvas {}", canvas(&p));
+                if target == side {
+                    assert_eq!(p, m, "{role:?} at {q}: the master itself");
+                    continue;
+                }
+                for f in [0, p.frames.len() - 1] {
+                    for y in 0..p.h {
+                        for x in 0..p.w {
+                            let got = p.px(f, x, y);
+                            if m.is_one_bit() {
+                                let (u, v) = (((f64::from(x) + 0.5) / k) as i32, ((f64::from(y) + 0.5) / k) as i32);
+                                assert_eq!(got, m.px(f, u.min(m.w - 1), v.min(m.h - 1)), "{role:?} at {q} ({x}, {y})");
+                                continue;
+                            }
+                            let want = reference(&m, k, f, x, y);
+                            let a = match got {
+                                Px::Argb(c) => f64::from(c >> 24),
+                                _ => 0.0,
+                            };
+                            assert!((a - want[3]).abs() <= 2.0, "{role:?} at {q} ({x}, {y}) frame {f}: alpha {a} against {}", want[3]);
+                        }
+                    }
+                }
+            }
+        }
+        // Grades: size 1 and every other look and the exact way as before; Windows 7's at 1 its own.
+        assert_eq!(grade(Set::Win7, 4, true), 1);
+        assert_eq!(grade(Set::Win7, 8, false), 2);
+        assert_eq!(grade(Set::Win2000, 8, true), 2);
+        assert_eq!(grade(Set::Win7, 6, true), SHARP + 6);
+        for role in Role::ALL {
+            assert_eq!(picture(Set::Win7, role, grade(Set::Win7, 4, true)), original(Set::Win7, role), "{role:?}: size 1 byte for byte");
+        }
+        // Above 4 no master is larger: the 128 one enlarged (colour smoothly, one bit by its pixels).
+        let big = picture(Set::Win7, Role::Arrow, grade(Set::Win7, 20, true));
+        assert_eq!((big.w, big.h), (60, 90));
+    }
+
+    /// For the record (run on request, `--ignored --nocapture`): every master reduced to 32 and 48
+    /// pixels against Windows 7's own pictures of those sizes: their sizes, hot spots (scaled) and the
+    /// mean difference of their premultiplied pixels where both have them.
+    #[test]
+    #[ignore]
+    fn masters_against_windows_own() {
+        for role in Role::ALL {
+            for (native, target) in [(original(Set::Win7, role), 32), (original_48(role), 48)] {
+                let m = master(role, 64);
+                let k = f64::from(target) / 64.0;
+                let r = if m.is_one_bit() { m.sampled(k) } else { m.reduced(k) };
+                let pm = |p: Px| match p {
+                    Px::Argb(c) => {
+                        let a = f64::from(c >> 24) / 255.0;
+                        [f64::from((c >> 16) & 255) * a, f64::from((c >> 8) & 255) * a, f64::from(c & 255) * a, a * 255.0]
+                    }
+                    Px::Invert => [0.0, 0.0, 0.0, -255.0],
+                    Px::Clear => [0.0; 4],
+                };
+                let (mut sum, mut n, mut cover_r, mut cover_n) = (0.0, 0, 0.0, 0.0);
+                for y in 0..native.h.max(r.h) {
+                    for x in 0..native.w.max(r.w) {
+                        let a = if x < r.w && y < r.h { pm(r.px(0, x, y)) } else { [0.0; 4] };
+                        let b = if x < native.w && y < native.h { pm(native.px(0, x, y)) } else { [0.0; 4] };
+                        cover_r += a[3].abs() / 255.0;
+                        cover_n += b[3].abs() / 255.0;
+                        sum += (0..4).map(|i| (a[i] - b[i]).abs()).sum::<f64>() / 4.0;
+                        n += 1;
+                    }
+                }
+                println!(
+                    "{:<12} {target}: the master reduced {}x{} hot {:?}; Windows' own {}x{} hot {:?}; mean |difference| {:.1}; coverage {:.0} against {:.0}",
+                    role.name(),
+                    r.w,
+                    r.h,
+                    r.hot,
+                    native.w,
+                    native.h,
+                    native.hot,
+                    sum / f64::from(n.max(1)),
+                    cover_r,
+                    cover_n
+                );
+            }
+        }
     }
 
     #[test]

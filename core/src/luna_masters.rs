@@ -114,8 +114,14 @@ pub fn within<R>(at: (i32, i32), clip: Option<Rect>, f: impl FnOnce() -> R) -> R
     out
 }
 
+/// Where the framebuffer being painted lies in the window (1x) and what of it may show (`within`):
+/// for the letters noted while a window paints (`kit_letters`).
+pub(crate) fn place() -> ((i32, i32), Option<Rect>) {
+    PLACE.with(Cell::get)
+}
+
 /// The part two rectangles share (empty: no width or height).
-fn meet(a: Rect, b: Rect) -> Rect {
+pub(crate) fn meet(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.max(b.x), a.y.max(b.y));
     Rect::new(x, y, (a.right().min(b.right()) - x).max(0), (a.bottom().min(b.bottom()) - y).max(0))
 }
@@ -762,6 +768,17 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
 /// host wipes the ops' own copies). XP's parts are laid only in XP's upscaled way, the 7 skin's
 /// (`Part::Seven`) only when its window noted them (the 7 style's upscaled way).
 pub fn lay_masters_of(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: Scale, secret: bool) {
+    lay_masters_over(big, full, ops, scale, secret, None);
+}
+
+/// Final pixels known at the final size already, by place (the window's corners from the frame's
+/// master, `kit_corners`): what a 7 part laid there is laid over.
+pub type Known = std::collections::HashMap<(i32, i32), u32>;
+
+/// `lay_masters_of` where some of the final pixels under the parts are known at the final size
+/// already (`base`): a 7 part laid there is laid over that pixel rather than over its 1x pixel
+/// enlarged (the caption's X and its glow over the round corner).
+pub fn lay_masters_over(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: Scale, secret: bool, base: Option<&Known>) {
     if scale.quarters() <= 4 || ops.is_empty() {
         return;
     }
@@ -773,7 +790,7 @@ pub fn lay_masters_of(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], sca
     let whole = Rect::new(0, 0, full.width, full.height);
     let areas = ops.iter().filter(laid).map(|op| meet(meet(op.rect, op.clip), whole));
     let mut coverage = Coverage::capture(big, scale, areas);
-    paint_masters(big, full, ops, scale, &mut coverage, xp, secret);
+    paint_masters(big, full, ops, scale, &mut coverage, xp, secret, base);
     coverage.restore(big, full, scale);
     if secret {
         wipe(&mut coverage.exact);
@@ -809,11 +826,28 @@ thread_local! {
     static SEVEN_STORE: RefCell<crate::seven4::Store<SevenKey>> = RefCell::new(crate::seven4::Store::new(16 << 20));
 }
 
+/// The 7 skin's master `i` (`aero_controls::HD`) in `state`, sampled straight into the slices whose
+/// edges on the screen's pixels are `xs` across and `ys` down (premultiplied; kept in the store).
+pub(crate) fn seven_master(i: u8, state: i32, xs: [i32; 4], ys: [i32; 4]) -> std::rc::Rc<crate::seven4::Pm> {
+    let Some(hd) = crate::aero_controls::HD.get(usize::from(i)).copied() else {
+        return std::rc::Rc::new(crate::seven4::Pm::clear(xs[3] - xs[0], ys[3] - ys[0]));
+    };
+    let (ml, mr, mt, mb) = hd.margins;
+    let state = state.clamp(0, hd.states - 1);
+    let widths = |e: [i32; 4]| [e[1] - e[0], e[2] - e[1], e[3] - e[2]];
+    SEVEN_STORE.with(|s| {
+        s.borrow_mut().get((i, state, widths(xs), widths(ys)), || {
+            crate::seven4::nine_slice_px(hd.pic.bytes(), hd.w, Rect::new(0, state * hd.h, hd.w, hd.h), (4 * ml, 4 * mr, 4 * mt, 4 * mb), xs, ys)
+        })
+    })
+}
+
 /// A 7 part noted at 1x (`op`, `Part::Seven(i)`) laid over `big` from its master at the size, where
 /// it shows (`area`, 1x): what lies under it put back where earlier parts do not already show it (as
 /// XP's parts), the master sampled straight into the part's final slices in state `state` (a fade's
 /// or pulse's two states mixed as at 1x), premultiplied over the enlarged picture.
-fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, coverage: &mut Coverage, secret: bool) {
+#[allow(clippy::too_many_arguments)]
+fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, coverage: &mut Coverage, secret: bool, base: Option<&Known>) {
     let Some(hd) = crate::aero_controls::HD.get(usize::from(i)).copied() else { return };
     // The part at 1x over what was under it, as its painter laid it.
     let at_one = |state: i32| {
@@ -841,7 +875,18 @@ fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, co
         for (x, known) in (area.x..area.right()).zip(coverage.row(area, y)) {
             let u = op.under.get(x - op.rect.x, y - op.rect.y);
             if *known != Some(u) {
-                big.fill(scale.rect(Rect::new(x, y, 1, 1)), u | 0xFF00_0000);
+                let block = scale.rect(Rect::new(x, y, 1, 1));
+                big.fill(block, u | 0xFF00_0000);
+                // (where the final pixel under the part is known already: that pixel)
+                if let Some(base) = base.filter(|b| !b.is_empty()) {
+                    for by in block.y..block.bottom() {
+                        for bx in block.x..block.right() {
+                            if let Some(&b) = base.get(&(bx, by)) {
+                                big.set(bx, by, b | 0xFF00_0000);
+                            }
+                        }
+                    }
+                }
             }
             *known = Some(one.get(x - op.rect.x, y - op.rect.y));
         }
@@ -858,13 +903,7 @@ fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, co
     let xs = crate::seven4::snapped_edges(scale, op.rect.x, op.rect.w, ml, mr);
     let ys = crate::seven4::snapped_edges(scale, op.rect.y, op.rect.h, mt, mb);
     let laid = |state: i32| -> Framebuffer {
-        let state = state.clamp(0, hd.states - 1);
-        let widths = |e: [i32; 4]| [e[1] - e[0], e[2] - e[1], e[3] - e[2]];
-        let pm = SEVEN_STORE.with(|s| {
-            s.borrow_mut().get((i, state, widths(xs), widths(ys)), || {
-                crate::seven4::nine_slice_px(hd.pic.bytes(), hd.w, Rect::new(0, state * hd.h, hd.w, hd.h), (4 * ml, 4 * mr, 4 * mt, 4 * mb), xs, ys)
-            })
-        });
+        let pm = seven_master(i, state, xs, ys);
         // (what the picture shows there: a part may reach past the window, the caption X's glow)
         let mut patch = Framebuffer::new(r.w, r.h, 0xFF00_0000);
         for y in r.y.max(0)..r.bottom().min(big.height) {
@@ -897,7 +936,8 @@ fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, co
     }
 }
 
-fn paint_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: Scale, coverage: &mut Coverage, xp: bool, secret: bool) {
+#[allow(clippy::too_many_arguments)]
+fn paint_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: Scale, coverage: &mut Coverage, xp: bool, secret: bool, base: Option<&Known>) {
     let whole = Rect::new(0, 0, full.width, full.height);
     for op in ops {
         let area = meet(meet(op.rect, op.clip), whole);
@@ -905,7 +945,7 @@ fn paint_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: S
             continue;
         }
         if let Part::Seven(i) = op.part {
-            lay_seven(big, op, i, area, scale, coverage, secret);
+            lay_seven(big, op, i, area, scale, coverage, secret, base);
             continue;
         }
         if !xp {
@@ -1163,7 +1203,7 @@ mod tests {
                 let mut expected = exact.clone();
                 let whole = Rect::new(0, 0, full.width, full.height);
                 let mut dense = Coverage::capture(&exact, scale, std::iter::once(whole));
-                paint_masters(&mut expected, &full, &ops, scale, &mut dense, true, false);
+                paint_masters(&mut expected, &full, &ops, scale, &mut dense, true, false, None);
                 for y in 0..full.height {
                     for x in 0..full.width {
                         if let Some(color) = dense.known[(y * full.width + x) as usize]

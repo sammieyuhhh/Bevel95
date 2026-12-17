@@ -466,7 +466,9 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     };
     let searching = seven.search.is_some();
     rects.extend([none, if searching { none } else { l.all_programs }, l.search_box]);
-    let mut rows = l.entry_rows.iter().filter(|_| !searching);
+    // (Vista keeps the user's tile and the right column while it searches, drawn and pointed at: the
+    // outside review of 2026-12-16 found them drawn without places; 7's search covers the menu whole)
+    let mut rows = l.entry_rows.iter().filter(|_| !searching || seven.vista);
     rects.push(rows.next().copied().unwrap_or(none));
     for e in &seven.right {
         rects.push(match e {

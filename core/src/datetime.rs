@@ -691,24 +691,12 @@ pub fn layout(d: &DateTime, fonts: &Fonts) -> DateTimeLayout {
 /// over a see-through scratch, ClearType letters, the 7 and Vista looks', were blended with black
 /// and came out heavy in Run's list); the classic looks' solid letters come out as before.
 pub(crate) fn draw_clipped(fb: &mut Framebuffer, font: &Font, (x, y): (i32, i32), text: &str, color: u32, clip: Rect) {
-    let (fw, fh) = (fb.width, fb.height);
-    let inside = |i: i32, j: i32| (0..fw).contains(&(clip.x + i)) && (0..fh).contains(&(clip.y + j));
     let mut scratch = Framebuffer::new(clip.w.max(0), clip.h.max(0), 0);
-    for j in 0..clip.h {
-        for i in 0..clip.w {
-            if inside(i, j) {
-                scratch.set(i, j, fb.get(clip.x + i, clip.y + j));
-            }
-        }
-    }
+    scratch.blit_part(fb, clip, 0, 0);
     font.draw(&mut scratch, x - clip.x, y - clip.y, text, color);
-    for j in 0..clip.h {
-        for i in 0..clip.w {
-            if inside(i, j) {
-                fb.set(clip.x + i, clip.y + j, scratch.get(i, j));
-            }
-        }
-    }
+    // (copied back with `blit`, so that a line noted while it was drawn goes with it to its place in
+    // the window: `kit_letters`)
+    fb.blit(&scratch, clip.x, clip.y);
 }
 
 /// The dotted focus rectangle Windows draws over a highlighted item: every other pixel of the
@@ -1277,6 +1265,19 @@ impl kit::Form for DateTimeWindow {
             stops.push(Part::Apply);
         }
         stops
+    }
+    fn list_is_open(&self) -> bool {
+        self.dt.month_list || self.dt.zone_list
+    }
+    /// The month's list shows the month chosen (nothing to take); the zone's list takes the entry
+    /// under the pointer with `take` (its keys choose at once).
+    fn close_open_list(&mut self, take: bool) {
+        let d = &mut self.dt;
+        d.month_list = false;
+        if let (true, Some(i)) = (take && d.zone_list, d.zone_hover) {
+            d.choose_zone(i);
+        }
+        d.close_zones();
     }
     /// The zone list's thumb is grabbed, not pushed in.
     fn set_pressed(&mut self, part: Option<Part>) {

@@ -3882,6 +3882,16 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             image: seven_hd_sheet_scene(q, properties::Sheet::Bevel95, 1, false, None),
         });
     }
+    // 2026-12-16, the person's photograph of the General page at about 1.5 under Aero: the letters at
+    // the final size, every control state laid where its 1x part is, the page's tabs.
+    for (q, label) in [(5, "1-25"), (6, "1-5"), (7, "1-75"), (8, "2")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-settings-general-{label}"),
+            caption: "Bevel95 Settings' General page in Windows 7's dialog look under Aero at the size, drawn from the masters (2026-12-16): the greyed Use the PC's Time button, the check boxes, the tabs and the page, the letters Windows 7's Segoe UI at the final size",
+            image: seven_hd_sheet_scene(q, properties::Sheet::Bevel95, 0, false, None),
+        });
+    }
     scenes.push(Scene {
         section,
         name: "win7-hd-taskbar-properties-2".into(),
@@ -3896,8 +3906,9 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
     });
     // 2026-12-16: Windows 7's Shut Down Windows (the 7 Start menu's Shut down), Aero and Basic, at 1 and
     // at 2 the upscaled way, and its list open.
+    // (1.5 since 2026-12-16: the letters at the final size, `kit_letters`)
     for (basic, look) in [(false, "aero"), (true, "basic")] {
-        for (q, label) in [(4, "1"), (8, "2")] {
+        for (q, label) in [(4, "1"), (6, "1-5"), (8, "2")] {
             scenes.push(Scene {
                 section,
                 name: format!("win7-shutdown-{look}-{label}"),
@@ -3967,6 +3978,12 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
     }
     scenes.push(Scene {
         section,
+        name: "vista-shutdown-1-5".into(),
+        caption: "Windows Vista's Shut Down Windows at 1.5 drawn from the masters (2026-12-16): Vista's controls and frame laid at the size, every line of letters Windows' Segoe UI at the final size (the 18 px sheet), the window's top corners cut to the caption's round at the size",
+        image: shut_down_scene(6, true, true, false, false),
+    });
+    scenes.push(Scene {
+        section,
         name: "vista-shutdown-open-1".into(),
         caption: "Vista's Shut Down Windows with its list open on a PC that can hibernate: Switch User, Log off, Restart, Sleep, Hibernate, Shut Down (Vista's words and capitals)",
         image: shut_down_scene(4, true, true, true, true),
@@ -4010,21 +4027,27 @@ fn seven_date_time_window(basic: bool) -> bevel_core::seven::date_time::SevenDat
     SevenDateTime::new(now, "(UTC-08:00) Pacific Time (US & Canada)".into(), dst_note(now, begins, ends, 60), glass)
 }
 
+/// A window in Windows 7's or Vista's frame (`glass`, the frame's glass) as the kit's host draws it at
+/// `scale`: the letters at the final size (`kit_letters`, since 2026-12-16) and above size 1 its round
+/// corners from the frame's master with their own see-through edge (`kit_corners`, since 2026-12-17),
+/// shown here over the glass colour, standing for what is behind the window.
+fn host_picture(glass: Option<bevel_core::aero_controls::Glass>, size: (i32, i32), scale: Scale, paint: impl FnOnce(&mut Framebuffer)) -> Framebuffer {
+    match glass {
+        Some(g) if scale.quarters() > 4 => {
+            let (big, shares) = bevel_core::kit_corners::sharp(size, scale, true, &g, paint);
+            bevel_core::kit_corners::over(&big, &shares, g.glass.get(0, 0))
+        }
+        _ => bevel_core::kit_letters::sharp(size, scale, true, paint),
+    }
+}
+
 /// A 7 window drawn as the kit's host draws it at Bevel95's size `quarters` (the upscaled way above 1).
 fn seven_form_scene<F: bevel_core::kit::Form>(mut w: F, quarters: i32) -> Framebuffer {
     let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
     w.layout(&f);
-    let (width, height) = w.size();
-    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
     bevel_core::aero_controls::set_upscaled(true);
-    let ((), ops) = bevel_core::luna::parts(true, || w.paint(&mut one, &bevel_core::theme::WIN7_DIALOGS, &f));
-    if quarters == 4 {
-        return one;
-    }
-    let scale = Scale::from_quarters(quarters);
-    let mut big = scale.enlarge(&one);
-    bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
-    big
+    let glass = w.frame_glass().cloned();
+    host_picture(glass, w.size(), Scale::from_quarters(quarters), |one| w.paint(one, &bevel_core::theme::WIN7_DIALOGS, &f))
 }
 
 /// One of Bevel95's classic kit windows (`which`) in Windows 7's frame and dialog look
@@ -4044,20 +4067,12 @@ fn framed_scene(which: &str, quarters: i32, basic: bool, vista: bool) -> Framebu
     let glass = || Some(Glass { glass: Framebuffer::new(1, 1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista });
     fn drawn<F: Form>(mut w: SevenFramed<F>, quarters: i32, f: &Fonts, theme: &Theme) -> Framebuffer {
         w.layout(f);
-        let (width, height) = w.size();
-        let mut one = Framebuffer::new(width, height, 0xFF00_0000);
         bevel_core::aero_controls::set_upscaled(true);
         bevel_core::aero_controls::set_vista_upscaled(true);
         // (the host dresses a window of Vista's theme: `kit/paint.rs`)
         let vista = bevel_core::theme::is_vista_dress(theme);
-        let ((), ops) = bevel_core::luna::parts(true, || bevel_core::aero_controls::dressed(vista, || w.paint(&mut one, theme, f)));
-        if quarters == 4 {
-            return one;
-        }
-        let scale = Scale::from_quarters(quarters);
-        let mut big = scale.enlarge(&one);
-        bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
-        big
+        let glass = w.frame_glass().cloned();
+        host_picture(glass, w.size(), Scale::from_quarters(quarters), |one| bevel_core::aero_controls::dressed(vista, || w.paint(one, theme, f)))
     }
     match which {
         "run" => drawn(SevenFramed::new(bevel_core::dialog::DialogWindow::new(Dialog::new_seven_run(), vec!["notepad".into()]), glass()), quarters, &f, theme),
@@ -4126,18 +4141,11 @@ fn shut_down_scene(quarters: i32, basic: bool, vista: bool, open: bool, hibernat
     if open {
         w.press(Some(Part::List), 0, 0);
     }
-    let (width, height) = w.size();
-    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
     bevel_core::aero_controls::set_upscaled(true);
     bevel_core::aero_controls::set_vista_upscaled(true);
     let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
-    let ((), ops) = bevel_core::luna::parts(true, || w.paint(&mut one, theme, &f));
-    if quarters == 4 {
-        return one;
-    }
-    let mut big = scale.enlarge(&one);
-    bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
-    big
+    let glass = w.frame_glass().cloned();
+    host_picture(glass, w.size(), scale, |one| w.paint(one, theme, &f))
 }
 
 /// Page `page` of `sheet` in Windows 7's dialog look (`WIN7_DIALOGS`, Aero or Basic's frame over one
@@ -4164,14 +4172,230 @@ fn sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool
     w.seven = Some(glass(Framebuffer::new(1, 1, 0)));
     let (width, height) = w.size();
     w.seven = Some(glass(Framebuffer::new(width, height, rgb(0x6F8DB4))));
-    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
     bevel_core::aero_controls::set_upscaled(true);
     bevel_core::aero_controls::set_vista_upscaled(true);
     let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
-    let ((), ops) = bevel_core::luna::parts(true, || bevel_core::luna_controls::with_hot(hot, || w.paint(&mut one, theme, &f)));
-    let mut big = scale.enlarge(&one);
+    let glass = w.frame_glass().cloned();
+    host_picture(glass, (width, height), scale, |one| bevel_core::luna_controls::with_hot(hot, || w.paint(one, theme, &f)))
+}
+
+/// The pixels of a window drawn from its masters at `scale` that differ from its 1x picture
+/// enlarged and lie outside every noted part's own place times the size (one pixel around it
+/// allowed): a master laid where its 1x part is not (the person's photograph of 2026-12-16: a greyed
+/// button's outline doubled up and to the left, the masters of Bevel95 Settings noted at their
+/// classic places). The letters are left at 1x here (they are not masters).
+/// `outlines` false: a window with an open list over its parts (their outlines hidden there).
+fn misplaced_master_pixels(size: (i32, i32), scale: Scale, outlines: bool, mut paint: impl FnMut(&mut Framebuffer)) -> usize {
+    let mut one = Framebuffer::new(size.0, size.1, 0xFF00_0000);
+    // (the letters noted, as the host does: nothing of them hides a master laid beside its part)
+    let (((), ops), _) = bevel_core::kit_letters::record(true, || bevel_core::luna::parts(true, || paint(&mut one)));
+    let plain = scale.enlarge(&one);
+    let mut big = plain.clone();
     bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
-    big
+    let places: Vec<Rect> = ops
+        .iter()
+        .map(|op| {
+            let (a, b) = (op.rect, op.clip);
+            let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+            let r = Rect::new(x, y, (a.right().min(b.right()) - x).max(0), (a.bottom().min(b.bottom()) - y).max(0));
+            let s = scale.rect(r);
+            Rect::new(s.x - 1, s.y - 1, s.w + 2, s.h + 2)
+        })
+        .collect();
+    // Each part's own 1x picture (what its painter laid at its place): a pixel the masters changed
+    // must lie on a part whose 1x picture is what the window shows at that 1x pixel. A part noted at
+    // another place than it was painted (the classic places of a picture laid elsewhere) lays its
+    // master where the window shows something else: a doubled or shifted outline.
+    let owns: Vec<Option<Framebuffer>> = ops
+        .iter()
+        .map(|op| {
+            (!op.icon && op.blend.is_none()).then(|| {
+                let mut own = op.under.clone();
+                bevel_core::xp::paint_part(&mut own, &op.pic, op.states, op.state, op.margins, Rect::new(0, 0, op.rect.w, op.rect.h), false);
+                own
+            })
+        })
+        .collect();
+    let mut out = 0;
+    // A part's own outline (its first and last rows and columns within its clip) is where the window
+    // shows it, as its painter laid it: a part noted at another place shows its outline over
+    // something else there (the doubled button outline). (An open list over a part hides its outline
+    // there; more than half of an outline must not match.)
+    for (op, own) in ops.iter().zip(&owns).filter(|_| outlines) {
+        let Some(own) = own else { continue };
+        let r = op.rect;
+        let (mut seen, mut other) = (0, 0);
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                let edge = x == r.x || y == r.y || x == r.right() - 1 || y == r.bottom() - 1;
+                if !edge || !op.clip.contains(x, y) || x < 0 || y < 0 || x >= one.width || y >= one.height {
+                    continue;
+                }
+                seen += 1;
+                if own.get(x - r.x, y - r.y) != one.get(x, y) {
+                    other += 1;
+                }
+            }
+        }
+        if seen >= 20 && other * 2 > seen {
+            out += other;
+        }
+    }
+    let mut stray = 0;
+    for y in 0..big.height {
+        for x in 0..big.width {
+            if big.get(x, y) == plain.get(x, y) {
+                continue;
+            }
+            if !places.iter().any(|r| r.contains(x, y)) {
+                stray += 1;
+                continue;
+            }
+            let (ux, uy) = (scale.old(x).clamp(0, one.width - 1), scale.old(y).clamp(0, one.height - 1));
+            // (the part laid last there is the one that shows)
+            let top = ops.iter().zip(&owns).rev().find(|(op, _)| {
+                let ring = Rect::new(op.rect.x - 1, op.rect.y - 1, op.rect.w + 2, op.rect.h + 2);
+                let c = Rect::new(op.clip.x - 1, op.clip.y - 1, op.clip.w + 2, op.clip.h + 2);
+                ring.contains(ux, uy) && c.contains(ux, uy) && op.rect.w > 0 && op.rect.h > 0
+            });
+            let explained = top.is_some_and(|(op, own)| {
+                // (the part's nearest pixel: one round it is laid at the size with its edge's)
+                let (px, py) = (ux.clamp(op.rect.x, op.rect.right() - 1), uy.clamp(op.rect.y, op.rect.bottom() - 1));
+                own.as_ref().is_none_or(|own| own.get(px - op.rect.x, py - op.rect.y) == one.get(px.clamp(0, one.width - 1), py.clamp(0, one.height - 1)))
+            });
+            if !explained {
+                stray += 1;
+            }
+        }
+    }
+    // A few stray pixels are left round the caption's X under Aero (its glyph laid within a clip one
+    // column narrower than its picture: PROVISIONAL, listed in decisions.md); a master beside its part
+    // changes hundreds or thousands.
+    if stray > STRAY_PIXELS { out + stray } else { out }
+}
+
+/// Stray pixels tolerated outside the parts (`misplaced_master_pixels`).
+const STRAY_PIXELS: usize = 150;
+
+/// Every window in the 7 and Vista dress at 1.25, 1.5, 1.75, 2 and 3: no master lies outside its
+/// 1x part's place times the size (the doubled-outline fault of 2026-12-16).
+#[test]
+fn every_master_lies_on_its_part() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    use bevel_core::seven::framed::SevenFramed;
+    use bevel_core::theme::BarStyle;
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    bevel_core::aero_controls::set_upscaled(true);
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    let mut faults = Vec::new();
+    let mut check = |name: String, w: &mut dyn FnMut(&mut Framebuffer), size: (i32, i32)| {
+        let outlines = !name.contains("list open true");
+        for q in [5, 6, 7, 8, 12] {
+            let n = misplaced_master_pixels(size, Scale::from_quarters(q), outlines, &mut *w);
+            if n > 0 {
+                faults.push(format!("{name} at {q}/4: {n} pixels"));
+            }
+        }
+    };
+    for (basic, vista) in [(false, false), (true, false), (true, true)] {
+        let tag = if vista { "vista" } else if basic { "7 basic" } else { "7 aero" };
+        let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+        let glass = |w: i32, h: i32| Glass { glass: Framebuffer::new(w, h, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista };
+        let style = if vista { BarStyle::Vista } else { BarStyle::Seven };
+        for (sheet, pages) in [(properties::Sheet::Bevel95, 0..6), (properties::Sheet::Taskbar, 0..2)] {
+            for page in pages {
+                let values = properties::Values { bar_style: style, seven_aero: !basic, ..settings_values(&WIN2000, Era::Win2000) };
+                let mut p = properties::Properties::new(sheet, Era::Win2000, values);
+                p.show_page(page);
+                let mut w = properties::PropertiesWindow::new(p, &f);
+                w.layout(&f);
+                w.seven = Some(glass(1, 1));
+                let size = w.size();
+                w.seven = Some(glass(size.0, size.1));
+                check(format!("{sheet:?} page {page} ({tag})"), &mut |fb| bevel_core::aero_controls::dressed(vista, || w.paint(fb, theme, &f)), size);
+            }
+        }
+        for which in ["run", "about", "welcome", "quick-search", "datetime", "notify-icons", "size-question"] {
+            // (the same windows as the golden pictures, over the frame's glass)
+            let framed: Box<dyn FnMut(&mut Framebuffer)>;
+            let size;
+            macro_rules! framed {
+                ($inner:expr) => {{
+                    let mut w = SevenFramed::new($inner, Some(glass(1, 1)));
+                    w.layout(&f);
+                    size = w.size();
+                    framed = Box::new(move |fb: &mut Framebuffer| bevel_core::aero_controls::dressed(vista, || w.paint(fb, theme, &f)));
+                }};
+            }
+            match which {
+                "run" => framed!(bevel_core::dialog::DialogWindow::new(Dialog::new_seven_run(), vec!["notepad".into()])),
+                "about" => framed!(bevel_core::about::AboutWindow::new(Era::Win2000, "1a2b3c4")),
+                "welcome" => framed!(bevel_core::welcome::WelcomeWindow::new(bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1)), f.regular)),
+                "quick-search" => {
+                    let mut window = bevel_core::find::FindWindow::new(Era::Win2000, bevel_core::find::programs(&sample_programs()), true);
+                    window.plain_list = true;
+                    window.typed('p');
+                    framed!(window)
+                }
+                "notify-icons" => framed!(bevel_core::notify_icons::NotifyIconsWindow::new(Era::Win2000, !vista, Vec::new(), true)),
+                "size-question" => framed!(bevel_core::delete_confirm::ConfirmWindow::new(Era::Win2000, bevel_core::delete_confirm::Question::KeepSize, false)),
+                _ => {
+                    let shown = bevel_core::datetime::Moment { year: 2026, month: 12, day: 16, hour: 10, minute: 9, second: 30 };
+                    framed!(bevel_core::datetime::DateTimeWindow::new(bevel_core::datetime::DateTime::new(Era::Win2000, shown, "Pacific Standard Time".to_string()), &f))
+                }
+            }
+            let mut framed = framed;
+            check(format!("{which} ({tag})"), &mut *framed, size);
+        }
+        for open in [false, true] {
+            use bevel_core::seven::shut_down::{Choice, Part, ShutDownWindow};
+            let mut w = ShutDownWindow::new(Choice::ShutDown, glass(1, 1), true);
+            w.layout(&f);
+            if open {
+                w.press(Some(Part::List), 0, 0);
+            }
+            let size = w.size();
+            check(format!("Shut Down Windows, list open {open} ({tag})"), &mut |fb| w.paint(fb, theme, &f), size);
+        }
+        if !vista {
+            let mut t = seven_taskbar_window(basic);
+            t.layout(&f);
+            let size = t.size();
+            check(format!("7's Taskbar tab ({tag})"), &mut |fb| t.paint(fb, theme, &f), size);
+            let mut d = seven_date_time_window(basic);
+            d.layout(&f);
+            let size = d.size();
+            check(format!("7's Date and Time ({tag})"), &mut |fb| d.paint(fb, theme, &f), size);
+        }
+    }
+    assert!(faults.is_empty(), "masters beside their parts:\n{}", faults.join("\n"));
+}
+
+/// A property sheet painted a second time (its frame kept from the first) still shows its title
+/// above size 1 (the live try of 2026-12-16: Bevel95 Settings' caption lost its title after the
+/// first painting, the kept frame holding none while the letters were noted).
+#[test]
+fn a_sheet_painted_again_keeps_its_title() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    let values = properties::Values { bar_style: bevel_core::theme::BarStyle::Seven, seven_aero: true, ..settings_values(&WIN2000, Era::Win2000) };
+    let mut w = properties::PropertiesWindow::new(properties::Properties::new(properties::Sheet::Bevel95, Era::Win2000, values), &f);
+    w.layout(&f);
+    w.seven = Some(Glass { glass: Framebuffer::new(1, 1, 0), at: (100, 100), screen: (1920, 1080), basic: false, active: true, vista: false });
+    let size = w.size();
+    w.seven = Some(Glass { glass: Framebuffer::new(size.0, size.1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: false, active: true, vista: false });
+    bevel_core::aero_controls::set_upscaled(true);
+    let theme = &bevel_core::theme::WIN7_DIALOGS;
+    let s = Scale::from_quarters(8);
+    let first = bevel_core::kit_letters::sharp(size, s, true, |one| w.paint(one, theme, &f));
+    let second = bevel_core::kit_letters::sharp(size, s, true, |one| w.paint(one, theme, &f));
+    assert!(first == second, "the second painting is the first");
+    // And at 1x the kept frame serves as before.
+    let one = bevel_core::kit_letters::sharp(size, Scale::ONE, true, |one| w.paint(one, theme, &f));
+    let again = bevel_core::kit_letters::sharp(size, Scale::ONE, true, |one| w.paint(one, theme, &f));
+    assert!(one == again);
 }
 
 /// Stage 8: the 7 skin's parts are noted while a window paints (one for each control and the

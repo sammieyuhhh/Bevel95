@@ -31,7 +31,7 @@ use crate::paint::{Bar, LiveIcon, PointerPart};
 use crate::quick_launch::Control;
 use crate::scale::Scale;
 use crate::seven4::bar::Letters;
-use crate::seven4::menu::{Master, lay, letters_fit, master, picture, put};
+use crate::seven4::menu::{Limit, Master, lay, letters_fit, letters_within, master, picture, put};
 use crate::seven4::{Margins, Pm};
 use crate::vista;
 
@@ -258,21 +258,20 @@ pub fn upscale_with(rec: &Recorded, scale: Scale, letters: Letters, finals: &[(R
         let group = windows > 1;
         let right = r.right() - vista::TASK_LABEL_RIGHT + d - if group { vista::GROUP_ARROW_ROOM } else { 0 };
         if right > x {
-            let text = font.elide(&task.title, right - x);
-            letters_fit(
-                &mut fb,
-                scale,
-                letters,
-                font,
-                12,
-                false,
-                (x, vista::text_y(font) + d),
-                &text,
-                vista::WHITE,
-                false,
-                clip,
-                true,
-            );
+            // Every label the same letters at the final size (the person's report of 2026-12-16: a
+            // label made smaller to its 1x width, one with a dash or cut with "...", looked softer
+            // than its neighbour): the whole title, cut with "..." at the final size where it passes
+            // its room, never resampled. The 100% letters enlarged (`original`) as their 1x line.
+            match letters {
+                Letters::Smooth => {
+                    let limit = Limit { right, whole: Some(&task.title), from_start: false };
+                    letters_within(&mut fb, scale, letters, font, 12, false, (x, vista::text_y(font) + d), &task.title, vista::WHITE, false, clip, limit);
+                }
+                Letters::Original => {
+                    let text = font.elide(&task.title, right - x);
+                    letters_fit(&mut fb, scale, letters, font, 12, false, (x, vista::text_y(font) + d), &text, vista::WHITE, false, clip, true);
+                }
+            }
         }
         if group && r.w >= vista::TASK_LABEL_X + vista::GROUP_ARROW_ROOM {
             let ax = r.right() - vista::GROUP_ARROW_RIGHT - 7 + d;

@@ -615,6 +615,11 @@ impl Font {
         Ok(Font { levels, ..font })
     }
 
+    /// The pixels per em of the letters (a stored Segoe UI sheet's own size).
+    pub fn em_pixels(&self) -> i32 {
+        self.em_px()
+    }
+
     /// Whether these are ClearType letters (`new_smooth`).
     pub fn is_smooth(&self) -> bool {
         !self.levels.is_empty()
@@ -939,6 +944,12 @@ impl Font {
     }
 
     fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32, clip: i32) -> i32 {
+        // A kit window under the 7 or Vista style above size 1: the line is drawn again at the final
+        // size (`kit_letters`), not here.
+        // (a clip at the pen itself is `draw`'s own: the letters at the final size keep their ink there)
+        if crate::kit_letters::note(fb, self, x, y, text, color, if self.dialog && clip != x { clip } else { 0 }, false) {
+            return self.measure(text);
+        }
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
         for (ch, _) in extra::groups(text) {
@@ -978,6 +989,9 @@ impl Font {
     pub fn draw_composited(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         if self.levels.is_empty() {
             return self.draw(fb, x, y, text, color);
+        }
+        if crate::kit_letters::note(fb, self, x, y, text, color, 0, true) {
+            return self.measure(text);
         }
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();

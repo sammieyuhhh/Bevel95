@@ -2911,11 +2911,23 @@ impl kit::Form for PropertiesWindow {
         let close = glass.close(fb.width);
         // The X's look: normal, hot, held (the frame's only part that follows the pointer).
         let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
+        // The part of the classic picture copied into the frame's client, in its own pixels: what the
+        // classic painting notes (the 7 skin's parts above size 1, and its letters drawn at the final
+        // size: `kit_letters`) is noted at its place in the window and only there (as `SevenFramed`;
+        // before 2026-12-16 the sheets noted them at their classic places, so the masters fell beside
+        // their controls: the doubled outlines and stray pixels at 1.5 and 2).
+        let inside = glass.client(fb.width, fb.height);
+        let shown = crate::luna_masters::meet(Rect::new(inside.x - dx, inside.y - dy, inside.w, inside.h), Rect::new(0, 0, classic.width, classic.height));
         let mut paint_all = || {
-            crate::aero_controls::dressed(glass.vista, || crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout)));
+            crate::luna_masters::within((dx, dy), Some(shown), || {
+                crate::aero_controls::dressed(glass.vista, || crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout)))
+            });
             let mut kept = self.frame.borrow_mut();
+            // (not while the letters are noted to be drawn at the final size, `kit_letters`: a kept frame
+            // holds no title then, and its title must be noted at each painting)
+            let noting = crate::kit_letters::noting();
             match kept.as_ref() {
-                Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
+                Some((g, kx, framed)) if !noting && g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
                 _ => {
                     if glass.vista {
                         // Under Vista no icon (Windows 7's sheet icon is not Vista's; Bevel95's
@@ -2927,7 +2939,7 @@ impl kit::Form for PropertiesWindow {
                     }
                     // While the X fades the frame is painted again at each frame (-1 matches no X).
                     let settled = if crate::aero_motion::is_fading("caption close") { -1 } else { x };
-                    *kept = Some((glass.clone(), settled, fb.clone()));
+                    *kept = (!noting).then(|| (glass.clone(), settled, fb.clone()));
                 }
             }
         };
@@ -2955,15 +2967,18 @@ impl kit::Form for PropertiesWindow {
         }
         self.pulse_at().map(|r| vec![r])
     }
-    /// Windows 7's Aero frame: its round corners show what is behind the window.
+    /// Windows 7's frame (Aero's, Basic's, Vista Basic's): its round corners show what is behind.
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
         match &self.seven {
-            Some(g) if !g.basic => {
+            Some(g) => {
                 let (w, h) = self.size();
-                crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, w, h)
+                crate::aero_controls::corner_cuts(g, w, h)
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         }
+    }
+    fn frame_glass(&self) -> Option<&crate::aero_controls::Glass> {
+        self.seven.as_ref()
     }
     /// The second press of a double-click on a folder's picture or name in the list of
     /// programs: its rows show or are put away, as in Windows' trees. Anywhere else it is one
@@ -3014,6 +3029,16 @@ impl kit::Form for PropertiesWindow {
     fn set_focus(&mut self, part: Part) {
         self.props.focus = part;
         self.props.drop = None;
+    }
+    fn list_is_open(&self) -> bool {
+        self.props.drop.is_some()
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if let Some((list, hover)) = self.props.drop.take()
+            && take
+        {
+            self.props.choose_entry(list, hover);
+        }
     }
     fn tab_stops(&self) -> Vec<Part> {
         self.props.tab_stops()
@@ -3719,6 +3744,19 @@ mod tests {
         kit::Form::key(&mut w, Key::Up, Mods::default());
         kit::Form::key(&mut w, Key::Escape, Mods::default());
         assert_eq!((w.props.drop, w.props.values.scale.quarters()), (None, 10));
+        // Tab with the list open takes the highlighted entry before the focus moves, and nothing is
+        // carried out (the shared rule of `kit::Controller`, the outside review of 2026-12-16).
+        let mut c = kit::Controller::default();
+        c.key(&mut w, Key::F4, Mods::default());
+        c.key(&mut w, Key::Down, Mods::default());
+        let effects = c.key(&mut w, Key::Tab, Mods::default());
+        assert!(effects.is_empty() && w.props.drop.is_none() && w.props.focus != Part::SizeList);
+        assert_eq!(w.props.values.scale.quarters(), 11, "Tab took the highlighted size");
+        w.props.focus = Part::SizeList;
+        c.key(&mut w, Key::F4, Mods::default());
+        c.key(&mut w, Key::Up, Mods::default());
+        c.key(&mut w, Key::Tab, Mods::default());
+        assert_eq!(w.props.values.scale.quarters(), 10);
         // The mouse: a press on the field opens it, its rows lie over what is under them, a press
         // on one takes it.
         kit::Form::layout(&mut w, &fonts);

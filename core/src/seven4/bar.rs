@@ -519,7 +519,7 @@ fn draw_letters(fb: &mut Framebuffer, font: &Font, f: f64, nearest: bool, text: 
 /// `draw_letters`, or with `composited` as Windows 7 draws letters onto glass (one share of the
 /// colour a pixel, `Font::draw_composited`'s table read between its steps).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_letters_as(fb: &mut Framebuffer, font: &Font, f: f64, nearest: bool, text: &str, (x, y): (i32, i32), color: u32, clip: Rect, composited: bool) {
+pub(crate) fn draw_letters_as(fb: &mut Framebuffer, font: &Font, f: f64, nearest: bool, text: &str, (x, y): (i32, i32), color: u32, clip: Rect, composited: bool) {
     let cover = font.coverage(text);
     if cover.is_empty() {
         return;
@@ -534,7 +534,7 @@ pub(super) fn draw_letters_as(fb: &mut Framebuffer, font: &Font, f: f64, nearest
     if f == 1.0 && !composited {
         for ((cx, cy), k) in cover {
             let (px, py) = (x + cx, y + cy);
-            if px >= clip.x.max(0) && py >= 0 && px < fb.width.min(clip.right()) && py < fb.height.min(clip.bottom()) {
+            if px >= clip.x.max(0) && py >= clip.y.max(0) && px < fb.width.min(clip.right()) && py < fb.height.min(clip.bottom()) {
                 let back = fb.get(px, py);
                 fb.set(px, py, crate::cleartype::blend(back, color, k));
             }

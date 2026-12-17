@@ -1263,6 +1263,22 @@ impl kit::Form for DialogWindow {
     fn drop_rect(&self) -> Option<Rect> {
         self.list.and(self.run_list()).map(|l| l.frame)
     }
+    /// Run's list of earlier commands, or Shut Down's list of choices (2000's).
+    fn list_is_open(&self) -> bool {
+        self.list.is_some() || self.dialog.list_open
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if self.list.is_some() {
+            DialogWindow::close_list(self, take);
+        }
+        let d = &mut self.dialog;
+        if d.list_open {
+            if take {
+                d.choice = d.list_hover;
+            }
+            d.list_open = false;
+        }
+    }
     /// Run's open list, its frame at the picture's top left corner.
     fn paint_drop(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let (Some(list), Some(shown)) = (self.run_list(), self.list) else { return };
@@ -1837,6 +1853,52 @@ mod tests {
         assert_eq!(w.dialog.choice, 2, "Restart the computer in &MS-DOS mode?");
         assert_eq!(c.key(&mut w, Key::Enter, Mods::default()), vec![Effect::Activate(Part::Yes)]);
         assert_eq!(c.key(&mut w, Key::Escape, Mods::default()), vec![Effect::Activate(Part::TitleClose)]);
+    }
+
+    /// Windows 2000's Shut Down Windows has a drop-down list above its buttons: the open list owns
+    /// Tab (it takes the highlighted entry first), no button is carried out while it is open, and a
+    /// double-click on a row never reaches what lies beneath (the outside review of 2026-12-16, the
+    /// shared rule in `kit::Controller`). Run's list likewise: a held Enter that took a command does
+    /// not also carry out OK.
+    #[test]
+    fn an_open_list_owns_the_input_in_the_classic_windows() {
+        let carried = |e: &[Effect<Part>]| e.iter().any(|e| matches!(e, Effect::Activate(_)));
+        let mut w = DialogWindow::new(Dialog::new(DialogKind::ShutDown, Era::Win2000), Vec::new());
+        w.layout(&Fonts { regular: crate::text::tahoma_cleartype(false), bold: crate::text::tahoma_cleartype(true) });
+        let mut c = Controller::default();
+        let none = Mods::default();
+        let first = w.dialog.choice;
+        c.key(&mut w, Key::F4, none);
+        c.key(&mut w, Key::Down, none);
+        assert!(w.dialog.list_open);
+        let highlighted = w.dialog.list_hover;
+        assert_ne!(highlighted, first);
+        assert!(!carried(&c.key(&mut w, Key::Space, none)));
+        assert!(!carried(&c.key(&mut w, Key::Tab, none)));
+        assert!(!w.dialog.list_open);
+        assert_eq!(w.dialog.choice, highlighted, "Tab took the highlighted entry");
+        // A double-click on a row: the first press takes it, the second is the list's.
+        w.dialog.focus = Part::Choice;
+        let choice = w.layout.rect(Part::Choice).unwrap();
+        c.mouse_down(&mut w, choice.x + 5, choice.y + 5);
+        c.mouse_up(&mut w, choice.x + 5, choice.y + 5);
+        assert!(w.dialog.list_open);
+        let (x, y) = (choice.x + 5, choice.bottom() + 6);
+        let mut effects = c.mouse_down(&mut w, x, y);
+        effects.extend(c.mouse_up(&mut w, x, y));
+        effects.extend(c.double_click(&mut w, x, y));
+        effects.extend(c.mouse_up(&mut w, x, y));
+        assert!(!carried(&effects), "{effects:?}");
+        assert!(!w.dialog.list_open);
+        // Run: Enter held after taking a command from the open list.
+        let mut run = run_with(Era::Win2000, 5);
+        let mut c = Controller::default();
+        c.key(&mut run, Key::F4, none);
+        c.key(&mut run, Key::Down, none);
+        assert!(!carried(&c.key_with_repeat(&mut run, Key::Enter, none, false)));
+        assert!(run.list.is_none() && !run.dialog.text.is_empty());
+        assert!(!carried(&c.key_with_repeat(&mut run, Key::Enter, none, true)));
+        assert_eq!(c.key_with_repeat(&mut run, Key::Enter, none, false), vec![Effect::Activate(Part::Ok)]);
     }
 
     #[test]

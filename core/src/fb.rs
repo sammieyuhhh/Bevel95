@@ -208,6 +208,9 @@ impl Framebuffer {
 
     /// Copies `src` with its top-left at (x, y), clipped.
     pub fn blit(&mut self, src: &Framebuffer, x: i32, y: i32) {
+        if crate::kit_letters::noting() {
+            crate::kit_letters::carried(src, self, Rect::new(0, 0, src.width, src.height), x, y);
+        }
         for sy in 0..src.height {
             for sx in 0..src.width {
                 self.set(x + sx, y + sy, src.get(sx, sy));
@@ -218,6 +221,9 @@ impl Framebuffer {
     /// Copies the part `part` of `src` with its top-left at (x, y), clipped (on both pictures: a
     /// part reaching past `src` copies only what `src` has; GitHub issue 68).
     pub fn blit_part(&mut self, src: &Framebuffer, part: Rect, x: i32, y: i32) {
+        if crate::kit_letters::noting() {
+            crate::kit_letters::carried(src, self, part, x, y);
+        }
         for sy in 0..part.h {
             for sx in 0..part.w {
                 let (px, py) = (part.x + sx, part.y + sy);

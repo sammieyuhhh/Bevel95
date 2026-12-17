@@ -54,6 +54,8 @@ pub mod icon_style;
 pub mod idle_tick;
 pub mod icons;
 pub mod kit;
+pub mod kit_corners;
+pub mod kit_letters;
 pub mod layout;
 pub mod mail;
 pub mod maximized;

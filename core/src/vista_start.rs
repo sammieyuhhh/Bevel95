@@ -301,6 +301,24 @@ pub fn search_layout(h: i32, search: &crate::seven::search::Search) -> crate::se
     out
 }
 
+/// The search results' pictures and their 1x boxes in Vista's Start menu while it searches (none
+/// otherwise): laid at the final size over the menu enlarged above size 1, each once.
+pub fn search_pictures(menu: &crate::paint::Menu) -> Vec<(Rect, crate::fb::Icon)> {
+    use crate::seven::search::Spot;
+    let (Some(search), Some(l)) = (menu.seven_search.as_deref(), crate::seven_start::search_layout(menu)) else { return Vec::new() };
+    let mut icons = l.icons.iter();
+    let mut out = Vec::new();
+    for (spot, _) in &l.spots {
+        if let Spot::Row(i, j) = *spot {
+            let b = icons.next();
+            if let (Some(b), Some(icon)) = (b, search.groups.get(i).and_then(|g| g.hits.get(j)).and_then(|h| h.icon.clone())) {
+                out.push((*b, icon));
+            }
+        }
+    }
+    out
+}
+
 /// Paints the results over the left pane (the pane already laid): the chosen spot (`hot`: by the
 /// keys 565, by the pointer 567), the headers with their lines, the rows, the two lines at the foot.
 fn paint_search(fb: &mut Framebuffer, search: &crate::seven::search::Search, l: &crate::seven::search::Layout, hot: Option<usize>) {
@@ -331,6 +349,16 @@ fn paint_search(fb: &mut Framebuffer, search: &crate::seven::search::Search, l: 
             Spot::Row(i, j) => {
                 let hit = &search.groups[i].hits[j];
                 if let (Some(b), Some(icon)) = (icons.next(), &hit.icon) {
+                    // A picture read at the final size (drawn sharp above size 1, `search_pictures`)
+                    // stands in its 16 x 16 box here, made smaller: it is laid once at the final size
+                    // over the enlarged menu, never enlarged with it (the outside review of 2026-12-16).
+                    let small;
+                    let icon = if icon.width > b.w || icon.height > b.h {
+                        small = icon.downscaled(b.w.min(b.h));
+                        &small
+                    } else {
+                        icon
+                    };
                     fb.draw_icon(icon, b.x + (b.w - icon.width) / 2, b.y + (b.h - icon.height) / 2);
                 }
                 let name = crate::seven::search::ellipsized(font, &hit.name, r.right() - 6 - TEXT_X);

@@ -1317,6 +1317,8 @@ pub fn run() -> u32 {
     // The 7 skin's windows of this process lay their parts from the masters by `seven_drawn` (stage 8).
     bevel_core::aero_controls::set_upscaled(settings.seven_upscaled);
     bevel_core::aero_controls::set_vista_upscaled(settings.vista_upscaled);
+    // And their letters at the final size by `seven_letters` / `vista_letters` (`kit_letters`).
+    bevel_core::aero_controls::set_smooth_letters(settings.seven_smooth_letters, settings.vista_smooth_letters);
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
             era: settings.era,
@@ -4406,6 +4408,8 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         // The 7 skin's windows (the property sheets, Connect to a Network) lay their parts from the
         // masters by the same choice (stage 8).
         bevel_core::aero_controls::set_upscaled(up);
+        let vista_smooth = with_app(|app| app.vista_smooth_letters).unwrap_or(true);
+        bevel_core::aero_controls::set_smooth_letters(smooth, vista_smooth);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -4424,6 +4428,8 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         log(&format!("Vista above size 1: {}, {} letters", if up { "upscaled" } else { "exact" }, if smooth { "smooth" } else { "original" }));
         // Vista's dress round Bevel95's windows by the same choice (2026-12-16).
         bevel_core::aero_controls::set_vista_upscaled(up);
+        let seven_smooth = with_app(|app| app.seven_smooth_letters).unwrap_or(true);
+        bevel_core::aero_controls::set_smooth_letters(seven_smooth, smooth);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -6441,12 +6447,15 @@ fn setting_name_is(lparam: LPARAM, name: &str) -> bool {
 
 /// The look's mouse pointers follow what decides them (`pointers.rs`): on while the bar is the
 /// person's taskbar (not switched to Windows', the session not ending, no panic), in the look and
-/// style in use at the size's whole factor; Windows' own otherwise. Cheap when nothing changed.
+/// style in use at the size's whole factor (under the 7 and Vista styles drawn sharp above size 1: at
+/// the size itself, from the pointers' masters, `system_pointers::grade`); Windows' own otherwise.
+/// Cheap when nothing changed.
 pub fn sync_pointers() {
     use bevel_core::system_pointers as sp;
     let Some(look) = with_app(|app| {
-        (app.ours && !app.ending && !bevel_winkit::panic::happened())
-            .then(|| (sp::set_for(app.era, app.bar_style), sp::factor(app.scale.quarters())))
+        let sharp = if app.bar_style == bevel_core::theme::BarStyle::Vista { bevel_core::aero_controls::vista_upscaled() } else { bevel_core::aero_controls::upscaled() };
+        let set = sp::set_for(app.era, app.bar_style);
+        (app.ours && !app.ending && !bevel_winkit::panic::happened()).then(|| (set, sp::grade(set, app.scale.quarters(), sharp)))
     }) else {
         return;
     };

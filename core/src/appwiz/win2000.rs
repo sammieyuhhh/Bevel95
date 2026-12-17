@@ -851,6 +851,17 @@ impl kit::Form for AddRemove2000 {
         self.focus = part;
         self.sort_open = None;
     }
+    fn list_is_open(&self) -> bool {
+        self.sort_open.is_some()
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if let Some(hot) = self.sort_open.take() {
+            if take {
+                self.set_sort(hot);
+            }
+            self.lay_out();
+        }
+    }
     fn tab_stops(&self) -> Vec<Part> {
         let place = Part::Place(self.current_place());
         let mut stops = vec![place];

@@ -358,6 +358,23 @@ pub fn first(l: &Layout) -> Option<usize> {
     l.spots.iter().position(|(s, _)| matches!(s, Spot::Row(..)))
 }
 
+/// What Enter in the search box opens (the outside review of 2026-12-16: under Vista it took the
+/// last spot, "Search the Internet", and sent the typed text to a web search unasked). In order:
+/// the spot highlighted (`highlighted`), except "Search the Internet" when it was lit only by the
+/// pointer (`by_keys` false): that one only by a click on it or by the keys moving to it; else the
+/// first local result; else, with no local result yet (none found, or the files still being
+/// searched), "See more results" / Vista's "See all results", which opens Explorer's search of
+/// this PC, as the keys reached it last in Windows 7's list. Never the Internet by default. `None`:
+/// nothing to open.
+pub fn on_enter(l: &Layout, highlighted: Option<usize>, by_keys: bool) -> Option<usize> {
+    let deliberate = highlighted.filter(|&h| match l.spots.get(h) {
+        Some((Spot::Internet, _)) => by_keys,
+        Some(_) => true,
+        None => false,
+    });
+    deliberate.or_else(|| first(l)).or_else(|| l.spots.iter().position(|(s, _)| *s == Spot::More))
+}
+
 /// What a spot stands for, kept when the results are dealt again (the files arriving move the
 /// rows): a header by its group, a row by its group and target, "See more results".
 #[derive(Clone, Debug, PartialEq, Eq)]

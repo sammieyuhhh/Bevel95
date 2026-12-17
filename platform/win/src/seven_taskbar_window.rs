@@ -55,23 +55,28 @@ impl Hosted for SevenTaskbarHost {
 /// Puts what the window shows into effect: Auto-hide through the path every Taskbar Properties
 /// takes (only it changed: every other setting as it is in effect now), Aero Peek by itself.
 fn apply() {
-    let Some((auto_hide, peek, changed)) = kit::with::<SevenTaskbarHost, _>(|h| (h.form.auto_hide, h.form.peek, h.form.changed())) else {
+    // Only the fields changed here, each against its own value when the window opened (or last
+    // applied): one changed elsewhere meanwhile keeps that change (an outside review of 2026-12-16).
+    let Some((auto_hide, peek)) = kit::with::<SevenTaskbarHost, _>(|h| h.form.changes()) else {
         return;
     };
-    if !changed {
+    if auto_hide.is_none() && peek.is_none() {
         return;
     }
-    if let Some((mut values, _)) = crate::properties_window::current_values()
+    if let Some(auto_hide) = auto_hide
+        && let Some((mut values, _)) = crate::properties_window::current_values()
         && values.options.auto_hide != auto_hide
     {
         values.options.auto_hide = auto_hide;
         crate::bar::apply_properties(values, false, false);
     }
-    if with_app(|app| app.seven_peek != peek).unwrap_or(false) {
+    if let Some(peek) = peek
+        && with_app(|app| app.seven_peek != peek).unwrap_or(false)
+    {
         crate::bar::set_seven_peek(peek);
     }
     kit::update::<SevenTaskbarHost>(|h| h.form.applied());
-    log(&format!("Windows 7's Taskbar tab: auto-hide {auto_hide}, Aero Peek {peek}"));
+    log(&format!("Windows 7's Taskbar tab: auto-hide {auto_hide:?}, Aero Peek {peek:?} (changed here)"));
 }
 
 /// Opens the window (or brings it forward), in the screen's lower left above the bar as the

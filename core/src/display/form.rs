@@ -1542,6 +1542,20 @@ impl kit::Form for DisplayWindow {
         self.props.drop = None;
         self.props.color_drop = None;
     }
+    /// The Display list (Tile, Center, Stretch) or the Settings tab's colours.
+    fn list_is_open(&self) -> bool {
+        self.props.drop.is_some() || self.props.color_drop.is_some()
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if let (true, Some(hover)) = (take, self.props.drop) {
+            self.props.choose(Part::ShowRow(hover));
+        }
+        if let (true, Some(hover)) = (take, self.props.color_drop) {
+            self.props.choose_color(hover);
+        }
+        self.props.drop = None;
+        self.props.color_drop = None;
+    }
     fn tab_stops(&self) -> Vec<Part> {
         self.props.tab_stops()
     }
@@ -2216,6 +2230,27 @@ mod tests {
         c.key(&mut w, Key::Up, Mods::default());
         c.key(&mut w, Key::Escape, Mods::default());
         assert_eq!((w.props.drop, w.props.shown.show), (None, Show::Stretch));
+    }
+
+    /// The open Display list owns the input (the outside review of 2026-12-16): Tab takes its
+    /// highlighted row before the focus moves, and no button is carried out while it is open.
+    #[test]
+    fn the_open_display_list_owns_tab_and_carries_out_no_button() {
+        let mut w = window(Era::Win98, Choice { wallpaper: Some("Clouds".into()), ..Choice::plain() });
+        let mut c = Controller::default();
+        c.access(&mut w, 'd');
+        c.key(&mut w, Key::F4, Mods::default());
+        c.key(&mut w, Key::Down, Mods::default());
+        c.key(&mut w, Key::Down, Mods::default());
+        assert_eq!(c.key(&mut w, Key::Tab, Mods::default()), Vec::new());
+        assert_eq!((w.props.drop, w.props.shown.show), (None, Show::Stretch), "Tab took the highlighted row");
+        // Open again: a press on OK only closes the list, and its release carries nothing out.
+        w.props.focus = Part::ShowList;
+        c.key(&mut w, Key::F4, Mods::default());
+        let ok = kit::Form::rect(&w, Part::Ok).unwrap();
+        let effects = [c.mouse_down(&mut w, ok.x + 3, ok.y + 3), c.mouse_up(&mut w, ok.x + 3, ok.y + 3)].concat();
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Activate(_))), "{effects:?}");
+        assert!(w.props.drop.is_none());
     }
 
     /// A person's own picture comes into the list by its name without the ending, selected: in 98

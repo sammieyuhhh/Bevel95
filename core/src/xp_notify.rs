@@ -312,6 +312,13 @@ impl Form for XpNotifyWindow {
     fn focus(&self) -> Part {
         self.focus
     }
+    /// The selected row's Behavior list (its keys choose at once: nothing to take on closing).
+    fn list_is_open(&self) -> bool {
+        self.open
+    }
+    fn close_open_list(&mut self, _take: bool) {
+        self.open = false;
+    }
     fn set_focus(&mut self, part: Part) {
         self.open = false;
         match part {

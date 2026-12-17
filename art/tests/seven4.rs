@@ -217,11 +217,12 @@ fn each_master_is_four_times_its_1x_picture() {
 #[test]
 fn the_masters_live_in_the_art_file_only() {
     let all: Vec<_> = entries().filter(|e| e.what.starts_with("seven4/")).collect();
-    // 144 of the Aero delivery, 18 of the Basic one, 28 of the dialogs' (2026-12-16).
-    assert_eq!(all.len(), 190);
+    // 144 of the Aero delivery, 18 of the Basic one, 7 of the dialogs' 28 (2026-12-16: the 21 that
+    // nothing draws yet stay in the hand-off folder).
+    assert_eq!(all.len(), 169);
     assert_eq!(all.iter().filter(|e| e.what.starts_with("seven4/basic/")).count(), 17);
     let dialogs: Vec<_> = all.iter().filter(|e| e.what.starts_with("seven4/dialogs/")).collect();
-    assert_eq!(dialogs.len(), 28);
+    assert_eq!(dialogs.len(), 7);
     let dialog_bytes: usize = dialogs.iter().map(|e| if let Art::Bytes(b) = e.art { b.len() } else { 0 }).sum();
     for e in &all {
         assert!(in_file(e.what), "{}", e.what);

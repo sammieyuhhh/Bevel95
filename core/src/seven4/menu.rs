@@ -499,10 +499,10 @@ impl Limit<'_> {
 
 /// `letters` on a line whose 1x room ends at `limit` (the review of 2026-12-16: a stored sheet a
 /// few per cent wider than the 1x letters times the size ran into its neighbour). Windows 7's own
-/// letters are drawn at their size where they stay within the room; where they would pass it they
-/// are made smaller to end at it, but never smaller than the 1x line's own proportions (the fitting
-/// form, `letters_fit`); a line that still passes is cut with "..." measured at the FINAL size.
-/// Nothing is drawn at or past the limit's place on the screen. Whether the line was cut.
+/// letters are drawn at their size; a line that would pass the room is cut with "..." measured at
+/// the FINAL size, never made smaller (since the person's report of 2026-12-16: every line of a
+/// surface the same kind of letters, none resampled softer than its neighbours). Nothing is drawn at
+/// or past the limit's place on the screen. Whether the line was cut.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn letters_within(fb: &mut Framebuffer, scale: Scale, how: Letters, font1: &Font, px1: i32, italic: bool, cell: (i32, i32), text: &str, color: u32, on_glass: bool, clip: Rect, limit: Limit) -> bool {
     letters_within_at(fb, scale, how, font1, px1, italic, cell, text, color, on_glass, clip, limit).cut
@@ -607,21 +607,20 @@ fn lay_line<'a>(
     limit: Option<Limit>,
 ) -> Run<'a> {
     let s = f64::from(scale.quarters()) / 4.0;
-    // (`least`: the factor at which the line is as wide as the 1x line times the size)
-    let (font, mut f, least): (&'a Font, f64, f64) = match how {
-        Letters::Original => (font1, s, s),
+    let (font, f): (&'a Font, f64) = match how {
+        Letters::Original => (font1, s),
         Letters::Smooth => {
             let want = f64::from(px1) * s;
             let base = [24, 21, 18, 15, 12].into_iter().find(|&p| f64::from(p) <= want + 1e-9).unwrap_or(12);
             let font = stored(base);
             let mut f = want / f64::from(base);
             let (wide, room) = (f64::from(font.measure(text)) * f, f64::from(font1.measure(text)) * s);
-            // (written as the fitting always wrote it: the same factor to the last bit)
-            let least = if wide > room && wide > 0.0 { f * (room / wide) } else { f };
-            if fit {
-                f = least;
+            // The fitting form (`fit`): the factor at which the line is as wide as the 1x line times
+            // the size (written as the fitting always wrote it: the same factor to the last bit).
+            if fit && wide > room && wide > 0.0 {
+                f *= room / wide;
             }
-            (font, f, least)
+            (font, f)
         }
     };
     let nearest = how == Letters::Original && scale.is_whole();
@@ -635,13 +634,9 @@ fn lay_line<'a>(
         let right = scale.at(lim.right);
         clip = Rect::new(clip.x, clip.y, (clip.right().min(right) - clip.x).max(0), clip.h);
         let end = |f: f64, t: &str| f64::from(x_of(f, t)) + f64::from(font.measure(t)) * f;
-        // (twice: the ink's place moves a little with the factor)
-        for _ in 0..2 {
-            let wide = f64::from(font.measure(text));
-            if end(f, text) > f64::from(right) && wide > 0.0 {
-                f = (f64::from(right - x_of(f, text)) / wide).clamp(least, f);
-            }
-        }
+        // A line that would pass its limit keeps its letters' size and is cut with "..." at the final
+        // size (the person's report of 2026-12-16: a task button's label made smaller to fit looked
+        // softer than its neighbours'; until then such a line was resampled smaller first).
         if end(f, text) > f64::from(right) {
             cut = true;
             shown = if lim.from_start {
@@ -1144,6 +1139,47 @@ mod tests {
         let clip = Rect::new(0, 0, fb.width, fb.height);
         letters_within(&mut fb, scale, Letters::Smooth, font1, px1, false, (5, 5), "a long typed search", 0xFF00_0000, false, clip, limit);
         assert!(last_inked(&fb, &blank).unwrap() < scale.at(60));
+    }
+
+    /// Every label the same kind of letters (the person's report of 2026-12-16, Vista's task buttons at
+    /// 2: one label with an em dash, cut with "...", looked softer than the plain label beside it): a label
+    /// with an em dash, with a character the stored sheet lacks, cut with "...", or ending in "...",
+    /// draws its shared first word pixel for pixel as a plain label does, at 1.5, 2 and 3.
+    #[test]
+    fn every_label_draws_its_letters_at_the_same_size() {
+        let dpi = crate::seven::Dpi::P100;
+        let font1 = dpi.letters(false);
+        let px1 = dpi.segoe_px();
+        for q in [6, 8, 12] {
+            let scale = Scale::from_quarters(q);
+            let blank = Framebuffer::new(scale.len(300), scale.len(24), 0xFF20_3040);
+            let clip = Rect::new(0, 0, blank.width, blank.height);
+            let drawn = |text: &str, right: i32| {
+                let mut fb = blank.clone();
+                let limit = Limit { right, whole: Some(text), from_start: false };
+                letters_within(&mut fb, scale, Letters::Smooth, font1, px1, false, (4, 4), text, 0xFFFF_FFFF, false, clip, limit);
+                fb
+            };
+            let plain = drawn("Test", 290);
+            // The first word's columns (before the space's pen: no later letter reaches into them).
+            let (font, _) = super::super::bar::letters_for(scale, Letters::Smooth);
+            let word = scale.at(4) + font.measure("Tes");
+            for (text, right) in [
+                ("Test \u{2014} one two three four five six", 290),
+                ("Test \u{2014} one two three four five six", 90),
+                ("Test \u{4E2D}\u{6587}", 290),
+                ("Test...", 290),
+                ("Test one two three four five six seven eight", 120),
+            ] {
+                let fb = drawn(text, right);
+                for y in 0..fb.height {
+                    for x in 0..word {
+                        assert_eq!(fb.get(x, y), plain.get(x, y), "size {scale} {text:?} at {x}, {y}");
+                    }
+                }
+                assert!(last_inked(&fb, &blank).unwrap() < scale.at(right), "{text:?} within its room");
+            }
+        }
     }
 
     /// `line_within` (the bar's clock and language letters): a line with room keeps its factor and

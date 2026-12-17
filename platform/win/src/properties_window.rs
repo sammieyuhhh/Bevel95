@@ -632,7 +632,10 @@ fn follow_bar<const OWN: bool>() {
     // at the next OK).
     let new_style = kit::with::<SheetHost<OWN>, _>(|h| h.form.props.follow_style(&in_effect)).unwrap_or(false);
     let new_look = new_style || drawn.theme.slug != bevel_core::theme::theme(era).slug;
-    let (new_colors, new_size) = (drawn.theme.depth != in_effect.colors, drawn.scale != in_effect.scale);
+    // (the size by what the window took as in effect, not by the size it is drawn at: a window too
+    // large for the screen at the size is drawn smaller, `kit::open_another`)
+    let took = kit::with::<SheetHost<OWN>, _>(|h| h.form.props.opened.scale).unwrap_or(drawn.scale);
+    let (new_colors, new_size) = (drawn.theme.depth != in_effect.colors, took != in_effect.scale);
     // Aero came or went (ticked in Settings, or the bar's size left or reached 100%): Windows 7's
     // frame and dialog look come or go with it.
     let new_frame = kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_some()).unwrap_or(false) != seven_frame().is_some();
@@ -650,6 +653,10 @@ fn follow_bar<const OWN: bool>() {
         }
         if new_size {
             p.values.scale = in_effect.scale;
+            // The size taken in from outside is the one in effect: the baseline too, so that a later
+            // Apply of something else (another look) does not take it for a size chosen here (an
+            // outside review of 2026-12-16).
+            p.opened.scale = in_effect.scale;
             p.follow_size();
         }
         follow_era(p, era);

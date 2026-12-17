@@ -162,9 +162,14 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     }
 }
 
-/// Closes the open dialog (and the dimming).
+/// Closes the open dialog (and the dimming), and 7's or Vista's Shut Down Windows with it: another
+/// dialog opening or a change of style never leaves an old Shut Down Windows open whose OK would
+/// still carry out its choice (an outside review of 2026-12-16).
 pub fn close() {
     kit::close::<DialogHost>();
+    if kit::hwnd::<crate::seven_shut_down::ShutDownHost>().is_some() {
+        crate::seven_shut_down::close();
+    }
 }
 
 /// A copy of the screen with every other pixel (counted in 1× pixels) black, shown over

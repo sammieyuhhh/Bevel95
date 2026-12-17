@@ -255,9 +255,12 @@ impl Form for ShutDownWindow {
     fn title_rows(&self) -> std::ops::Range<i32> {
         0..self.glass.top()
     }
-    /// Windows 7's Aero frame: its round corners show what is behind the window.
+    /// The frame's round corners (Aero's, or Basic's and Vista's caption) show what is behind.
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
-        if self.glass.basic { Vec::new() } else { crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, self.l.size.0, self.l.size.1) }
+        aero_controls::corner_cuts(&self.glass, self.l.size.0, self.l.size.1)
+    }
+    fn frame_glass(&self) -> Option<&aero_controls::Glass> {
+        Some(&self.glass)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
         match part {
@@ -279,6 +282,16 @@ impl Form for ShutDownWindow {
     }
     fn enabled(&self, _: Part) -> bool {
         true
+    }
+    fn list_is_open(&self) -> bool {
+        self.open
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if take {
+            self.chosen = self.hover;
+        }
+        self.hover = self.chosen;
+        self.open = false;
     }
     fn focus(&self) -> Part {
         self.focus
@@ -369,7 +382,9 @@ impl ShutDownWindow {
             // The box's focus: its dots invert what is under them (measured: F2F2F2 under 0D0D0D),
             // 3 in, ending 20 left of the box's right edge (Vista's the same: 77, 141, 247 x 15).
             let r = Rect::new(list.x + 3, list.y + 3, list.w - 23, list.h - 6);
-            for y in r.y..r.bottom() {
+            // (above size 1 drawn again at the final size with one-pixel dots: `kit_letters`)
+            let noted = crate::kit_letters::note_focus(fb, r, 0x00FF_FFFF);
+            for y in (r.y..r.bottom()).filter(|_| !noted) {
                 for x in r.x..r.right() {
                     let edge = y == r.y || y == r.bottom() - 1 || x == r.x || x == r.right() - 1;
                     if edge && (x - r.x + y - r.y) % 2 == 1 {
@@ -603,6 +618,145 @@ mod tests {
         w.paint(&mut fb, &crate::theme::VISTA_DIALOGS, &fonts);
         // The banner fills the client's top from its first row.
         assert_ne!(fb.get(8, 28), FACE);
+    }
+
+    /// Every look of the window the outside review of 2026-12-16 tried: 7 (Aero, Basic) and
+    /// Vista, with Hibernate listed and not, laid out as the host lays it.
+    fn every_window(choice: Choice) -> Vec<ShutDownWindow> {
+        let mut all = Vec::new();
+        for vista in [false, true] {
+            for basic in [false, true] {
+                for hibernate in [false, true] {
+                    let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF40_6080), at: (0, 0), screen: (1024, 768), basic, active: true, vista };
+                    let mut w = ShutDownWindow::new(choice, glass, hibernate);
+                    let fonts = Fonts { regular: crate::text::tahoma_cleartype(false), bold: crate::text::tahoma_cleartype(true) };
+                    w.layout(&fonts);
+                    all.push(w);
+                }
+            }
+        }
+        all
+    }
+
+    fn carried_out(effects: &[Effect<Part>]) -> Vec<Part> {
+        effects.iter().filter_map(|e| if let Effect::Activate(p) = e { Some(*p) } else { None }).collect()
+    }
+
+    /// The review's first path: F4, Up, Tab, Space. Tab now takes the highlighted entry and closes
+    /// the list before the focus moves to OK; Space then carries out OK with the entry shown, never
+    /// with the old one under a list still open. Shift+Tab the same. Only the effects are looked at:
+    /// nothing here reaches a power action.
+    #[test]
+    fn tab_takes_the_open_lists_entry_before_ok_can_be_pressed() {
+        use crate::kit::Controller;
+        for back in [false, true] {
+            for mut w in every_window(Choice::ShutDown) {
+                let mut c = Controller::default();
+                let none = Mods::default();
+                assert!(c.key(&mut w, Key::F4, none).is_empty());
+                assert!(c.key(&mut w, Key::Up, none).is_empty());
+                assert!(w.is_open());
+                let highlighted = w.entries()[w.hover].0;
+                assert_ne!(highlighted, Choice::ShutDown);
+                assert!(carried_out(&c.key(&mut w, Key::Tab, Mods { shift: back, ctrl: false })).is_empty());
+                assert!(!w.is_open(), "Tab closed the list");
+                assert_eq!(w.choice(), highlighted, "Tab took the highlighted entry");
+                if !back {
+                    assert_eq!(w.focus(), Part::Ok);
+                    // OK now carries out what the box shows.
+                    assert_eq!(carried_out(&c.key(&mut w, Key::Space, none)), [Part::Ok]);
+                    assert_eq!(w.choice(), highlighted);
+                }
+            }
+        }
+    }
+
+    /// No key and no press carries out a button while the list is open: Space, Enter (it takes the
+    /// entry), Esc (it closes the list as it was), Alt+H, a press on OK beneath the list.
+    #[test]
+    fn nothing_is_carried_out_while_the_list_is_open() {
+        use crate::kit::Controller;
+        for mut w in every_window(Choice::Restart) {
+            let mut c = Controller::default();
+            let none = Mods::default();
+            for key in [Key::Space, Key::Enter, Key::Escape] {
+                c.key(&mut w, Key::F4, none);
+                c.key(&mut w, Key::Down, none);
+                assert!(w.is_open());
+                assert!(carried_out(&c.key(&mut w, key, none)).is_empty(), "{key:?}");
+                if key != Key::Space {
+                    assert!(!w.is_open(), "{key:?} closes the list");
+                }
+                if key == Key::Escape {
+                    assert_eq!(w.choice(), Choice::Restart, "Esc keeps the choice");
+                }
+                c.key(&mut w, Key::Escape, none);
+                w.chosen = w.entries().iter().position(|e| e.0 == Choice::Restart).unwrap();
+                w.hover = w.chosen;
+            }
+            c.key(&mut w, Key::F4, none);
+            assert!(carried_out(&c.access(&mut w, 'h')).is_empty(), "Alt+H only closes the list");
+            assert!(!w.is_open());
+            c.key(&mut w, Key::F4, none);
+            let ok = w.rect(Part::Ok).unwrap();
+            let effects = [c.mouse_down(&mut w, ok.x + 5, ok.y + 5), c.mouse_up(&mut w, ok.x + 5, ok.y + 5)].concat();
+            assert!(carried_out(&effects).is_empty(), "{effects:?}");
+            assert!(!w.is_open(), "the press only closed the list (or took the row over OK)");
+            // Closed, Esc is Cancel and a click on OK is OK, as ever.
+            assert_eq!(carried_out(&c.key(&mut w, Key::Escape, none)), [Part::Cancel]);
+            let effects = [c.mouse_down(&mut w, ok.x + 5, ok.y + 5), c.mouse_up(&mut w, ok.x + 5, ok.y + 5)].concat();
+            assert_eq!(carried_out(&effects), [Part::Ok]);
+        }
+    }
+
+    /// The review's second path: with Restart chosen and the list open, a double-click on its last
+    /// row. The first press chooses the row and closes the list; the double-click's second press is
+    /// the list's too and never reaches OK beneath it.
+    #[test]
+    fn a_double_click_on_a_row_never_presses_ok_beneath_it() {
+        use crate::kit::Controller;
+        for mut w in every_window(Choice::Restart) {
+            let mut c = Controller::default();
+            let list = w.rect(Part::List).unwrap();
+            c.mouse_down(&mut w, list.x + 5, list.y + 5);
+            c.mouse_up(&mut w, list.x + 5, list.y + 5);
+            assert!(w.is_open());
+            let last = w.entries().len() - 1;
+            let r = w.rect(Part::Row(last)).unwrap();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            let mut effects = c.mouse_down(&mut w, x, y);
+            effects.extend(c.mouse_up(&mut w, x, y));
+            assert_eq!(w.choice(), Choice::ShutDown, "the first press chose the row");
+            assert!(!w.is_open());
+            effects.extend(c.double_click(&mut w, x, y));
+            effects.extend(c.mouse_up(&mut w, x, y));
+            assert!(carried_out(&effects).is_empty(), "{effects:?}");
+            // A real double-click elsewhere later is an ordinary press again (OK carried out).
+            let ok = w.rect(Part::Ok).unwrap();
+            c.mouse_down(&mut w, ok.x + 5, ok.y + 5);
+            c.mouse_up(&mut w, ok.x + 5, ok.y + 5);
+            let again = [c.double_click(&mut w, ok.x + 5, ok.y + 5), c.mouse_up(&mut w, ok.x + 5, ok.y + 5)].concat();
+            assert_eq!(carried_out(&again), [Part::Ok]);
+        }
+    }
+
+    /// Enter held down: its first press takes the open list's entry; its repeats do nothing; a new
+    /// press carries out OK.
+    #[test]
+    fn a_held_enter_that_took_an_entry_needs_a_new_press() {
+        use crate::kit::Controller;
+        for mut w in every_window(Choice::ShutDown) {
+            let mut c = Controller::default();
+            let none = Mods::default();
+            c.key(&mut w, Key::F4, none);
+            c.key(&mut w, Key::Up, none);
+            assert!(carried_out(&c.key_with_repeat(&mut w, Key::Enter, none, false)).is_empty());
+            assert!(!w.is_open());
+            for _ in 0..5 {
+                assert!(carried_out(&c.key_with_repeat(&mut w, Key::Enter, none, true)).is_empty());
+            }
+            assert_eq!(carried_out(&c.key_with_repeat(&mut w, Key::Enter, none, false)), [Part::Ok]);
+        }
     }
 
     /// The window paints whole under Aero and Basic, open and closed.
