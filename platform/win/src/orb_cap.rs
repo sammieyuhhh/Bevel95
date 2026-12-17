@@ -47,6 +47,9 @@ static WINDOW: AtomicUsize = AtomicUsize::new(0);
 struct Shown {
     at: Rect,
     state: i32,
+    /// Drawn from the orb's master (`vista4::bar::cap`), else the 1x rows enlarged: a switch of the
+    /// way shows anew even at the same place and state (the delivery's note).
+    sharp: bool,
 }
 
 thread_local! {
@@ -80,7 +83,7 @@ fn wanted() -> Option<Shown> {
         let state = app.orb_cap_state()?;
         let scale = app.bar_scale();
         let (w, h) = (scale.len(bevel_core::vista::ORB_W), scale.len(bevel_core::vista::ORB_TOP_H));
-        Some(Shown { at: Rect::new(rc.left, rc.top - h, w, h), state })
+        Some(Shown { at: Rect::new(rc.left, rc.top - h, w, h), state, sharp: app.vista_upscaled_now() })
     })
     .flatten()
 }
@@ -105,13 +108,25 @@ pub fn sync() {
         return;
     };
     let scale = crate::bar::with_app(|app| app.bar_scale()).unwrap_or_default();
-    let paint = |back: u32| {
-        let mut fb = Framebuffer::new(bevel_core::vista::ORB_W, bevel_core::vista::ORB_TOP_H, back);
-        bevel_core::vista::paint_orb_top(&mut fb, s.state);
-        scale.enlarge(&fb)
+    let (black, coverage) = if s.sharp {
+        // The top rows of the very sample the bar shows the rest of (`vista4::bar`): the two
+        // windows meet without a seam. Premultiplied: over black its colours, its alpha the share.
+        let cap = bevel_core::vista4::bar::cap(s.state, scale);
+        let mut black = Framebuffer::new(cap.w, cap.h, 0xFF00_0000);
+        for (d, &p) in black.pixels.iter_mut().zip(&cap.px) {
+            *d = 0xFF00_0000 | (p & 0x00FF_FFFF);
+        }
+        (black, cap.px.iter().map(|p| (p >> 24) as u8).collect())
+    } else {
+        let paint = |back: u32| {
+            let mut fb = Framebuffer::new(bevel_core::vista::ORB_W, bevel_core::vista::ORB_TOP_H, back);
+            bevel_core::vista::paint_orb_top(&mut fb, s.state);
+            scale.enlarge(&fb)
+        };
+        let (black, white) = (paint(0xFF00_0000), paint(0xFFFF_FFFF));
+        let coverage = bevel_core::fb::coverage(&black, &white);
+        (black, coverage)
     };
-    let (black, white) = (paint(0xFF00_0000), paint(0xFFFF_FFFF));
-    let coverage = bevel_core::fb::coverage(&black, &white);
     let at = Rect::new(s.at.x, s.at.y, black.width, black.height);
     if !crate::layered::present(window, at, &black, &coverage) {
         NOW.with(|n| *n.borrow_mut() = None);

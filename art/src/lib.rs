@@ -39,12 +39,14 @@ mod paint_cursors;
 mod pointers;
 mod quick_launch;
 mod seven;
+mod seven4;
 pub mod seven_theme;
 mod start;
 mod system_pointers;
 mod taskbar;
 mod tray;
 mod vista;
+mod vista4;
 mod web;
 mod win31;
 mod winhelp;
@@ -161,7 +163,9 @@ const GROUPS: &[&[Entry]] = &[
     xp_kinds::ENTRIES,
     xp_window::ENTRIES,
     seven::ENTRIES,
+    seven4::ENTRIES,
     vista::ENTRIES,
+    vista4::ENTRIES,
     win31::ENTRIES,
 ];
 
@@ -197,7 +201,11 @@ pub const IN_FILE: &[&str] = &[
     "xp/",
     "xp4/",
     "seven/",
+    // The 7 style's masters above size 1 (2026-12-15).
+    "seven4/",
     "vista/",
+    // The Vista style's masters above size 1 (2026-12-15).
+    "vista4/",
     // The letters of every face and size but the classic looks' own (`IN_EVERY_PROGRAM`).
     "letters/",
     // The classic wallpapers (the classic desktop and Paint's Set As Wallpaper).

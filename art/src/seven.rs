@@ -10,7 +10,8 @@
 //!   picture stands only on a background the capture shows: the bar's fade and end zone, the orb's
 //!   states, Show desktop's and the hidden-icons arrow's states, the Start menu's search box and
 //!   its magnifier (since brief 119 everything else of the menu is the theme's and explorer.exe's
-//!   own pictures, at every scale).
+//!   own pictures). Since 2026-12-15 only the 96 DPI pictures stay (and the few larger ones the
+//!   sharp drawing or the final-size icons read): every size is the 100% layout times the size.
 //!
 //! The cutting tool is `core/tests/seven_pc.rs` (`cut_seven_art`); the private list of where each
 //! one came from is `private/art-inventory.md`. Until brief 116 a first pass from published
@@ -65,16 +66,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // 24x120: the button with the arrow that shows the hidden notification icons, on the end zone,
     // 40 rows each: normal, under the pointer, pressed.
     seven("seven/tray-arrow-button", include_bytes!("../assets/seven/tray-arrow-button.rgba")),
-    // The orb at 125%, 150% and 200% (explorer.exe's bitmaps 6806, 6807, 6808: 66, 81 and 106
-    // square, 3 states each: normal, under the pointer, pressed), premultiplied when cut (each
-    // colour times its alpha, rounded), laid over the bar's end zone overhanging it.
-    seven("seven/orb-125-pm", include_bytes!("../assets/seven/orb-125-pm.rgba")),
-    seven("seven/orb-150-pm", include_bytes!("../assets/seven/orb-150-pm.rgba")),
-    seven("seven/orb-200-pm", include_bytes!("../assets/seven/orb-200-pm.rgba")),
-    // The hidden-icons arrow at 120 and 144 DPI (TrayNotifyHoriz::Button, pictures 1063 25x72 and
-    // 1064 29x84, 3 states each: normal, under the pointer, pressed), premultiplied as stored.
-    seven("seven/tray-arrow-120-pm", include_bytes!("../assets/seven/tray-arrow-120-pm.rgba")),
-    seven("seven/tray-arrow-144-pm", include_bytes!("../assets/seven/tray-arrow-144-pm.rgba")),
+    // (The orb at 125, 150 and 200% and the hidden-icons arrow at 120 and 144 DPI went with
+    // Windows 7's per-size layouts on 2026-12-15: every size is the 100% layout times the size.)
     // 17x80: the page arrows of a full bar (up in rows 0..19, down in 20..39; the fade's last 17
     // columns before the zone behind them), 40 rows each: normal, under the pointer (both light).
     seven("seven/page-arrows", include_bytes!("../assets/seven/page-arrows.rgba")),
@@ -93,7 +86,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // see-through share; Windows draws it in code; under the pointer and pressed captured at
     // 100% before Aero Peek starts, matched within 2 levels on both).
     seven("seven/aero-show-desktop-pm", include_bytes!("../assets/seven/aero-show-desktop-pm.rgba")),
-    // 54x162 premultiplied (explorer.exe's bitmap 6805, the set whose 125..200% bitmaps are above):
+    // 54x162 premultiplied (explorer.exe's bitmap 6805, the set of the 125..200% bitmaps 6806..6808):
     // the orb at 100% over the glass, 3 states of 54 (normal, under the pointer, pressed), 7 rows
     // above the bar (found over the captures).
     seven("seven/orb-100-pm", include_bytes!("../assets/seven/orb-100-pm.rgba")),
@@ -105,17 +98,13 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // aero.msstyles' STREAM 971 (the DWM atlas, 1357x780) at DWMWindow part 40's rectangle
     // (555, 0, 1357, 604); every pixel of it is a grey (red = green = blue), kept once.
     seven("seven/glass-reflection", include_bytes!("../assets/seven/glass-reflection.ga")),
-    // 79x80, four bytes a pixel, one file per DPI (96, 120, 144, 168, 192): DWM's frame and shadow
+    // 79x80, four bytes a pixel, at 96 DPI (those at 120..192 went on 2026-12-15): DWM's frame and shadow
     // round an active captionless window with a sizing border (Windows 7's flyouts), measured over
     // black and white on Windows 7 Ultimate SP1 (2026-12-09) as a nine-grid (margins 13, 12, 17,
     // 19 round the window's corner squares of 24): per pixel the background's share, the glass's,
     // a colour added (0..255), and a flag byte (128: the reflection lies over it; 0..127: its
     // share of the white glow, in 127ths).
     seven("seven/dwm-frame-96", include_bytes!("../assets/seven/dwm-frame-96.bin")),
-    seven("seven/dwm-frame-120", include_bytes!("../assets/seven/dwm-frame-120.bin")),
-    seven("seven/dwm-frame-144", include_bytes!("../assets/seven/dwm-frame-144.bin")),
-    seven("seven/dwm-frame-168", include_bytes!("../assets/seven/dwm-frame-168.bin")),
-    seven("seven/dwm-frame-192", include_bytes!("../assets/seven/dwm-frame-192.bin")),
     // 228x175 alphas: the glow of a frame's top corners, aero.msstyles' DWM atlas, DWMWindow part
     // 34's first picture.
     seven("seven/dwm-glow-34", include_bytes!("../assets/seven/dwm-glow-34.a")),
@@ -173,40 +162,27 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/menu-shutdown-787-pm", include_bytes!("../assets/seven/menu-shutdown-787-pm.rgba")),
     // 23x72 (part 23, 767): its arrow part, 3 states of 24, margins 1, 4, 4, 4.
     seven("seven/menu-shutdown-arrow-767-pm", include_bytes!("../assets/seven/menu-shutdown-arrow-767-pm.rgba")),
-    // The arrow part's glyph at 96, 120 and 144 DPI (768 6x27, 789 7x33, 790 8x39; 3 states each).
+    // The arrow part's glyph at 96 DPI (768 6x27; 3 states).
     seven("seven/menu-shutdown-glyph-96-pm", include_bytes!("../assets/seven/menu-shutdown-glyph-96-pm.rgba")),
-    seven("seven/menu-shutdown-glyph-120-pm", include_bytes!("../assets/seven/menu-shutdown-glyph-120-pm.rgba")),
-    seven("seven/menu-shutdown-glyph-144-pm", include_bytes!("../assets/seven/menu-shutdown-glyph-144-pm.rgba")),
-    // All Programs' arrow at 96, 120 and 144 DPI (part 4: 757 18x18, 758 23x23, 773 29x29).
+    // All Programs' arrow at 96 DPI (part 4: 757 18x18).
     seven("seven/menu-all-programs-arrow-96-pm", include_bytes!("../assets/seven/menu-all-programs-arrow-96-pm.rgba")),
-    seven("seven/menu-all-programs-arrow-120-pm", include_bytes!("../assets/seven/menu-all-programs-arrow-120-pm.rgba")),
-    seven("seven/menu-all-programs-arrow-144-pm", include_bytes!("../assets/seven/menu-all-programs-arrow-144-pm.rgba")),
-    // A program row's submenu arrow at 96 and 120 DPI (part 5: 775 4x7, 776 5x9).
+    // A program row's submenu arrow at 96 DPI (part 5: 775 4x7).
     seven("seven/menu-submenu-arrow-96-pm", include_bytes!("../assets/seven/menu-submenu-arrow-96-pm.rgba")),
-    seven("seven/menu-submenu-arrow-120-pm", include_bytes!("../assets/seven/menu-submenu-arrow-120-pm.rgba")),
-    // The user tile's frame (explorer.exe's bitmaps 7013..7016: 64, 80, 96, 128 square),
-    // premultiplied when cut; the user's picture shows through its middle.
+    // The user tile's frame (explorer.exe's bitmap 7013: 64 square), premultiplied when cut; the
+    // user's picture shows through its middle.
     seven("seven/menu-tile-64-pm", include_bytes!("../assets/seven/menu-tile-64-pm.rgba")),
-    seven("seven/menu-tile-80-pm", include_bytes!("../assets/seven/menu-tile-80-pm.rgba")),
-    seven("seven/menu-tile-96-pm", include_bytes!("../assets/seven/menu-tile-96-pm.rgba")),
-    seven("seven/menu-tile-128-pm", include_bytes!("../assets/seven/menu-tile-128-pm.rgba")),
-    // The stock user picture of the owner's PC (user.bmp, the flower) at the tile's four sizes,
-    // 48, 60, 72 and 96 square, shrunk by GDI+'s HighQualityBilinear (the nearest to the captures:
-    // `private/probes/win7-pc/user-picture.ps1`), opaque.
+    // The stock user picture of the Reference PC (user.bmp, the flower) at 48 square (the tile's
+    // 100%) and 96 (the sharp tile's master), shrunk by GDI+'s HighQualityBilinear (the nearest to
+    // the captures: `private/probes/win7-pc/user-picture.ps1`), opaque.
     seven("seven/menu-user-picture-48", include_bytes!("../assets/seven/menu-user-picture-48.rgba")),
-    seven("seven/menu-user-picture-60", include_bytes!("../assets/seven/menu-user-picture-60.rgba")),
-    seven("seven/menu-user-picture-72", include_bytes!("../assets/seven/menu-user-picture-72.rgba")),
     seven("seven/menu-user-picture-96", include_bytes!("../assets/seven/menu-user-picture-96.rgba")),
-    // The search box's magnifier at 96, 120 and 144 DPI (15, 18, 21 square, on the box's white; cuts).
+    // The search box's magnifier at 96 DPI (15 square, on the box's white; a cut).
     seven("seven/menu-search-glass-4", include_bytes!("../assets/seven/menu-search-glass-4.rgba")),
-    seven("seven/menu-search-glass-5", include_bytes!("../assets/seven/menu-search-glass-5.rgba")),
-    seven("seven/menu-search-glass-6", include_bytes!("../assets/seven/menu-search-glass-6.rgba")),
     // What the Start menu opens and the bar's other menus (brief 120, step 3; `cut_seven_more_art`),
-    // the theme's own, premultiplied as stored.
-    // Back's arrow at 96, 120 and 144 DPI (StartPanelPriv part 21: 759 18x18, 760 23x23, 774 29x29).
+    // the theme's own, premultiplied as stored. (Every picture at 120 DPI and above here went on
+    // 2026-12-15 with Windows 7's per-size layouts.)
+    // Back's arrow at 96 DPI (StartPanelPriv part 21: 759 18x18).
     seven("seven/menu-back-arrow-96-pm", include_bytes!("../assets/seven/menu-back-arrow-96-pm.rgba")),
-    seven("seven/menu-back-arrow-120-pm", include_bytes!("../assets/seven/menu-back-arrow-120-pm.rgba")),
-    seven("seven/menu-back-arrow-144-pm", include_bytes!("../assets/seven/menu-back-arrow-144-pm.rgba")),
     // 7x74 (StartMenuHover::TreeView part 1, 603): an All Programs row under the pointer, one
     // picture, margins 3.
     seven("seven/menu-list-hot-603-pm", include_bytes!("../assets/seven/menu-list-hot-603-pm.rgba")),
@@ -221,6 +197,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/menu-search-band-784-pm", include_bytes!("../assets/seven/menu-search-band-784-pm.rgba")),
     seven("seven/menu-search-band-814-pm", include_bytes!("../assets/seven/menu-search-band-814-pm.rgba")),
     seven("seven/menu-search-selected-601-pm", include_bytes!("../assets/seven/menu-search-selected-601-pm.rgba")),
+    // Shut down's arrow glyph while the menu searches, at 96 DPI (StartPanelPriv part 24: 792 6x27,
+    // dark 404040, 3 states; part 24's arrow 791 is 767 byte for byte; `cut_seven_search_shut_down_glyph`).
+    seven("seven/menu-search-shutdown-glyph-96-pm", include_bytes!("../assets/seven/menu-search-shutdown-glyph-96-pm.rgba")),
     // Cuts from the VM's captures at 96 DPI: 15x15 opaque, the search box's clear button (its X on
     // the box's white) where the magnifier stands; 16x18 premultiplied, "See more results"'
     // magnifier (its alpha solved from the capture over white and over 601: 95% of the pixels
@@ -228,27 +207,22 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/menu-search-clear-4", include_bytes!("../assets/seven/menu-search-clear-4.rgba")),
     seven("seven/menu-search-more-pm", include_bytes!("../assets/seven/menu-search-more-pm.rgba")),
     // The scroll bar (ScrollBar): 717 17x340, the arrow buttons' faces, 20 states of 17, margins 8;
-    // 718, 719, 720: their glyphs, 13, 16 and 20 square, 20 states; 728 14x5, the vertical track,
-    // 5 states of 1, margins 10, 3; 733 17x110, the vertical thumb, 5 states of 22, margins 8, 8,
-    // 5, 5; 724, 725, 726: its gripper at 96, 120 and 144 DPI (9x10, 11x12, 14x16; 5 states).
+    // 718: their glyphs, 13 square, 20 states; 728 14x5, the vertical track, 5 states of 1, margins
+    // 10, 3; 733 17x110, the vertical thumb, 5 states of 22, margins 8, 8, 5, 5; 724: its gripper at
+    // 96 DPI (9x10; 5 states).
     seven("seven/scroll-button-717-pm", include_bytes!("../assets/seven/scroll-button-717-pm.rgba")),
     seven("seven/scroll-glyph-13-pm", include_bytes!("../assets/seven/scroll-glyph-13-pm.rgba")),
-    seven("seven/scroll-glyph-16-pm", include_bytes!("../assets/seven/scroll-glyph-16-pm.rgba")),
-    seven("seven/scroll-glyph-20-pm", include_bytes!("../assets/seven/scroll-glyph-20-pm.rgba")),
     seven("seven/scroll-track-728-pm", include_bytes!("../assets/seven/scroll-track-728-pm.rgba")),
     seven("seven/scroll-thumb-733-pm", include_bytes!("../assets/seven/scroll-thumb-733-pm.rgba")),
     seven("seven/scroll-gripper-96-pm", include_bytes!("../assets/seven/scroll-gripper-96-pm.rgba")),
-    seven("seven/scroll-gripper-120-pm", include_bytes!("../assets/seven/scroll-gripper-120-pm.rgba")),
-    seven("seven/scroll-gripper-144-pm", include_bytes!("../assets/seven/scroll-gripper-144-pm.rgba")),
     // Windows' own popup menus (Menu): 974 1x1 the background; 975 3x3 the border, margins 1;
-    // 976 16x64 and 977 18x72 the check at 96 and 120 DPI, 4 states; 978 7x21 the check's
+    // 976 16x64 the check at 96 DPI, 4 states; 978 7x21 the check's
     // background, 3 states, margins 3; 979 3x1 the gutter, margins 0, 2; 980 7x84 an entry, 4
     // states of 21 (2: under the pointer), margins 3; 981 1x6 the separator, margins 0, 0, 3, 1;
     // 982 9x18 the submenu arrow, 2 states.
     seven("seven/popup-background-974-pm", include_bytes!("../assets/seven/popup-background-974-pm.rgba")),
     seven("seven/popup-border-975-pm", include_bytes!("../assets/seven/popup-border-975-pm.rgba")),
     seven("seven/popup-check-96-pm", include_bytes!("../assets/seven/popup-check-96-pm.rgba")),
-    seven("seven/popup-check-120-pm", include_bytes!("../assets/seven/popup-check-120-pm.rgba")),
     seven("seven/popup-check-back-978-pm", include_bytes!("../assets/seven/popup-check-back-978-pm.rgba")),
     seven("seven/popup-gutter-979-pm", include_bytes!("../assets/seven/popup-gutter-979-pm.rgba")),
     seven("seven/popup-item-980-pm", include_bytes!("../assets/seven/popup-item-980-pm.rgba")),
@@ -270,16 +244,13 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // aero.msstyles; `core::seven::preview`), premultiplied as stored: 1032 13x169 (part 1), the
     // frame over the glass, margins 6, 6, 39, 6; 1033 56x65 (part 2), its shadow, margins 20, 24,
     // 20, 24; 1035 6x6 (part 5), a picture's border, margins 2, 3, 2, 3; 966 13x104 (part 12), the
-    // close button, 8 states of 13, margins 2, 2, 5, 7; its cross at 96, 120, 144 and 192 DPI
-    // (1040 8x64, 1041 10x80, 1042 12x96, 1043 16x128; 8 states). A window's entry is 1034 above.
+    // close button, 8 states of 13, margins 2, 2, 5, 7; its cross at 96 DPI (1040 8x64; 8 states).
+    // A window's entry is 1034 above.
     seven("seven/preview-frame-1032-pm", include_bytes!("../assets/seven/preview-frame-1032-pm.rgba")),
     seven("seven/preview-shadow-1033-pm", include_bytes!("../assets/seven/preview-shadow-1033-pm.rgba")),
     seven("seven/preview-border-1035-pm", include_bytes!("../assets/seven/preview-border-1035-pm.rgba")),
     seven("seven/preview-close-966-pm", include_bytes!("../assets/seven/preview-close-966-pm.rgba")),
     seven("seven/preview-close-glyph-96-pm", include_bytes!("../assets/seven/preview-close-glyph-96-pm.rgba")),
-    seven("seven/preview-close-glyph-120-pm", include_bytes!("../assets/seven/preview-close-glyph-120-pm.rgba")),
-    seven("seven/preview-close-glyph-144-pm", include_bytes!("../assets/seven/preview-close-glyph-144-pm.rgba")),
-    seven("seven/preview-close-glyph-192-pm", include_bytes!("../assets/seven/preview-close-glyph-192-pm.rgba")),
     // 9x92 (SearchBox part 1, 864): the Start menu's search box with its light ring, 4 states of 23
     // (the fourth: the box with the caret, as the menu opens), margins 3, 5, 5, 5 (brief 120, step 5).
     seven("seven/menu-search-box-864-pm", include_bytes!("../assets/seven/menu-search-box-864-pm.rgba")),
@@ -370,48 +341,28 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/icon-media-player-48", include_bytes!("../assets/seven/icon-media-player-48.rgba")),
     // The volume flyout (SndVol.exe -f, `core::seven::volume`): the slider's thumb (TrackBar part 8,
     // 917/918/919: its focused, hot and normal states, shrunk to the thumb's size as Windows 7 drew
-    // it, premultiplied), the wedge and ticks beside the slider (cut from the contributor's VM's captures at 96,
-    // 120, 144, 168 and 192 DPI), the device's picture (mmres.dll 3010) and the mute button's
-    // (SndVol.exe 110, 111) at each scale's size, straight (the sizes Windows 7 shrank: from its
-    // captures over the white face), and the device's and mute buttons' hot and pressed boxes
-    // (cut from the captures, the picture taken out).
+    // it, premultiplied), the wedge and ticks beside the slider (cut from the contributor's VM's
+    // capture at 96 DPI), the device's picture (mmres.dll 3010: 32 at 100%, and 40 to 64 for the
+    // sharp flyout's device, `core::seven4::volume`) and the mute button's (SndVol.exe 110, 111)
+    // at 100%, straight (the sizes Windows 7 shrank: from its captures over the white face), and
+    // the device's and mute buttons' hot and pressed boxes (cut from the captures, the picture
+    // taken out). (The other scales' went on 2026-12-15 with Windows 7's per-size layouts.)
     seven("seven/vol-thumb-96-pm", include_bytes!("../assets/seven/vol-thumb-96-pm.rgba")),
-    seven("seven/vol-thumb-120-pm", include_bytes!("../assets/seven/vol-thumb-120-pm.rgba")),
-    seven("seven/vol-thumb-144-pm", include_bytes!("../assets/seven/vol-thumb-144-pm.rgba")),
     seven("seven/vol-wedge-96", include_bytes!("../assets/seven/vol-wedge-96.rgba")),
-    seven("seven/vol-wedge-120", include_bytes!("../assets/seven/vol-wedge-120.rgba")),
-    seven("seven/vol-wedge-144", include_bytes!("../assets/seven/vol-wedge-144.rgba")),
-    seven("seven/vol-wedge-168", include_bytes!("../assets/seven/vol-wedge-168.rgba")),
-    seven("seven/vol-wedge-192", include_bytes!("../assets/seven/vol-wedge-192.rgba")),
     seven("seven/vol-device-32", include_bytes!("../assets/seven/vol-device-32.rgba")),
     seven("seven/vol-device-40", include_bytes!("../assets/seven/vol-device-40.rgba")),
     seven("seven/vol-device-48", include_bytes!("../assets/seven/vol-device-48.rgba")),
     seven("seven/vol-device-56", include_bytes!("../assets/seven/vol-device-56.rgba")),
     seven("seven/vol-device-64", include_bytes!("../assets/seven/vol-device-64.rgba")),
     seven("seven/vol-speaker-16", include_bytes!("../assets/seven/vol-speaker-16.rgba")),
-    seven("seven/vol-speaker-20", include_bytes!("../assets/seven/vol-speaker-20.rgba")),
-    seven("seven/vol-speaker-24", include_bytes!("../assets/seven/vol-speaker-24.rgba")),
-    seven("seven/vol-speaker-28", include_bytes!("../assets/seven/vol-speaker-28.rgba")),
-    seven("seven/vol-speaker-32", include_bytes!("../assets/seven/vol-speaker-32.rgba")),
     seven("seven/vol-muted-16", include_bytes!("../assets/seven/vol-muted-16.rgba")),
-    seven("seven/vol-muted-20", include_bytes!("../assets/seven/vol-muted-20.rgba")),
-    seven("seven/vol-muted-24", include_bytes!("../assets/seven/vol-muted-24.rgba")),
-    seven("seven/vol-muted-28", include_bytes!("../assets/seven/vol-muted-28.rgba")),
-    seven("seven/vol-muted-32", include_bytes!("../assets/seven/vol-muted-32.rgba")),
     seven("seven/vol-device-box-96", include_bytes!("../assets/seven/vol-device-box-96.rgba")),
-    seven("seven/vol-device-box-120", include_bytes!("../assets/seven/vol-device-box-120.rgba")),
-    seven("seven/vol-device-box-144", include_bytes!("../assets/seven/vol-device-box-144.rgba")),
-    seven("seven/vol-device-box-168", include_bytes!("../assets/seven/vol-device-box-168.rgba")),
-    seven("seven/vol-device-box-192", include_bytes!("../assets/seven/vol-device-box-192.rgba")),
     seven("seven/vol-mute-box-96", include_bytes!("../assets/seven/vol-mute-box-96.rgba")),
-    seven("seven/vol-mute-box-120", include_bytes!("../assets/seven/vol-mute-box-120.rgba")),
-    seven("seven/vol-mute-box-144", include_bytes!("../assets/seven/vol-mute-box-144.rgba")),
-    seven("seven/vol-mute-box-168", include_bytes!("../assets/seven/vol-mute-box-168.rgba")),
-    seven("seven/vol-mute-box-192", include_bytes!("../assets/seven/vol-mute-box-192.rgba")),
     // The network flyout (VAN.dll, `core::seven::network`): the network's category (pnidui.dll 2400 home,
-    // 2402 work, 2401 public, 2407 unidentified; 32 at 96 DPI, 48 above), the refresh icon (VAN.dll 6; 28 is
-    // Windows' shrink, cut from the contributor's VM's capture) and the refresh button under the pointer and pressed, icon
-    // included (hot rows then pressed rows, opaque), cut from the contributor's VM's captures.
+    // 2402 work, 2401 public, 2407 unidentified; 32 at 96 DPI, 48 for the sharp flyout), the refresh
+    // icon (VAN.dll 6, 16) and the refresh button under the pointer and pressed, icon included (hot
+    // rows then pressed rows, opaque), cut from the contributor's VM's capture at 96 DPI. (The
+    // other scales' went on 2026-12-15.)
     seven("seven/net-home-32", include_bytes!("../assets/seven/net-home-32.rgba")),
     seven("seven/net-home-48", include_bytes!("../assets/seven/net-home-48.rgba")),
     seven("seven/net-work-32", include_bytes!("../assets/seven/net-work-32.rgba")),
@@ -421,74 +372,31 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/net-unidentified-32", include_bytes!("../assets/seven/net-unidentified-32.rgba")),
     seven("seven/net-unidentified-48", include_bytes!("../assets/seven/net-unidentified-48.rgba")),
     seven("seven/net-refresh-16", include_bytes!("../assets/seven/net-refresh-16.rgba")),
-    seven("seven/net-refresh-20", include_bytes!("../assets/seven/net-refresh-20.rgba")),
-    seven("seven/net-refresh-24", include_bytes!("../assets/seven/net-refresh-24.rgba")),
-    seven("seven/net-refresh-28", include_bytes!("../assets/seven/net-refresh-28.rgba")),
-    seven("seven/net-refresh-32", include_bytes!("../assets/seven/net-refresh-32.rgba")),
     seven("seven/net-refresh-box-96", include_bytes!("../assets/seven/net-refresh-box-96.rgba")),
-    seven("seven/net-refresh-box-120", include_bytes!("../assets/seven/net-refresh-box-120.rgba")),
-    seven("seven/net-refresh-box-144", include_bytes!("../assets/seven/net-refresh-box-144.rgba")),
-    seven("seven/net-refresh-box-168", include_bytes!("../assets/seven/net-refresh-box-168.rgba")),
-    seven("seven/net-refresh-box-192", include_bytes!("../assets/seven/net-refresh-box-192.rgba")),
     // The network flyout's Wi-Fi list (`core::seven::network`), drawn by the contributor's Windows 7 VM itself: Explorer::LISTVIEW
     // part 1 (hot, selected, selected and hot; 7x74 at every DPI), LISTVIEW 9 (the expando, expanded), Button 3 (the
     // check box: unchecked and checked, each normal, hot, pressed) and Button 1 (hot, pressed, default; at the Connect
-    // button's size), and WlanMM.dll's signal pictures (3132 + bars, secured; 3142 + bars, open) at 24, 32 and 48.
+    // button's size), and WlanMM.dll's signal pictures (3132 + bars, secured; 3142 + bars, open) at 24: 96 DPI's
+    // sizes (those of 120 DPI and above went on 2026-12-15).
     seven("seven/wifi-item-2", include_bytes!("../assets/seven/wifi-item-2.rgba")),
     seven("seven/wifi-item-3", include_bytes!("../assets/seven/wifi-item-3.rgba")),
     seven("seven/wifi-item-6", include_bytes!("../assets/seven/wifi-item-6.rgba")),
     seven("seven/wifi-expando-15", include_bytes!("../assets/seven/wifi-expando-15.rgba")),
-    seven("seven/wifi-expando-19", include_bytes!("../assets/seven/wifi-expando-19.rgba")),
-    seven("seven/wifi-expando-23", include_bytes!("../assets/seven/wifi-expando-23.rgba")),
     // LISTVIEW 8 (collapsed) and 9 (expanded), normal, hot, pressed (the expanded normal above).
     seven("seven/wifi-expando-8-1-15", include_bytes!("../assets/seven/wifi-expando-8-1-15.rgba")),
-    seven("seven/wifi-expando-8-1-19", include_bytes!("../assets/seven/wifi-expando-8-1-19.rgba")),
-    seven("seven/wifi-expando-8-1-23", include_bytes!("../assets/seven/wifi-expando-8-1-23.rgba")),
     seven("seven/wifi-expando-8-2-15", include_bytes!("../assets/seven/wifi-expando-8-2-15.rgba")),
-    seven("seven/wifi-expando-8-2-19", include_bytes!("../assets/seven/wifi-expando-8-2-19.rgba")),
-    seven("seven/wifi-expando-8-2-23", include_bytes!("../assets/seven/wifi-expando-8-2-23.rgba")),
     seven("seven/wifi-expando-8-3-15", include_bytes!("../assets/seven/wifi-expando-8-3-15.rgba")),
-    seven("seven/wifi-expando-8-3-19", include_bytes!("../assets/seven/wifi-expando-8-3-19.rgba")),
-    seven("seven/wifi-expando-8-3-23", include_bytes!("../assets/seven/wifi-expando-8-3-23.rgba")),
     seven("seven/wifi-expando-9-2-15", include_bytes!("../assets/seven/wifi-expando-9-2-15.rgba")),
-    seven("seven/wifi-expando-9-2-19", include_bytes!("../assets/seven/wifi-expando-9-2-19.rgba")),
-    seven("seven/wifi-expando-9-2-23", include_bytes!("../assets/seven/wifi-expando-9-2-23.rgba")),
     seven("seven/wifi-expando-9-3-15", include_bytes!("../assets/seven/wifi-expando-9-3-15.rgba")),
-    seven("seven/wifi-expando-9-3-19", include_bytes!("../assets/seven/wifi-expando-9-3-19.rgba")),
-    seven("seven/wifi-expando-9-3-23", include_bytes!("../assets/seven/wifi-expando-9-3-23.rgba")),
     seven("seven/wifi-check-1-13", include_bytes!("../assets/seven/wifi-check-1-13.rgba")),
     seven("seven/wifi-check-2-13", include_bytes!("../assets/seven/wifi-check-2-13.rgba")),
     seven("seven/wifi-check-3-13", include_bytes!("../assets/seven/wifi-check-3-13.rgba")),
     seven("seven/wifi-check-5-13", include_bytes!("../assets/seven/wifi-check-5-13.rgba")),
     seven("seven/wifi-check-6-13", include_bytes!("../assets/seven/wifi-check-6-13.rgba")),
     seven("seven/wifi-check-7-13", include_bytes!("../assets/seven/wifi-check-7-13.rgba")),
-    seven("seven/wifi-check-1-16", include_bytes!("../assets/seven/wifi-check-1-16.rgba")),
-    seven("seven/wifi-check-2-16", include_bytes!("../assets/seven/wifi-check-2-16.rgba")),
-    seven("seven/wifi-check-3-16", include_bytes!("../assets/seven/wifi-check-3-16.rgba")),
-    seven("seven/wifi-check-5-16", include_bytes!("../assets/seven/wifi-check-5-16.rgba")),
-    seven("seven/wifi-check-6-16", include_bytes!("../assets/seven/wifi-check-6-16.rgba")),
-    seven("seven/wifi-check-7-16", include_bytes!("../assets/seven/wifi-check-7-16.rgba")),
-    seven("seven/wifi-check-1-20", include_bytes!("../assets/seven/wifi-check-1-20.rgba")),
-    seven("seven/wifi-check-2-20", include_bytes!("../assets/seven/wifi-check-2-20.rgba")),
-    seven("seven/wifi-check-3-20", include_bytes!("../assets/seven/wifi-check-3-20.rgba")),
-    seven("seven/wifi-check-5-20", include_bytes!("../assets/seven/wifi-check-5-20.rgba")),
-    seven("seven/wifi-check-6-20", include_bytes!("../assets/seven/wifi-check-6-20.rgba")),
-    seven("seven/wifi-check-7-20", include_bytes!("../assets/seven/wifi-check-7-20.rgba")),
     seven("seven/wifi-button-2-96", include_bytes!("../assets/seven/wifi-button-2-96.rgba")),
     seven("seven/wifi-button-3-96", include_bytes!("../assets/seven/wifi-button-3-96.rgba")),
     seven("seven/wifi-button-5-96", include_bytes!("../assets/seven/wifi-button-5-96.rgba")),
-    seven("seven/wifi-button-2-120", include_bytes!("../assets/seven/wifi-button-2-120.rgba")),
-    seven("seven/wifi-button-3-120", include_bytes!("../assets/seven/wifi-button-3-120.rgba")),
-    seven("seven/wifi-button-5-120", include_bytes!("../assets/seven/wifi-button-5-120.rgba")),
-    seven("seven/wifi-button-2-144", include_bytes!("../assets/seven/wifi-button-2-144.rgba")),
-    seven("seven/wifi-button-3-144", include_bytes!("../assets/seven/wifi-button-3-144.rgba")),
-    seven("seven/wifi-button-5-144", include_bytes!("../assets/seven/wifi-button-5-144.rgba")),
-    seven("seven/wifi-button-2-168", include_bytes!("../assets/seven/wifi-button-2-168.rgba")),
-    seven("seven/wifi-button-3-168", include_bytes!("../assets/seven/wifi-button-3-168.rgba")),
-    seven("seven/wifi-button-5-168", include_bytes!("../assets/seven/wifi-button-5-168.rgba")),
-    seven("seven/wifi-button-2-192", include_bytes!("../assets/seven/wifi-button-2-192.rgba")),
-    seven("seven/wifi-button-3-192", include_bytes!("../assets/seven/wifi-button-3-192.rgba")),
-    seven("seven/wifi-button-5-192", include_bytes!("../assets/seven/wifi-button-5-192.rgba")),
     seven("seven/wifi-signal-0-24", include_bytes!("../assets/seven/wifi-signal-0-24.rgba")),
     seven("seven/wifi-signal-open-0-24", include_bytes!("../assets/seven/wifi-signal-open-0-24.rgba")),
     seven("seven/wifi-signal-1-24", include_bytes!("../assets/seven/wifi-signal-1-24.rgba")),
@@ -501,30 +409,6 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/wifi-signal-open-4-24", include_bytes!("../assets/seven/wifi-signal-open-4-24.rgba")),
     seven("seven/wifi-signal-5-24", include_bytes!("../assets/seven/wifi-signal-5-24.rgba")),
     seven("seven/wifi-signal-open-5-24", include_bytes!("../assets/seven/wifi-signal-open-5-24.rgba")),
-    seven("seven/wifi-signal-0-32", include_bytes!("../assets/seven/wifi-signal-0-32.rgba")),
-    seven("seven/wifi-signal-open-0-32", include_bytes!("../assets/seven/wifi-signal-open-0-32.rgba")),
-    seven("seven/wifi-signal-1-32", include_bytes!("../assets/seven/wifi-signal-1-32.rgba")),
-    seven("seven/wifi-signal-open-1-32", include_bytes!("../assets/seven/wifi-signal-open-1-32.rgba")),
-    seven("seven/wifi-signal-2-32", include_bytes!("../assets/seven/wifi-signal-2-32.rgba")),
-    seven("seven/wifi-signal-open-2-32", include_bytes!("../assets/seven/wifi-signal-open-2-32.rgba")),
-    seven("seven/wifi-signal-3-32", include_bytes!("../assets/seven/wifi-signal-3-32.rgba")),
-    seven("seven/wifi-signal-open-3-32", include_bytes!("../assets/seven/wifi-signal-open-3-32.rgba")),
-    seven("seven/wifi-signal-4-32", include_bytes!("../assets/seven/wifi-signal-4-32.rgba")),
-    seven("seven/wifi-signal-open-4-32", include_bytes!("../assets/seven/wifi-signal-open-4-32.rgba")),
-    seven("seven/wifi-signal-5-32", include_bytes!("../assets/seven/wifi-signal-5-32.rgba")),
-    seven("seven/wifi-signal-open-5-32", include_bytes!("../assets/seven/wifi-signal-open-5-32.rgba")),
-    seven("seven/wifi-signal-0-48", include_bytes!("../assets/seven/wifi-signal-0-48.rgba")),
-    seven("seven/wifi-signal-open-0-48", include_bytes!("../assets/seven/wifi-signal-open-0-48.rgba")),
-    seven("seven/wifi-signal-1-48", include_bytes!("../assets/seven/wifi-signal-1-48.rgba")),
-    seven("seven/wifi-signal-open-1-48", include_bytes!("../assets/seven/wifi-signal-open-1-48.rgba")),
-    seven("seven/wifi-signal-2-48", include_bytes!("../assets/seven/wifi-signal-2-48.rgba")),
-    seven("seven/wifi-signal-open-2-48", include_bytes!("../assets/seven/wifi-signal-open-2-48.rgba")),
-    seven("seven/wifi-signal-3-48", include_bytes!("../assets/seven/wifi-signal-3-48.rgba")),
-    seven("seven/wifi-signal-open-3-48", include_bytes!("../assets/seven/wifi-signal-open-3-48.rgba")),
-    seven("seven/wifi-signal-4-48", include_bytes!("../assets/seven/wifi-signal-4-48.rgba")),
-    seven("seven/wifi-signal-open-4-48", include_bytes!("../assets/seven/wifi-signal-open-4-48.rgba")),
-    seven("seven/wifi-signal-5-48", include_bytes!("../assets/seven/wifi-signal-5-48.rgba")),
-    seven("seven/wifi-signal-open-5-48", include_bytes!("../assets/seven/wifi-signal-open-5-48.rgba")),
     // A Jump List's face: StartPanelPriv part 12 (779, 1x149, margins 0, 0, 9, 9; opaque).
     seven("seven/jump-face-779-pm", include_bytes!("../assets/seven/jump-face-779-pm.rgba")),
     // Its entries' pictures: imageres.dll 5100 (unpin), 5101 (pin), 5102 (close window); 16, 20,
@@ -572,6 +456,27 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // The same icon as Windows 7 draws it on a frame without DWM (lighter): solved, colour and
     // alpha, from the contributor's VM's sheet in front and behind (two known caption backgrounds).
     seven("seven/sheet-icon-basic", include_bytes!("../assets/seven/sheet-icon-basic.rgba")),
+    // Shut Down Windows (`core::seven::shut_down`): the edition's banner (362 x 36) and the computer
+    // picture (32 x 32), cut opaque over the dialog's F0F0F0 from the Windows 7 Reference PC's
+    // capture `win7-truecolor-dlg-shutdown` (Basic; the Aero PC's `win7-aero-dlg-shutdown` holds the
+    // same pixels there: `cut_seven_shut_down_pictures`).
+    seven("seven/shutdown-banner", include_bytes!("../assets/seven/shutdown-banner.rgba")),
+    seven("seven/shutdown-icon", include_bytes!("../assets/seven/shutdown-icon.rgba")),
+    // Windows 7's Date and Time clock (`core::seven::date_time`): its face and its glass over the hands,
+    // 130 x 130 straight RGBA, Windows 7's own pictures (timedate.cpl's PNG resources 5000 and 5001,
+    // read from the person's Windows 7 disc as data).
+    seven("seven/clock-face", include_bytes!("../assets/seven/clock-face.rgba")),
+    seven("seven/clock-glass", include_bytes!("../assets/seven/clock-glass.rgba")),
+    // Windows 7's Run (`core::dialog`, `seven_run_layout`): its picture, 32 x 32 opaque over the
+    // panel's white, cut from the capture `win7-truecolor-dlg-run-clean` (the Aero PC's holds the same
+    // pixels there); and aero.msstyles' Combobox part 4 (picture 526: the editable box's border, 4
+    // states of 5 x 5, premultiplied as the theme stores it).
+    seven("seven/run-icon", include_bytes!("../assets/seven/run-icon.rgba")),
+    seven("seven/combo-border-526-pm", include_bytes!("../assets/seven/combo-border-526-pm.rgba")),
+    // aero.msstyles' Listbox part 1 (picture 712: 3 x 12, 4 states of 3 x 3, normal, hot, focused,
+    // disabled, margins 1; premultiplied as stored; Vista's 661 is the same bytes): Quick Search's
+    // list under the 7 and Vista styles (2026-12-16, `core/tests/vista_pc.rs cut_vista_dialog_art`).
+    seven("seven/listbox-border-712-pm", include_bytes!("../assets/seven/listbox-border-712-pm.rgba")),
     // The same caption under Windows 7 Basic: aero.msstyles' Window parts 1 (IMAGE 934, the
     // caption, 2 states), 7, 8 and 9 (941, 942, 940: the frame's left, right and bottom), 18 and 23
     // (936, 943: the close button, 8 states) and its 96-DPI glyph (937).

@@ -99,6 +99,9 @@ struct Open {
     sunk: i32,
     /// The picture over black and its coverage (painted again when the light moves).
     picture: Option<(Framebuffer, Vec<u8>)>,
+    /// Drawn sharp at the size (stage 5, `seven4::flyout::jump`): the letters' way; None: the 100%
+    /// picture enlarged.
+    hd: Option<bevel_core::seven4::bar::Letters>,
 }
 
 /// The list's motion timer and its tick.
@@ -605,6 +608,19 @@ pub fn open(owner: HWND, program: Program) {
     build(owner, program, places, previous, Some((true, Instant::now())));
 }
 
+/// For live tests (`Bevel95.Bar.TestOpen` 11): the Jump List of a made-up program with `n` made-up
+/// recent items over the slot `slot` (screen pixels): nothing of the person's is read or shown, and
+/// a click on it starts nothing.
+pub fn test_open(owner: HWND, n: usize, slot: Rect) {
+    let program = Program { name: "Test program".into(), icon: None, start: String::new(), file: None, pinned: None, windows: Vec::new(), slot };
+    let places = (0..n)
+        .map(|i| Place { title: "Recent".into(), name: format!("Made-up item {}", i + 1), parsing: String::new(), pin: None, link: None, icon: None })
+        .collect();
+    // SAFETY: a plain query; the window is only remembered.
+    let previous = unsafe { GetForegroundWindow() };
+    build(owner, program, places, previous, Some((true, Instant::now())));
+}
+
 /// Explorer's list again with the places just read, where its motion has got to (`WM_PLACES`).
 fn rebuild(hwnd: HWND) {
     let Some((program, previous, motion)) = with_open(|o| o.motion.is_none_or(|(opening, _)| opening).then(|| (o.program.clone(), o.previous, o.motion))).flatten() else {
@@ -634,18 +650,37 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
     destroy();
     let program = described(program);
     let Some((dpi, factor, aero, bar_top, monitor, color, clear)) = crate::bar::with_app(|app| {
-        Some((app.seven_menu_dpi()?, app.seven_factor(), app.aero_glass(), app.bar_top_on_screen(), app.monitor, app.seven_color, app.seven_transparency))
+        app.seven_style().then_some((bevel_core::seven::Dpi::P100, app.bar_scale(), app.aero_glass(), app.bar_top_on_screen(), app.monitor, app.seven_color, app.seven_transparency))
     })
     .flatten() else {
         return;
     };
     let screen = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
+    let hd = crate::tray_box::sharp_letters(factor);
     let (tasks, words): (Vec<Entry>, Vec<String>) = entries_of(&program).into_iter().unzip();
+    // No taller than the screen above the bar (the gap and the frame counted): the places that do
+    // not fit are left out before anything is numbered, so every entry's index is its place's in
+    // the list kept (`jump::fitted`: the frequent ones first, then pinned ones from the last).
+    let places = {
+        let edge = if aero { flyout::border(dpi) } else { 1 };
+        let gap = if aero { factor.len(overflow::aero_gap(dpi)) } else { 0 };
+        let room = factor.old_fit(bar_top - gap - screen.y);
+        let texts: Vec<&str> = words.iter().map(String::as_str).collect();
+        let listed: Vec<jump::Listed> = places.iter().map(|p| (p.title.as_str(), p.name.as_str(), p.pin)).collect();
+        let kept = jump::fitted(dpi, &listed, &texts, edge, room);
+        let (shown, all) = (kept.len(), places.len());
+        if shown < all {
+            crate::log::log(&format!("jump list: {shown} of {all} items kept to fit the screen"));
+        }
+        kept.into_iter().map(|i| places[i].clone()).collect::<Vec<Place>>()
+    };
     let entries: Vec<Entry> = (0..places.len()).map(Entry::Place).chain(tasks).collect();
     let lines_of = |l: &JumpLayout| {
         let tasks = words.iter().enumerate().map(|(i, w)| {
             let k = places.len() + i;
-            (if i == 0 { program.icon.clone() } else { entry_icon(entries[k], l.icons[k].w) }, w.clone())
+            // (drawn sharp: the glyphs from their masters at their final size)
+            let n = if hd.is_some() { factor.len(l.icons[k].w) } else { l.icons[k].w };
+            (if i == 0 { program.icon.clone() } else { entry_icon(entries[k], n, hd.is_some()) }, w.clone())
         });
         let own = places.iter().map(|p| (p.icon.clone().or_else(|| (!p.name.is_empty()).then(|| program.icon.clone()).flatten()), p.name.clone()));
         own.chain(tasks).collect::<Vec<_>>()
@@ -724,6 +759,7 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
             motion,
             sunk,
             picture: None,
+            hd,
         })
     });
     present((shown * 255.0).round() as u8);
@@ -739,14 +775,15 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
 }
 
 /// The picture of an entry that is not the program's own: the pin, the unpin, the close.
-fn entry_icon(entry: Entry, n: i32) -> Option<Icon> {
+/// `sharp`: from its master (the list drawn sharp above size 1), else Windows 7's own picture.
+fn entry_icon(entry: Entry, n: i32, sharp: bool) -> Option<Icon> {
     let which = match entry {
         Entry::Unpin => 0,
         Entry::Pin => 1,
         Entry::Close => 2,
         Entry::Start | Entry::Place(_) => return None,
     };
-    Some(bevel_core::style_pictures::seven_jump(which, n))
+    Some(if sharp { bevel_core::seven4::flyout::jump_glyph(which, n) } else { bevel_core::style_pictures::seven_jump(which, n) })
 }
 
 /// The layered window of a list at `rect`: under Aero DWM's shadow round it (enlarged by `factor`
@@ -846,6 +883,12 @@ fn present(alpha: u8) {
 /// (`layered::coverage_of`), at its 1x pixels and enlarged by the factor (above size 2), under Basic
 /// the face enlarged by the factor, wholly the window's.
 fn picture(o: &Open) -> (Framebuffer, Vec<u8>) {
+    // Drawn sharp at the size (stage 5): the frame from the new material over the 1x glass enlarged
+    // smoothly, the face and its entries from their masters.
+    if let Some(letters) = o.hd {
+        let behind = o.aero.as_ref().map(|(glass, screen)| bevel_core::seven4::frame::Behind { glass, at: (o.rect.x - screen.x, o.rect.y - screen.y), screen: (screen.w, screen.h) });
+        return bevel_core::seven4::flyout::jump(&o.layout, o.factor, letters, &o.lines, o.hot, o.pin_hot, behind);
+    }
     match &o.aero {
         Some((glass, screen)) => {
             let f = o.factor;
@@ -942,11 +985,14 @@ fn choose(i: usize) {
                     }
                 });
             }
+            // (a made-up item of a live test has no place: nothing is started)
+            _ if places[k].parsing.is_empty() => {}
             _ => {
                 let place = places[k].parsing.clone();
                 off_bar("jump list place", move || window_list::launch(&place));
             }
         },
+        Entry::Start if program.start.is_empty() => {}
         Entry::Start => window_list::launch(&program.start),
         Entry::Pin => {
             if let (Some(dir), Some(file)) = (crate::quick_launch::folder(), program.file) {

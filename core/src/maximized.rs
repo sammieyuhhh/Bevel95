@@ -81,6 +81,20 @@ pub fn fullscreen(seen: Seen, screen: Edges) -> bool {
     seen.reported || covers(seen.inside, screen)
 }
 
+/// `fullscreen`, while the bar's own place may be `settling` (`bar_place::Settle`: the moment after
+/// its height, the start, the way back from Windows' taskbar or a correction changed it): then no
+/// maximized window counts, whatever it covers and whatever Windows announced. Windows works the work
+/// area out again in that moment, and a maximized window takes the work area it had a moment ago
+/// (the whole screen, or the old height's), which is not a fullscreen program (the person's report
+/// of 2026-12-15: the bar stepped behind such a window and stayed behind it until another window came
+/// to the front). A window that is not maximized (a game, a video, a slide show) counts as always.
+pub fn fullscreen_settling(seen: Seen, screen: Edges, settling: bool) -> bool {
+    if settling && seen.zoomed {
+        return false;
+    }
+    fullscreen(seen, screen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +196,31 @@ mod tests {
         assert!(fullscreen(window(screen, false), screen));
         assert!(fullscreen(window(work, true), screen));
         assert!(!fullscreen(window(work, false), screen));
+    }
+
+    /// The person's report of 2026-12-15: while the bar's place settles after a change of its height,
+    /// a maximized window without a title bar as large as the old work area (the whole screen a
+    /// moment ago, or the classic bar's work area under 7's taller bar), announced by Windows or not,
+    /// is not a fullscreen program; a real one (not maximized, covering the screen or announced) still
+    /// is; and once settled the rule is as before.
+    #[test]
+    fn a_maximized_window_at_the_old_work_area_is_not_fullscreen_while_the_place_settles() {
+        let screen = e(0, 0, 2560, 1440);
+        let classic = e(0, 0, 2560, 1384);
+        let maximized = |outline: Edges, reported| Seen { zoomed: true, caption: false, outline, inside: outline, reported };
+        for old in [screen, classic] {
+            for reported in [false, true] {
+                assert!(!fullscreen_settling(maximized(old, reported), screen, true), "{old:?} {reported}");
+            }
+        }
+        // A real fullscreen program: not maximized, as large as the screen, announced or not.
+        let game = |reported| Seen { zoomed: false, caption: false, outline: screen, inside: screen, reported };
+        assert!(fullscreen_settling(game(false), screen, true));
+        assert!(fullscreen_settling(game(true), screen, true));
+        let announced = Seen { zoomed: false, caption: false, outline: classic, inside: classic, reported: true };
+        assert!(fullscreen_settling(announced, screen, true));
+        // Settled: as before (a maximized window covering the screen without a title bar counts).
+        assert!(fullscreen_settling(maximized(screen, false), screen, false));
+        assert!(!fullscreen_settling(maximized(classic, true), screen, false));
     }
 }

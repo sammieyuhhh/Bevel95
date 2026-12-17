@@ -289,10 +289,31 @@ fn later_style() -> bevel_core::theme::BarStyle {
 }
 
 /// Whether one of Bevel95's own programs (`file`) is listed now: always under the classic style; under
-/// XP's and 7's the ones `programs::later_place` names (Windows Explorer only while `xp_folders = own`).
+/// XP's and 7's the ones `programs::later_place` names (Bevel95's Windows Explorer only where the style
+/// has Bevel95's folder windows: `own_folders_now`).
 fn listed_now(file: &str) -> bool {
-    own_programs_shown()
-        || (bevel_core::programs::later_place(later_style(), file).is_some() && (file != "folders.exe" || xp_own_folders()))
+    own_programs_shown() || (bevel_core::programs::later_place(later_style(), file).is_some() && (file != "folders.exe" || own_folders_now()))
+}
+
+/// The bar's style as this module knows it: the classic looks (and 3.1) while Bevel95's own programs
+/// are listed, XP's, else 7's or Vista's (both have no folder windows of Bevel95's).
+fn style_now() -> bevel_core::theme::BarStyle {
+    if own_programs_shown() { bevel_core::theme::BarStyle::Classic } else { later_style() }
+}
+
+/// Whether folders open in Bevel95's own folder windows now (the one rule,
+/// `folder::shortcut::own_folder_windows`): the classic looks and 3.1 yes, XP while `xp_folders = own`,
+/// 7 and Vista never (the person, 2026-12-16: "For systems that don't match just open the win10/11
+/// thing for now. People really hate when themes mix.").
+pub fn own_folders_now() -> bool {
+    bevel_core::folder::shortcut::own_folder_windows(style_now(), xp_own_folders())
+}
+
+/// Windows' own File Explorer program, by its whole path (the Windows folder's explorer.exe).
+pub fn windows_explorer() -> String {
+    // (System32's parent is the Windows folder, where explorer.exe is)
+    let system = PathBuf::from(bevel_winkit::shell::system_program("explorer.exe"));
+    system.parent().and_then(|s| s.parent()).map_or_else(|| PathBuf::from("C:\\Windows\\explorer.exe"), |w| w.join("explorer.exe")).display().to_string()
 }
 
 /// `xp_folders` (XP folder windows): under XP's bar style the desktop's and the XP Start menu's
@@ -344,7 +365,13 @@ fn add_own_programs(root: &mut Folder, dir: &Path) {
     // Since 2026-12-02 under XP's also Calculator, Minesweeper and Solitaire, in XP's places
     // (`programs::later_place`).
     if !own_programs_shown() {
-        bevel_core::programs::add_own_programs_later(root, later_style(), |program| {
+        let style = later_style();
+        bevel_core::programs::add_own_programs_later(root, style, |program| {
+            // Under 7 and Vista (no folder windows of Bevel95's) Windows Explorer is Windows' own
+            // File Explorer, with the picture Windows gives it (the person, 2026-12-16).
+            if program.file == "folders.exe" && style != bevel_core::theme::BarStyle::Xp {
+                return Some(windows_explorer());
+            }
             if !listed_now(program.file) {
                 return None;
             }
@@ -890,6 +917,41 @@ pub fn user_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every target in `folder` and below.
+    fn targets(folder: &Folder) -> Vec<String> {
+        folder.items.iter().map(|i| i.target.clone()).chain(folder.folders.iter().flat_map(targets)).collect()
+    }
+
+    /// Under 7 and Vista (the person, 2026-12-16) no entry of the Programs menu starts Bevel95's folder
+    /// program: Windows Explorer is Windows' own File Explorer; under XP (`xp_folders = own`) and the
+    /// classic looks it stays Bevel95's. The one rule decides it (`own_folders_now`).
+    #[test]
+    fn under_seven_and_vista_windows_explorer_is_windows_own() {
+        let dir = std::env::temp_dir().join(format!("bevel95-explorer-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("programs")).unwrap();
+        fs::write(dir.join("programs").join("folders.exe"), b"").unwrap();
+        let (own, xp, xp_own) = (own_programs_shown(), XP_STYLE.load(std::sync::atomic::Ordering::SeqCst), xp_own_folders());
+        for (shown, xp_style, expect_own) in [(false, false, false), (false, true, true), (true, false, true)] {
+            set_own_programs(shown);
+            set_xp_style(xp_style);
+            set_xp_own_folders(true);
+            assert_eq!(own_folders_now(), expect_own, "shown {shown}, xp {xp_style}");
+            let mut root = Folder::default();
+            add_own_programs(&mut root, &dir);
+            let all = targets(&root);
+            let ours = all.iter().any(|t| t.to_ascii_lowercase().ends_with("folders.exe"));
+            assert_eq!(ours, expect_own, "shown {shown}, xp {xp_style}: {all:?}");
+            if !expect_own {
+                assert!(all.contains(&windows_explorer()), "7 and Vista list Windows' own Explorer: {all:?}");
+                assert!(own_program_target("folders.exe").is_none());
+            }
+        }
+        set_own_programs(own);
+        set_xp_style(xp);
+        set_xp_own_folders(xp_own);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn companion_lookup_prefers_installed_programs_and_accepts_flat_portable_copies() {

@@ -2946,6 +2946,16 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   the chosen one as a menu entry opens (Ctrl+Shift: as administrator); the pointer on the list takes the choice.
 - Bevel95's own Quick Search commands are found among the programs, by their words too, and carried out as Quick
   Search does. Vista's Start menu keeps Quick Search on a click in its box, as before.
+- Shut down while searching (measured 2026-12-16 on the Windows 7 Basic Reference PC's capture, "c" typed): the theme's
+  other Shut down, StartPanelPriv part 38 (its button 788 is 787 byte for byte; text colour #000000, where part 37 has
+  #FFFFFF) and part 24 (its arrow 791 is 767 byte for byte; its glyph 792, core #404040 with a white quarter-alpha edge,
+  where part 23 has the white 768). The letters black (their fully covered pixels #000000; the band under them about
+  #E4E8ED), the glyph #404040 one column further right than the white one, on the same rows; the button and arrow
+  otherwise as at rest. Aero: the same parts (Aero's class StartPanelComposited::StartPanelPriv overrides none of 23, 24,
+  37, 38) over its search band 814, opaque and as light as Basic's 784 (#F1F5FB) where Shut down stands; not captured
+  (the Reference PC cannot show glass). At rest both stay white (#FFFFFF letters, the glyph 768). PROVISIONAL: the black
+  letters' smoothed pixels (Windows blends them lighter there than the stored ClearType table: 280 of the label box's
+  pixels a few steps off).
 - The box: text at x + 6, a 1 px caret from 3 to 17 into the box, the X (7 x 7, blue-grey, cut 4) where the magnifier
   stood (a click empties the box). A text wider than the box shows its end; at most 259 characters.
 - PROVISIONAL: the header letters (Segoe UI's 16 px is not among the stored sizes: 15 px stands in); other DPIs (the
@@ -3440,3 +3450,181 @@ dialog unit).
 - The list's words, from each PC's desk.cpl string table: 98 "16 Color", "256 Color", "True Color (32 bit)";
   2000 "16 Colors", "256 Colors", "True Color (32 bit)".
 - The list's focus: dots with black between, as on the Background page's Display list.
+## The Vista style above size 1: the 100% layout times the size, drawn from Bevel95's masters (2026-12-15, `core/src/vista4/`)
+
+Every rectangle is the 100% one above times the size, both edges of a slice on the screen's pixels first; each part
+sampled once from its 4x master (the orb from its 8x drawing) straight into its rectangle. Margins in 1x pixels
+(the masters' are four times them).
+
+| Part | Master and slices |
+|---|---|
+| Bar | its one column (4x120) sampled to the bar's height, repeated |
+| Task button | six states (536x116 each), margins 7, 7, 15, 13 (the delivery's: the redrawn ends whole on a 41-wide button; 5 at 100%); flashing: its own strip, the same margins |
+| Quick Launch | button six states (52x116), margins 6, 6, 15, 13; chevron 17x30 three states; Show desktop's 16x13 at the button's x + 3, row 9 |
+| Notification area | arrow 19x20 three states, open or not, 5 down; the icons and the clock as at 100% |
+| Group marker | 7x4 at the button's right - 11 + d, row 13 + d (d: a pushed-in button's 1) |
+| Orb | one sample of its 60x46 drawing (three 480x368 frames) by the limited Lanczos 3 at the quarters / 32 from its top left: 15 x quarters wide, 2 x quarters rows above the bar (the cap's own window) and the bar's height under them, from the bar's top: one sample for both windows |
+| Start menu | left pane 708 (13, 6, 13, 0), All Programs' rows 696 (13, 6, 4, 18), right column 706 (0, 7, 7, 2); the search band by rule (its 737373 line a 1x pixel times the size); the top corners' fractional coverage the window's shares (the lower corners square); line 711, separators 707, tile 62x62, row under the pointer 567 (3), All Programs under the pointer 697 state 1 (2, 2, 11, 6), arrows 18x18 and the search box (Windows 7's 864: 756 at 100% byte for byte; 3, 5, 5, 5), magnifier 17x17, hint 61x9, bold words 71x12 and 28x9, fold-out arrow 4x7, power and lock 53x24, the arrow button 23x24 (3 all round) with its 7x9 glyph |
+| Popups | Vista's entry under the pointer (6, 6, 4, 4) and check background (3); the rest Windows 7's masters (Vista's 100% pictures of them are 7's byte for byte; the separator's every row 981's) |
+| Group list | face (2, 3, 2, 3), entry under the pointer state 1 (1, 2, 1, 1) at 2, 1 in, 4 narrower and a row shorter |
+| Tooltip | its master (4 all round), its rounded corners' coverage the window's shares |
+
+## The 7 style above size 1: the 100% layout times the size, drawn from Bevel95's masters (2026-12-15, `core/src/seven4/`)
+
+Not measured on Windows: Bevel95's own rule. Every size keeps Windows 7's 100% (96 DPI) layout, enlarged.
+
+| Size | 1 | 1.25 | 1.5 | 1.75 | 2 | 2.5 | 3 | 3.5 | 4 |
+|---|---|---|---|---|---|---|---|---|---|
+| Bar height (40 x size) | 40 | 50 | 60 | 70 | 80 | 100 | 120 | 140 | 160 |
+| Full slot (60 x size) | 60 | 75 | 90 | 105 | 120 | 150 | 180 | 210 | 240 |
+
+Until 2026-12-15 sizes 1.25 to 2 were Windows 7's own layouts (bar 48, 56, 64, 72) and larger sizes a measured
+size enlarged (bar 96 to 144). Live on a 2560x1440 screen: the bar 50, 60, 80, 120, 160 rows at 1.25, 1.5, 2, 3, 4,
+the work area ending at its top. Since stage 9 (2026-12-15) those per-size tables and formulas (`seven::Dpi`'s five
+scales, the measured 125..200% numbers, the orbs at 125, 150 and 200%, the arrows, glyphs, boxes and Wi-Fi pictures
+at 120 to 192 DPI, Bevel95's own "thicker lines") are gone from the code and the art; the measurements stay in this
+file's earlier sections as the record of what Windows 7 did. Only the 96 DPI values remain, pinned by the tests
+`seven::tests::the_96_dpi_values_stay` and `seven::menu::tests::the_96_dpi_values_stay`.
+
+Drawn from the masters (`seven_drawn = upscaled`): each part's rectangle is the 1x one times the size, every
+slice edge rounded to the screen's pixel first (`Scale::at`), each slice sampled from its 4x master straight
+into its rectangle (by area when it shrinks, bilinear with centres aligned when it grows, premultiplied).
+Slice margins (1x; the master's are four times): task button 3 on each side; tray and clock boxes 2 across,
+14 down; language box 6 across, 15 above, 13 below; progress 2 (green and red 2 left, 3 right; yellow 2 and
+2; marquee none) across, 2 down; the band's fades 39 at each end (the master's 156 columns, mirrored on the
+right). Show desktop, the stack edges, the page arrows and the hidden-icons arrow scale whole (the arrow's
+picture 21x20 at the zone's first column, row 11). The orb: the 8x strip's frame (480x360, centre 240,180) at
+scale = bar height / 320, centred on 1x column 27 and the bar's middle row, in a box 56 1x columns wide; a
+limited Lanczos 3 (equal byte for byte to the delivery's 87 reference pictures). Windows 7 Basic: the opaque
+body A7C0DC under the same masters, Show desktop over the end zone, the arrow up (pressed) while its box is open.
+
+The Start menu drawn from its masters (stage 3, `core/src/seven4/menu.rs`): its 100% layout times the size (the
+window, every row and every point the pointer is tested at are the 1x ones times the size). The body's pieces and
+slice margins (1x, left, right, top, bottom; the masters' four times): Aero's left 811 (13, 6, 14, 0) and right
+808 (0, 8, 8, 0) with their coverage masks, All Programs' rows 806 (9, 2, 30, 0), the band 813 (24, 19, 23, 29)
+and beside it 804 (0, 2, 10, 43); searching, the pane 812 (13, 13, 14, 0) with its mask, the band 814 (24, 21,
+23, 29) and its right return (0, 14, 23, 29). Basic's own: left (13, 6, 14, 0), right (0, 8, 8, 0), 771 (9, 2,
+30, 0), 783 (24, 19, 23, 29), 769 (0, 2, 0, 2); searching, the pane 782 down to 29 rows above the band, its
+continuation (13, 13, 0, 0) for those 29 rows, 784 and its return as Aero's. On Aero's glass each pixel is
+RGB = F + G (M - A), alpha M (F, A the body premultiplied and its alpha, M the mask's coverage or, without a
+mask, full wherever the body is; G the 1x glass enlarged bilinearly with DWM's window reflection at the
+screen's own pixels, 0.75 of it, centred on a window 20 columns a quarter wider than the menu). The parts
+over it: the line 816 (232 x 1) and separators 810 (133 x 2) whole; a program row under the pointer 795
+frame 2 (3 on each side), All Programs 756 frame 1 (2, 2, 11, 6), a right-column entry its glass highlight
+(6 on each side: the delivery's, where the 1x one has 3); Shut down 787 (4, 3, 4, 4) and its arrow 767 (2, 4,
+4, 4); the search box 864 frame 3 laid first, then its state's frame (3, 5, 5, 5; the bands' masters have no
+inset of their own); the scroll bar's track 728 (10, 3, 0, 0), thumb 733 (8, 8, 5, 5), gripper whole,
+buttons 717 (8 each side), glyphs 13 x 13 centred; the user tile's frame (64 x 64 from its 256-pixel master)
+over the picture resampled to 48 x 48 an eighth in. Searching, Shut down's name is black and its glyph the
+dark one (6 x 9, 8 columns and 7 rows into the arrow part) over the masters' light band (PROVISIONAL for Aero:
+the delivery's proof and Windows 7 Basic's capture show it so; no Aero capture of it). Letters as the bar's,
+the header's from the 15 px sheet; on the right column's glass as Windows 7 draws letters there.
+
+Popup menus, a stack's list and tooltips drawn from their masters (stage 4, `core/src/seven4/popup.rs`): the 100%
+layout times the size; slice margins (1x; the masters' four times): the border 975 (1 each side), the face 974 and
+the separator 981 (6 rows, one row below the entry's top) stretched, the gutter 979 (0, 2, 0, 0), the entry under
+the pointer 980 frame 1 (3 each side; grayed 3), the check's background 978 (3 each side; frame 1, grayed 0) in the
+22-pixel square, the check or bullet (the 96 DPI design, 16 square) centred in it, the arrow 982 (9 x 9, 19 in from
+the right), the window menu's pictures 983..986 (11 x 10 centred in the gutter); the list's face 1045 (2 each side)
+and its entry under the pointer 1034 frame 3 (3, 3, 3, 6); the tooltip 881 (4 each side), its edge's coverage the
+layered window's share, its letters kept within the 1x line times the size.
+
+The DWM frame from the new material (stage 5, `core/src/seven4/frame.rs`): the 316 x 320 field of eight bytes a
+pixel (4x of the 79 x 80 nine-grid: shadow 52, 48, 68, 76, the window's corners 96), its slices 148 / 4 / 164 across
+and 144 / 4 / 172 down, put at the final size as the shadow and corner times the size, each coefficient resampled
+by itself; per pixel the colour G0 G + A0 + (G1 R + A1)(1 - white) + L white + K face and the share 255 - B, white =
+1 - (1 - 0.75 glow)(1 - band), the glow field 912 x 700 from each top corner, the band's 472 shares laid by the 1x
+rule (from row 7 to entry 115 at row (h + 11) / 4, its last two under; PROVISIONAL past about 250 rows), R the
+glass with DWM's reflection at 0.9. Peek's sheets: 316 x 640 (inactive, active), four bytes (P, A, C, L), the rim's
+opacity 153 or 204, the glow 0.375, 0.75, none maximized. The box of hidden icons: its face, band and link as at
+1x, the cell's box 1061 (2, 2, 14, 14); the Jump List: its face 779 (0, 0, 9, 9), the row 795 frame 2 (3 each side),
+the pin, unpin and close glyphs (16 square).
+
+The volume and network flyouts (stage 6): the device box (39 x 36) and mute box (32 x 30) whole, hover and pressed;
+the thumb (19 x 11: focused, hot, muted at 128 of 255); the wedge (17 x 125); the speaker (16) at 2 q, 2 q - 1 in
+the mute box; the channel and meter drawn at the final size, their one-pixel edges a pixel times the size; the
+refresh symbol (16) a quarter in and its boxes (24) whole; the list's highlights (7 x 74, 3 each side), the expando
+(15), the check (13), the Connect button (69 x 23, 3 each side), the signal (24). Not in the art, from their native
+sizes: the device (32..64), the networks' kinds (32, 48). The bar's own notification pictures from their 64-pixel
+masters (the battery's 43 cells side by side, the warning's cell over the level's).
+
+The previews of a button's windows under Aero (stage 7, `core/src/seven4/preview.rs`): the 100% layout times the
+size, the largest quarter size from the size down to 1.25 whose row fits the screen (its width within the screen's,
+its top on it), else the 100% one (none when even that is too wide); every rectangle the 1x one through
+`Scale::rect`, the live thumbnail rectangle included. Inside the frame each pixel is RGB = F + G (M - A), alpha =
+M + S (F, A the frame 1032 premultiplied and its alpha, M the frame's coverage mask, S the shadow 1033's share, G
+the glass at the 1x pixels enlarged bilinearly, DWM's reflection laid at the screen's own pixels). Slices: the frame
+(6, 6, 39, 6), the shadow (20, 24, 20, 24), a picture's border 1035 (2, 3, 2, 3), the close button 966 (2, 2, 5, 7,
+8 states), its cross (8 x 8 at 1x, 8 states), the entry 1034 (3, 3, 3, 6, 5 states). With `seven_drawn = exact`
+the previews stay Windows 7's 100% size (unchanged).
+
+Bevel95's own windows (stage 8, `core::aero_controls::HD`, `luna_masters::lay_seven`): under Aero above size 1 the
+property sheets' push buttons, check boxes, option buttons, group boxes, combo boxes, tabs, scroll bars, the caption's
+close button (its glyph and red glow) and the sheet's icon from their masters, each part's 1x rectangle times the size,
+its fade between states blended (the default button's pulse included); under Windows 7 Basic the caption, frame and
+close button of Connect to a Network from Basic's masters (the property sheets keep the classic look under Basic, as
+before). A window that holds a secret (the Wi-Fi key box) keeps no picture and wipes its buffers.
+
+Letters (`seven_letters = smooth`): Segoe UI 9 pt at 3 px a quarter (15, 18, 21, 24 px stored for 1.25 to 2);
+above 2 the 24 px letters' ClearType levels enlarged bilinearly by 3 x quarters / 24 (PROVISIONAL until those
+sizes are captured); the clock's digits' tops on the 1x rows (8, 25) times the size, each line centred in the
+clock's space on the screen.
+## Windows 7's Shut Down Windows and Run, Vista's Start menu search (measured 2026-12-16 on the Windows 7 Reference PCs, Basic and Aero, 1024 x 768, and the Vista Reference PC, 800 x 600; `core::seven::shut_down`, `core::dialog` `seven_run_layout`, `core::vista_start` `search_layout`)
+
+**Shut Down Windows (Windows 7, Alt+F4 on the desktop)**: the window 474 x 261 at 275, 169 (across the screen's middle,
+a third of the way down), the same under Aero and Basic; the frame 8 wide and 30 above the client, no icon, no X; the
+title 8 in under Aero, 12 under Basic. Client F0F0F0. The banner 362 x 36 at 56, 48 (window pixels); the computer 32 x 32
+at 28, 113; the question's pen at 74, 112 (Tahoma 8 ClearType); the read-only list 317 x 21 at 74, 135 (its focus dots
+invert what is under them, 3 in, ending 20 left of its right edge; its arrow from 19 left of the right edge); the
+description at 74, 167, wrapped at 318, two lines at most; OK, Cancel, Help 73 x 21 at 218, 299, 380, 217 (the theme's
+button picture laid one pixel wider each side: its clear ring). The open list: rows of 13 under the box.
+
+**Run (Windows 7)**: the window 413 x 212 at 8, 512 (8 from the screen's left, 4 above the bar's top at 728); client
+397 x 174; a white panel 395 x 112 from the client's second row and column; a F0F0F0 band of 61 rows; the Run picture
+32 x 32 at 20, 52; the words in Segoe UI 9 pt with ClearType, capitals from 71, 54 (window pixels), 15 rows apart;
+"Open:" capitals at 20, 106; the editable box 320 x 23 at 71, 99 (aero.msstyles Combobox part 4, picture 526, margins
+2; text pen 4 in; its arrow 7 x 4 from 12 left of the right edge, 10 down); OK, Cancel, Browse... 86 x 24 at 118, 212,
+307, 162.
+
+**Vista's Start menu while it searches** (the menu's own pixels, 406 x 569): the results in the left pane only. A group's
+name (no count) at pen 23, capitals 9 below its block's top (the first block at 9), its line D8E0EF on the block's row
+13 from 6 after the name to x 246; rows from 25 below the block's top, 20 apart, each box 242 x 19 from x 15, its
+picture 5 in and 1 down, its name at 37, capitals 5 down; the row chosen by the keys: Vista's theme picture 565 (margins
+3), under the pointer 567; "See all results" and "Search the Internet" 47 and 25 above the search band (22 apart), boxes
+from x 15, the magnifier 0 in and 2 down, the words at 35, capitals 5 down, in 021571; the typed text's pen 7 in from
+the box's ring, its cell 5 below the box's top; Vista's blue cross 15 x 15 at 241, 542.
+## Windows 7's own Date and Time and Taskbar tab (2026-12-16)
+
+Measured at 96 DPI on the Windows 7 Reference PCs (window pixels, the frame 8 wide and 30 above the client).
+
+- Date and Time: 463 x 482. Page (14, 57, 435, 381); the front tab from (14, 37), 21 rows. Clock face 130 x 130 at
+  (30, 78), centre 63.5 in. Words in Segoe UI 9: "Date:" capitals from (180, 100), the long date (180, 118), "Time:"
+  (180, 156), the time (180, 175), "Time zone" (36, 233) and its A0A0A0 line on row 237 from x 97 to 430, the zone's
+  name (35, 259), the daylight saving note (36, 323), two lines 15 apart; "Notify me when the clock changes" box at
+  (36, 369); the links (36, 396) and (36, 415) in 0066CC, underlined 10 rows below their capitals. Buttons 166 x 21:
+  "Change date and time..." (264, 195), "Change time zone..." (264, 279); OK, Cancel, Apply 73 x 21 at x 213, 294, 375,
+  row 445.
+- Taskbar and Start Menu Properties, Taskbar tab: 414 x 461. Page (14, 57, 386, 360); group boxes from x 29, 357 wide:
+  Taskbar appearance (76, 141 high), Notification area (231, 48), Preview desktop with Aero Peek (293, 71); check boxes
+  at x 38 on rows 89, 112, 135 and 338, their labels from x 53; the two drop-down lists (194, 157) and (194, 186), 165 x
+  21; Customize... (301, 244, 73 x 21); the link (29, 386); OK, Cancel, Apply 73 x 21 at x 164, 245, 326, row 424.
+
+## Windows Vista's dialogs (2026-12-16, the Vista Reference PC, Vista Basic, 800 x 600; `core::aero_controls` `Glass::vista`, `core::seven::shut_down::VISTA`)
+
+- **The frame (Vista Basic)**: Windows 7 Basic's caption and sides, the same pictures (Window parts 1, 7, 8, 9), laid
+  into a caption 28 rows high (7's 30; the caption picture's 29 rows lose one in its middle); the client 8 in and 28
+  down. The title in Segoe UI 9, its ink one row higher than Windows 7 Basic's (rows 13 to 21), from the same column (13
+  in, without an icon). The close face is Vista's own (Window part 18, picture 815: 25 x 15 a state, 8 states, margins
+  2, 2, 7, 7), laid 28 x 15 at (width - 38, 10), Windows 7 Basic's 13 x 13 X centred on it.
+- **Controls**: Vista's own push button (Button part 1, picture 515: 22 x 23 a state, margins 4, 4, 4, 4, its disabled
+  text 838383) and read-only drop-down (Combobox part 5, picture 524: 11 x 21, margins 5, 5, 4, 4, its disabled text
+  808080; its arrow's first row 7 wide, 12 left of the box's right edge and 8 below the 10 x 19 glyph's top, which
+  stands at (right - 14, top + (height - 19) / 2)); everything else is Windows 7's picture (the check box, option button,
+  group box, tabs, scroll bar, editable box and list box borders: byte for byte the same). A grayed box's label 808080.
+- **Shut Down Windows**: 427 x 264 at (186, 112) (the screen's middle across, a third of the way down, as 7's); no icon,
+  no X. The banner 411 x 77 across the client's top at (8, 28); the computer 32 x 32 at (28, 116) (Windows 7's picture);
+  the question's pen at (74, 115); the list 270 x 21 at (74, 138), its focus dots (77, 141) 247 x 15; the description
+  from (75, 170), wrapped at 270, two lines shown; OK, Cancel, Help 75 x 23 at x 170, 251, 332, row 219. The list:
+  Switch User, Log off, Restart, (Sleep), Hibernate, Shut Down.
+- **Run**: 413 x 210 at (8, 356) (4 above the bar's top at 570): Windows 7's Run's client, two rows higher in the window.
+- **The Start menu's arrow menu**: Switch User, Log Off, Lock | Restart | Sleep, Hibernate, Shut Down.

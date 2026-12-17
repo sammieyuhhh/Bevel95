@@ -171,7 +171,13 @@ fn is_cable(n: &Network) -> bool {
 /// waves up to a third, two thirds and above (PROVISIONAL: the thresholds are Bevel95's), the red
 /// sign when muted.
 pub fn seven_speaker(volume: f32, muted: bool, px: i32) -> Icon {
-    let i = if muted {
+    sized(SPEAKER[seven_speaker_index(volume, muted)], px)
+}
+
+/// Which of 7's five speakers (no waves, one, two, three, muted) the volume shows (`seven_speaker`;
+/// the masters' order too: `seven4::icons`).
+pub fn seven_speaker_index(volume: f32, muted: bool) -> usize {
+    if muted {
         4
     } else if volume <= 0.0 {
         0
@@ -181,8 +187,27 @@ pub fn seven_speaker(volume: f32, muted: bool, px: i32) -> Icon {
         2
     } else {
         3
-    };
-    sized(SPEAKER[i], px)
+    }
+}
+
+/// Which of 7's network pictures a connection shows (`seven_network`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkPicture {
+    Wired,
+    WiredOff,
+    /// The wireless picture with this many bars lit (0 to 5).
+    Wireless(u8),
+    WirelessOff,
+}
+
+/// 7's network picture for `n` (`seven_network`; `seven4::icons` from the masters).
+pub fn seven_network_picture(n: &Network) -> NetworkPicture {
+    match (is_cable(n), n.connected) {
+        (true, true) => NetworkPicture::Wired,
+        (true, false) => NetworkPicture::WiredOff,
+        (false, true) => NetworkPicture::Wireless(seven_bars(n.signal)),
+        (false, false) => NetworkPicture::WirelessOff,
+    }
 }
 
 /// 7's network picture at `px` square: a cable's screen with its plug, the wireless bars by the
@@ -190,14 +215,12 @@ pub fn seven_speaker(volume: f32, muted: bool, px: i32) -> Icon {
 /// connected. 7 lit nothing while data moved.
 pub fn seven_network(n: &Network, px: i32) -> Icon {
     sized(
-        match (is_cable(n), n.connected) {
-            (true, true) => WIRED,
-            (true, false) => WIRED_OFF,
-            (false, true) => match seven_bars(n.signal) {
-                5 => WIRELESS,
-                b => WIRELESS_BARS[usize::from(b)],
-            },
-            (false, false) => WIRELESS_OFF,
+        match seven_network_picture(n) {
+            NetworkPicture::Wired => WIRED,
+            NetworkPicture::WiredOff => WIRED_OFF,
+            NetworkPicture::Wireless(5) => WIRELESS,
+            NetworkPicture::Wireless(b) => WIRELESS_BARS[usize::from(b.min(4))],
+            NetworkPicture::WirelessOff => WIRELESS_OFF,
         },
         px,
     )
@@ -258,12 +281,7 @@ const MAINS_LEVELS: usize = 33; // 33..=42
 /// level (nine steps), with the yellow warning at 10% and below and the red cross at 5% and below
 /// (Windows 7's own warning levels); without a reading the empty dark battery.
 pub fn seven_power(p: &Power, px: i32) -> Icon {
-    let (frame, over) = match (p.on_ac, p.percent.map(|v| u32::from(v.min(100)))) {
-        (Some(true), Some(v)) => (MAINS_LEVELS + ((v * 9 + 50) / 100) as usize, None),
-        (Some(true), None) => (MAINS_DARK, None),
-        (_, None) => (NO_READING, None),
-        (_, Some(v)) => (LEVELS + ((v * 8 + 50) / 100) as usize, if v <= 5 { Some(CRITICAL) } else if v <= 10 { Some(LOW) } else { None }),
-    };
+    let (frame, over) = seven_power_cells(p);
     let size = BATTERY.iter().map(|&(s, _)| s).find(|&s| s >= px).unwrap_or(32);
     let pic = BATTERY.iter().find(|&&(s, _)| s == size).map_or(BATTERY[0].1, |&(_, p)| p);
     let strip = crate::luna::icon_of(pic.bytes(), size * 43);
@@ -277,6 +295,17 @@ pub fn seven_power(p: &Power, px: i32) -> Icon {
     if size == px { icon } else { crate::xp4::resample(&icon, px, px) }
 }
 
+/// The battery strip's cell for `p` and the warning's cell drawn over it (`seven_power`; the
+/// master's 43 cells are the same: `seven4::icons`).
+pub fn seven_power_cells(p: &Power) -> (usize, Option<usize>) {
+    match (p.on_ac, p.percent.map(|v| u32::from(v.min(100)))) {
+        (Some(true), Some(v)) => (MAINS_LEVELS + ((v * 9 + 50) / 100) as usize, None),
+        (Some(true), None) => (MAINS_DARK, None),
+        (_, None) => (NO_READING, None),
+        (_, Some(v)) => (LEVELS + ((v * 8 + 50) / 100) as usize, if v <= 5 { Some(CRITICAL) } else if v <= 10 { Some(LOW) } else { None }),
+    }
+}
+
 fn frame_of(strip: &Icon, size: i32, i: usize) -> Icon {
     let x0 = i as i32 * size;
     let pixels = (0..size).flat_map(|y| (0..size).map(move |x| (x0 + x, y))).map(|(x, y)| strip.pixels[(y * strip.width + x) as usize]).collect();
@@ -284,7 +313,7 @@ fn frame_of(strip: &Icon, size: i32, i: usize) -> Icon {
 }
 
 /// `src` over `dst`, both straight ARGB.
-fn over_straight(dst: u32, src: u32) -> u32 {
+pub(crate) fn over_straight(dst: u32, src: u32) -> u32 {
     let (sa, da) = (src >> 24, dst >> 24);
     if sa == 255 || da == 0 {
         return src;

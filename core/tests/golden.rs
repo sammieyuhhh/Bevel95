@@ -561,11 +561,14 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         battery_percent: false,
         update_check: true,
         windows_display: false,
-        seven_thick: false,
         seven_aero: false,
         seven_color: bevel_core::seven::glass::Colorization::default(),
         seven_transparency: true,
         xp_upscaled: false,
+        seven_upscaled: true,
+        seven_smooth_letters: true,
+        vista_upscaled: true,
+        vista_smooth_letters: true,
         portable: false,
         desktop_shortcuts: false,
         pointers: Default::default(),
@@ -612,11 +615,14 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         battery_percent: false,
         update_check: true,
         windows_display: false,
-        seven_thick: false,
         seven_aero: false,
         seven_color: bevel_core::seven::glass::Colorization::default(),
         seven_transparency: true,
         xp_upscaled: false,
+        seven_upscaled: true,
+        seven_smooth_letters: true,
+        vista_upscaled: true,
+        vista_smooth_letters: true,
         portable: false,
         desktop_shortcuts: false,
         pointers: Default::default(),
@@ -650,11 +656,14 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         battery_percent: false,
         update_check: true,
         windows_display: false,
-        seven_thick: false,
         seven_aero: false,
         seven_color: bevel_core::seven::glass::Colorization::default(),
         seven_transparency: true,
         xp_upscaled: false,
+        seven_upscaled: true,
+        seven_smooth_letters: true,
+        vista_upscaled: true,
+        vista_smooth_letters: true,
         portable: false,
         desktop_shortcuts: false,
         pointers: Default::default(),
@@ -849,11 +858,14 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         battery_percent: false,
         update_check: true,
         windows_display: false,
-        seven_thick: false,
         seven_aero: false,
         seven_color: bevel_core::seven::glass::Colorization::default(),
         seven_transparency: true,
         xp_upscaled: false,
+        seven_upscaled: true,
+        seven_smooth_letters: true,
+        vista_upscaled: true,
+        vista_smooth_letters: true,
         portable: false,
         desktop_shortcuts: false,
         pointers: Default::default(),
@@ -2392,7 +2404,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero unticked (Basic), so the glass's colour and Transparency grey (the colour kept), the thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero unticked (Basic), so the glass's colour and Transparency grey (the colour kept), its two choices above size 1",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
@@ -3340,11 +3352,12 @@ fn seven_corners(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen
 }
 
-/// The 7 bar's right end at `dpi` with the box of hidden icons open above its arrow (brief 125):
-/// two icons on the bar, three made-up ones in the box, over a made-up blue desktop.
-fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
+/// The 7 bar's right end with the box of hidden icons open above its arrow (brief 125): two icons
+/// on the bar, three made-up ones in the box, over a made-up blue desktop.
+fn seven_box_scene() -> Framebuffer {
     use bevel_core::seven::{self, overflow};
-    let width = 1024 * dpi.quarters() / 4;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let width = 1024;
     let letters = dpi.letters(false);
     let space = seven::clock_space_for(letters, "3:45 PM", "11/25/2026");
     let l = seven::layout_with(dpi, width, 0, 2, space, true, 0);
@@ -3359,7 +3372,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
         ..seven::SevenBar::default()
     };
     let b = overflow::layout(dpi, 3, false);
-    let gap = 20 * dpi.quarters() / 4;
+    let gap = 20;
     let mut screen = Framebuffer::new(width, gap + b.height + l.height, rgb(0x3A6EA5));
     let mut fb = Framebuffer::new(width, l.height, 0);
     seven::paint(&mut fb, &bar, &l, letters);
@@ -3370,21 +3383,6 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))], &[]);
     screen.blit(&boxed, x, y);
     screen
-}
-
-/// The owner's pictures of the box of hidden icons (brief 125, written into `private`): the bar's
-/// right end at 2x with the box open, at most 560 wide for a phone, and the same at 1x and 2x whole.
-#[test]
-#[ignore = "writes the owner's pictures into private/"]
-fn write_owners_tray_box_pictures() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("win7-pc").join("for-owner");
-    std::fs::create_dir_all(&dir).unwrap();
-    let two = seven_box_scene(bevel_core::seven::Dpi::P200);
-    let small = part_of(&two, Rect::new(two.width - 560, 0, 560, two.height));
-    write_png(&dir.join("00-tray-box-small-for-phone.png"), &small);
-    write_png(&dir.join("20-tray-box-2x.png"), &two);
-    write_png(&dir.join("21-tray-box-1x.png"), &seven_box_scene(bevel_core::seven::Dpi::P100));
-    write_png(&dir.join("22-tray-box-1.5x.png"), &seven_box_scene(bevel_core::seven::Dpi::P150));
 }
 
 /// A picture for the owner (not a golden picture: written into `private`): the XP bar's left part
@@ -3531,23 +3529,7 @@ fn write_owners_corner_pictures() {
     let mut xp_before = s2.enlarge(&two_colours(layout.width + 2 * m, layout.height + 2 * m, 3));
     xp_before.blit(&bevel_core::xp4::upscale_on(&fb, &under, &ops, s2), 2 * m, 2 * m);
     let xp_after = xp_corners(8, true);
-    let seven_before = {
-        let after = seven_corners(bevel_core::seven::Dpi::P200);
-        let mut before = after.clone();
-        // (the border colour under the corners, as until brief 125)
-        let menu_w = after.width - 16;
-        let theme7 = &bevel_core::theme::WIN7;
-        let (r7, b7) = (load_font(theme7, false), load_font(theme7, true));
-        let fonts7 = Fonts { regular: &r7, bold: &b7 };
-        let programs: Vec<(String, Option<Icon>)> = [("Notes", &DOCUMENT), ("Mail", &MAIL), ("Calculator", &COMPUTER)].iter().map(|(n, a)| (n.to_string(), Some(icon(a, 2)))).collect();
-        let menu = bevel_core::seven_start::menu("User", &programs, 2000, bevel_core::seven::Dpi::P200);
-        let layout = bevel_core::seven_start::layout(&menu);
-        let mut fb = Framebuffer::new(layout.width, layout.height, bevel_core::seven::menu::BORDER);
-        paint::paint_menu(&mut fb, theme7, &fonts7, &menu, MenuStyle::SevenStart, &layout);
-        assert_eq!(fb.width, menu_w);
-        before.blit(&fb, 8, 8);
-        before
-    };
+    // (the 7 Start menu's pair at 200% went with Windows 7's per-size layouts, 2026-12-15)
     // The top left corners, 136 wide and 96 high, each enlarged 2 more times so the pixels show.
     let corner = |pic: &Framebuffer| {
         let small = part_of(pic, Rect::new(0, 0, 68, 48));
@@ -3561,20 +3543,13 @@ fn write_owners_corner_pictures() {
         out
     };
     let xp_dir = private.join("probes").join("xp-assets").join("v1-built");
-    let seven_dir = private.join("probes").join("win7-pc").join("for-owner");
     std::fs::create_dir_all(&xp_dir).unwrap();
-    std::fs::create_dir_all(&seven_dir).unwrap();
     let small = pair(&xp_before, &xp_after);
     assert!(small.width <= 560);
     write_png(&xp_dir.join("00-corners-small-for-phone.png"), &small);
     write_png(&xp_dir.join("10-corners-before-2x.png"), &xp_before);
     write_png(&xp_dir.join("11-corners-after-upscaled-2x.png"), &xp_after);
     write_png(&xp_dir.join("12-corners-after-exact-2x.png"), &xp_corners(8, false));
-    let small = pair(&seven_before, &seven_corners(bevel_core::seven::Dpi::P200));
-    assert!(small.width <= 560);
-    write_png(&seven_dir.join("00-corners-small-for-phone.png"), &small);
-    write_png(&seven_dir.join("10-corners-before-2x.png"), &seven_before);
-    write_png(&seven_dir.join("11-corners-after-2x.png"), &seven_corners(bevel_core::seven::Dpi::P200));
 }
 
 fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
@@ -3588,7 +3563,7 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
         t.state = if i == 3 { TaskState::Active } else { TaskState::Normal };
         t
     }).collect();
-    vec![
+    let mut scenes = vec![
         Scene { section, name: "winxp-bar-three".into(), caption: "XP bar style: three buttons, the last in front (as GUIdebook's taskbar strip)", image: xp_bar(three, false, "10:35 AM") },
         Scene { section, name: "winxp-bar-one-front".into(), caption: "XP bar style: one button, in front", image: xp_bar(vec![task("My Computer", &COMPUTER, TaskState::Active)], false, "10:35 AM") },
         Scene { section, name: "winxp-bar-start-hot".into(), caption: "XP bar style: Start under the pointer, a button in front and one flashing (TaskBandFlashButton, PROVISIONAL)", image: xp_bar_states(PointerPart::Start, false) },
@@ -3641,10 +3616,8 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             image: style_pictures_scene(true),
         },
         Scene { section: "Windows 7 (bar style)", name: "win7-start-menu".into(), caption: "7 bar style: the Start menu over the bar (made-up names; the user \"User\")", image: seven_start_scene() },
-        Scene { section: "Windows 7 (bar style)", name: "win7-tray-box".into(), caption: "7 bar style (GitHub issue 13): the box of hidden icons open over the arrow, with Windows 7's Customize... line under the icons (it opens Bevel95 Settings' Notification Icons)", image: seven_box_scene(bevel_core::seven::Dpi::P100) },
+        Scene { section: "Windows 7 (bar style)", name: "win7-tray-box".into(), caption: "7 bar style (GitHub issue 13): the box of hidden icons open over the arrow, with Windows 7's Customize... line under the icons (it opens Bevel95 Settings' Notification Icons)", image: seven_box_scene() },
         Scene { section: "Windows 7 (bar style)", name: "win7-start-menu-corners-100".into(), caption: "7 Start menu at 100% over a made-up two-coloured background (brief 125): its rounded top corners see-through", image: seven_corners(bevel_core::seven::Dpi::P100) },
-        Scene { section: "Windows 7 (bar style)", name: "win7-start-menu-corners-150".into(), caption: "The same at 150%", image: seven_corners(bevel_core::seven::Dpi::P150) },
-        Scene { section: "Windows 7 (bar style)", name: "win7-start-menu-corners-200".into(), caption: "The same at 200%", image: seven_corners(bevel_core::seven::Dpi::P200) },
         Scene {
             section: "Windows 7 (bar style)",
             name: "win7-bar-soft-icons".into(),
@@ -3661,13 +3634,13 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             section: "Windows 7 (bar style)",
             name: "win7-size-3-start-menu".into(),
             caption: "7 bar style at size 3 (2026-12-08): the bar and the Start menu at 150%, enlarged 2x (sizes above 2 are a measured size's picture enlarged)",
-            image: seven_size_scene(12, false),
+            image: seven_size_scene(12),
         },
         Scene {
             section: "Windows 7 (bar style)",
             name: "win7-size-4-start-menu".into(),
             caption: "7 bar style at size 4 (2026-12-08): the bar and the Start menu at 200%, enlarged 2x",
-            image: seven_size_scene(16, false),
+            image: seven_size_scene(16),
         },
         Scene {
             section: "Windows 7 (bar style)",
@@ -3681,7 +3654,1237 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             caption: "The same at size 2.75: the 100% bar on its glass enlarged 2.75x the even way (area average)",
             image: seven_glass_size_scene(11),
         },
-    ]
+    ];
+    // 2026-12-15: the 7 bar drawn sharp from its masters (`seven_drawn = upscaled`, the default),
+    // its 100% layout times the size; Aero over the made-up backdrop, Basic on its opaque body.
+    use bevel_core::seven4::bar::Letters;
+    let section = "Windows 7 (bar style)";
+    for (q, label) in [(5, "1-25"), (6, "1-5"), (8, "2"), (12, "3"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-aero-{label}"),
+            caption: "7 bar with Aero drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, the glass the 100% glass enlarged smoothly, the parts sampled at the size, the letters Windows 7's own at the size (above 2 the 24 px ones enlarged); a stack of three, a pinned program, two notification icons behind the arrow",
+            image: seven_hd_scene(q, true, true, Letters::Smooth, None, false, false, 640),
+        });
+    }
+    for (q, label) in [(5, "1-25"), (6, "1-5"), (8, "2"), (12, "3"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-basic-{label}"),
+            caption: "The same in Windows 7 Basic: its opaque body under the same masters (its delivery's composition), Show desktop over the end zone",
+            image: seven_hd_scene(q, false, true, Letters::Smooth, None, false, false, 640),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-aero-2-exact".into(),
+        caption: "7 bar with Aero at 2, drawn exactly (`seven_drawn = exact`): the 100% picture enlarged",
+        image: seven_hd_scene(8, true, false, Letters::Smooth, None, false, false, 640),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-aero-2-original-letters".into(),
+        caption: "7 bar with Aero at 2 from the masters with the original letters (`seven_letters = original`): the 100% letters enlarged",
+        image: seven_hd_scene(8, true, true, Letters::Original, None, false, false, 640),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-orb-2".into(),
+        caption: "The orb at 2 from its 8x strip: resting, under the pointer, held, the menu open; Aero above, Basic below",
+        image: seven_hd_orb_scene(),
+    });
+    // 2026-12-15, stage 3: 7's Start menu drawn from its masters above size 1.
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-start-aero-{label}"),
+            caption: "7's Start menu with Aero drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, the body laid on its glass with the masks' fractional coverage (the 1x glass of the made-up backdrop enlarged smoothly), every part sampled at the size, Windows 7's own letters at the size; Documents under the pointer",
+            image: seven_hd_menu_scene(q, true, MenuView::Normal, None),
+        });
+    }
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-start-basic-{label}"),
+            caption: "The same in Windows 7 Basic: its own body's masters, opaque but for the curved top corners' fractional edge",
+            image: seven_hd_menu_scene(q, false, MenuView::Normal, None),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-start-search-2".into(),
+        caption: "7's Start menu searching at 2, Aero, from its masters: the one pane (812 with its mask), two groups of results, the first chosen (601), the box with the text, its caret and the clear button",
+        image: seven_hd_menu_scene(8, true, MenuView::Search, None),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-start-all-programs-2".into(),
+        caption: "7's Start menu at 2, Aero, All Programs opened in place from its masters: a row under the pointer (603), the scroll bar's track, thumb, gripper and arrow buttons, Back",
+        image: seven_hd_menu_scene(8, true, MenuView::AllPrograms, None),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-start-corners-light-2".into(),
+        caption: "The Aero menu's top corners at 2 over a light backdrop (enlarged 4x for the eye): the masks' fractional coverage, the glass through it",
+        image: seven_hd_menu_corners(rgb(0xF0F0F0)),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-start-corners-dark-2".into(),
+        caption: "The same over a dark backdrop",
+        image: seven_hd_menu_corners(rgb(0x101820)),
+    });
+    // 2026-12-15, stage 4: popup menus, a stack's list and tooltips drawn from their masters (the
+    // same under Aero and Basic: Windows 7's Menu, Tooltip and list pictures have no glass).
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-popup-{label}"),
+            caption: "7's popup menu (the bar's right-click menu, made-up check) drawn from Bevel95's own masters (2026-12-15): border, face, gutter, the entry under the pointer, separators, the check on its background, the submenu arrow, a grayed entry, the access keys' lines; Windows 7's own letters at the size",
+            image: seven_hd_popup_scene(q, false),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-window-menu-2".into(),
+        caption: "7's window menu at 2 from its masters: Restore, Minimize, Maximize and Close's pictures (grayed where the entry is), Close under the pointer with its shortcut",
+        image: seven_hd_popup_scene(8, true),
+    });
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-list-{label}"),
+            caption: "7's list of a stack's windows from its masters (1045, the second window under the pointer: 1034's fourth state), the windows' pictures at their final size from a large one, white letters",
+            image: seven_hd_list_scene(q),
+        });
+    }
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-tooltip-{label}"),
+            caption: "7's tooltips from their master (881) over a made-up two-coloured backdrop: the clock's and the bar's own (Start), their rounded corners' fractional coverage over what is behind",
+            image: seven_hd_tooltip_scene(q),
+        });
+    }
+    // 2026-12-15: the Vista style. Size 1 as it paints today (the reference for the future), and above
+    // size 1 drawn sharp from its own masters (`vista_drawn = upscaled`, the default).
+    let vsection = "Windows Vista (bar style)";
+    scenes.push(Scene { section: vsection, name: "vista-bar-1".into(), caption: "Vista bar at size 1 as painted today (made-up names): Quick Launch with Show desktop under the pointer, a button in front, a group of two, a flashing one, two notification icons behind the arrow, the clock; the orb's rows above the bar (its own window) over a made-up backdrop", image: vista_bar_scene(4, None, false) });
+    scenes.push(Scene { section: vsection, name: "vista-start-menu-1".into(), caption: "Vista's Start menu at size 1 as painted today over a made-up backdrop (made-up names; the user \"User\"; Documents under the pointer)", image: vista_menu_scene(4) });
+    for (q, label) in [(4, "1"), (8, "2")] {
+        scenes.push(Scene {
+            section: vsection,
+            name: format!("vista-search-{label}"),
+            caption: "Vista's Start menu searching in itself (2026-12-16): \"n\" typed, the caret after it, the results in the left pane (Programs, made-up names, the first chosen by the keys: Vista's own 565), \"See all results\" and \"Search the Internet\", Vista's cross in the box; at 2 its 100% picture enlarged (the search view has no masters yet)",
+            image: vista_search_scene(q),
+        });
+    }
+    scenes.push(Scene { section: vsection, name: "vista-popup-1".into(), caption: "Vista's popup menu at size 1 as painted today: the bar's right-click menu with a made-up check, a grayed entry, an entry under the pointer", image: vista_popup_scene(4) });
+    scenes.push(Scene { section: vsection, name: "vista-tooltip-1".into(), caption: "Vista's tooltip at size 1 as painted today over a made-up two-coloured backdrop", image: vista_tooltip_scene(4) });
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene { section: vsection, name: format!("vista-hd-bar-{label}"), caption: "Vista bar drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, every part sampled at the size, the letters Segoe UI at the size; the orb one sample split between its own window above the bar and the bar (no seam)", image: vista_bar_scene(q, None, false) });
+        scenes.push(Scene { section: vsection, name: format!("vista-hd-start-menu-{label}"), caption: "Vista's Start menu drawn from its masters: the body with its top corners' fractional coverage, the tile, the rows, the search box with its magnifier and hint, the power, lock and arrow buttons, the bold words Vista's own; Documents under the pointer", image: vista_menu_scene(q) });
+        scenes.push(Scene { section: vsection, name: format!("vista-hd-popup-{label}"), caption: "Vista's popup menu drawn from its masters (Vista's own entry under the pointer, check background; the border, face, gutter, check, arrow and separator 7's, byte for byte Vista's at 100%)", image: vista_popup_scene(q) });
+        scenes.push(Scene { section: vsection, name: format!("vista-hd-tooltip-{label}"), caption: "Vista's tooltip from its master (771's), its rounded corners' coverage over what is behind", image: vista_tooltip_scene(q) });
+    }
+    scenes.push(Scene { section: vsection, name: "vista-hd-orb-2".into(), caption: "The Vista orb at 2: resting, under the pointer, held, the menu open; each the cap above the bar and the bar's part from one sample", image: vista_orb_scene(8) });
+    scenes.push(Scene { section: vsection, name: "vista-hd-list-2".into(), caption: "Vista's group list at 2 from its masters: the dark face, the second entry under the pointer, the windows' pictures (the first given large), white names", image: vista_list_scene(8) });
+    // 2026-12-15, stage 5: DWM's frame from the new material, the box of hidden icons, the Jump
+    // List and Aero Peek's sheets drawn sharp at the size.
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-box-aero-{label}"),
+            caption: "7's box of hidden icons with Aero drawn from Bevel95's own masters (2026-12-15): DWM's frame and shadow from the new 8-coefficient material over the 1x glass of a made-up backdrop enlarged smoothly, the corners' glow and the band, the face, the middle cell under the pointer (1061), the Customize band and link; one icon given large (sharp), two small",
+            image: seven_hd_box_scene(q, true),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-box-basic-2".into(),
+        caption: "The same box at 2 in Windows 7 Basic: its one-pixel frame (646464) two pixels, no glass, the cells plain",
+        image: seven_hd_box_scene(8, false),
+    });
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-jump-aero-{label}"),
+            caption: "7's Jump List with Aero from Bevel95's own masters: DWM's frame from the new material, the face (779), two categories' titles and lines, a pinned place under the pointer with its unpin glyph (jump-unpin-16), the tasks' band, the program's picture, the unpin and close glyphs at their final size, the letters smoothed in grey",
+            image: seven_hd_jump_scene(q, true),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-jump-basic-2".into(),
+        caption: "The same Jump List at 2 in Windows 7 Basic (its one-pixel frame, PROVISIONAL as at 1x)",
+        image: seven_hd_jump_scene(8, false),
+    });
+    for (q, label) in [(8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-peek-{label}"),
+            caption: "Aero Peek's sheets from the new 4-byte material: an inactive window's sheet behind the active one's over a made-up backdrop, the reflection once over both, the outline, the shadow and the glow a pixel times the size",
+            image: seven_hd_peek_scene(q),
+        });
+    }
+    // 2026-12-15, stage 6: the volume and network flyouts and the bar's own notification pictures.
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-volume-aero-{label}"),
+            caption: "7's volume flyout with Aero drawn from Bevel95's own masters (2026-12-15): DWM's frame from the new material, the device's box under the pointer (its picture from its native sizes), the wedge, the channel and the meter at the final size (a sound at 60% playing, the volume at 70%), the thumb, the speaker in the mute button, Mixer",
+            image: seven_hd_volume_scene(q, true),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-volume-basic-2".into(),
+        caption: "The same flyout at 2 without glass (its one-pixel frame), muted: the muted thumb at half its strength, the muted speaker",
+        image: seven_hd_volume_scene(8, false),
+    });
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-network-aero-{label}"),
+            caption: "7's network flyout with Aero from Bevel95's own masters: a connected home network (its picture from the native 32 and 48), the refresh button under the pointer, the Wi-Fi list (made-up names): the connected one in bold with its bars, one under the pointer, one selected with Connect automatically and Connect, an open network's shield",
+            image: seven_hd_network_scene(q, true),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-network-basic-2".into(),
+        caption: "The same flyout at 2 without glass (its one-pixel frame)",
+        image: seven_hd_network_scene(8, false),
+    });
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-tray-icons-{label}"),
+            caption: "The bar's own notification pictures under the 7 style from their 64-pixel masters at the final size: the speaker silent, low, middle, loud and muted; the cable connected and not, the wireless bars 0 to 5 and not connected; the battery at 90, 50 and 8% (the warning over it), 4% (the cross), on mains at 60%, no reading",
+            image: seven_hd_tray_icons_scene(q),
+        });
+    }
+    // 2026-12-15, stage 7: the previews of a button's windows drawn from their masters.
+    for (q, label) in [(6, "1-5"), (8, "2"), (16, "4")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-preview-{label}"),
+            caption: "7's previews of a button's two windows with Aero drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, the shadow (1033), the frame (1032) on the 1x glass of a made-up backdrop enlarged smoothly through its mask's fractional coverage (RGB = F + G (M - A), alpha M + S), the window in front lit, the second under the pointer with its close button and cross, the borders round the live pictures (grey stand-ins here: DWM draws them), the titles in Windows 7's own letters at the size",
+            image: seven_hd_preview_scene(q),
+        });
+    }
+    // 2026-12-15, stage 8: Bevel95's own windows in the 7 look, their parts from the masters.
+    for (q, label) in [(6, "1-5"), (8, "2")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-settings-theme-{label}"),
+            caption: "Bevel95 Settings' Theme page in Windows 7's dialog look at the size, the upscaled way (2026-12-15): the 1x window enlarged, then every part of the 7 skin laid again from Bevel95's own masters at the size (the tabs, the group boxes, the check boxes and option buttons, the drop-down lists, the push buttons, the caption's X); the letters, the drop-down glyph, the pane's line and DWM's glass frame as enlarged",
+            image: seven_hd_sheet_scene(q, properties::Sheet::Bevel95, 1, false, None),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-taskbar-properties-2".into(),
+        caption: "Taskbar Properties' first page in Windows 7's dialog look at 2 from the masters, the pointer on the caption's X (its glow and hot state)",
+        image: seven_hd_sheet_scene(8, properties::Sheet::Taskbar, 0, false, Some((330, 8))),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-hd-basic-frame-2".into(),
+        caption: "The same window under Windows 7 Basic at 2 (as Connect to a Network has it): Basic's caption, frame strips, close button and its X and the sheet's icon from the Basic delivery's chrome masters",
+        image: seven_hd_sheet_scene(8, properties::Sheet::Taskbar, 0, true, None),
+    });
+    // 2026-12-16: Windows 7's Shut Down Windows (the 7 Start menu's Shut down), Aero and Basic, at 1 and
+    // at 2 the upscaled way, and its list open.
+    for (basic, look) in [(false, "aero"), (true, "basic")] {
+        for (q, label) in [(4, "1"), (8, "2")] {
+            scenes.push(Scene {
+                section,
+                name: format!("win7-shutdown-{look}-{label}"),
+                caption: "Windows 7's Shut Down Windows (Alt+F4 on its desktop), which the 7 style's Shut down button opens with Shut down chosen: the banner and computer cut from the Reference PC, the read-only list, OK, Cancel, Help; the frame without icon or X (at 2: the controls from their masters, the banner and computer the 100% pictures enlarged until their masters come)",
+                image: seven_shut_down_scene(q, basic, false),
+            });
+        }
+    }
+    // 2026-12-16: Bevel95's own windows and Run in Windows 7's frame and dialog look (`seven::framed`),
+    // Aero and Basic, at 1 and at 2 the upscaled way.
+    for (basic, look) in [(false, "aero"), (true, "basic")] {
+        for (q, label) in [(4, "1"), (8, "2")] {
+            for (window, caption) in [
+                ("run", "Windows 7's own Run under the 7 style (measured on the Reference PC: its picture, words, editable box and buttons) in Windows 7's frame (Aero's or Basic's)"),
+                ("about", "About Bevel95 under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
+                ("welcome", "The welcome under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
+                ("quick-search", "Quick Search with \"p\" typed under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
+                ("datetime", "Date/Time Properties under the 7 style: 2000's pages in Windows 7's frame (Aero's or Basic's), colours and controls"),
+            ] {
+                scenes.push(Scene { section, name: format!("win7-{window}-{look}-{label}"), caption, image: seven_framed_scene(window, q, basic) });
+            }
+        }
+    }
+    scenes.push(Scene {
+        section,
+        name: "win7-shutdown-open-1".into(),
+        caption: "The same window with its list open (the entries Bevel95 can carry out: Switch user, Log off, Restart, Sleep, Shut down)",
+        image: seven_shut_down_scene(4, false, true),
+    });
+    scenes.push(Scene {
+        section,
+        name: "win7-shutdown-open-hibernate-1".into(),
+        caption: "The same list on a PC that can hibernate: Hibernate after Sleep, before Shut down, as Windows 7 listed it",
+        image: seven_shut_down_scene_on(4, false, true, true),
+    });
+    // 2026-12-16, the Vista dress: Windows Vista's Shut Down Windows, Run, and Bevel95's own windows in
+    // Vista Basic's frame with Vista's controls, at 1 and at 2 the upscaled way.
+    for (q, label) in [(4, "1"), (8, "2")] {
+        scenes.push(Scene {
+            section,
+            name: format!("vista-shutdown-{label}"),
+            caption: "Windows Vista's Shut Down Windows (measured on the Vista Reference PC), which the Vista style's power button and its arrow's Restart, Shut Down and Log Off open with that choice chosen: Vista's banner (cut from the PC; at 2 from the art pack's master), Windows 7's computer picture (the same pixels on Vista's screen), Vista's read-only list and push buttons, Vista Basic's caption without icon or X",
+            image: shut_down_scene(q, true, true, false, false),
+        });
+        for (window, caption) in [
+            ("run", "Windows Vista's Run under the Vista style: the same client as Windows 7's (Vista's capture: two rows higher in Vista Basic's two-row-shorter caption), Vista's push buttons, Vista Basic's frame and close face"),
+            ("about", "About Bevel95 under the Vista style: Vista Basic's frame, Vista's colours and controls"),
+            ("welcome", "The welcome under the Vista style: Vista Basic's frame, Vista's colours and controls"),
+            ("quick-search", "Quick Search with \"p\" typed under the Vista style: Vista Basic's frame, Vista's colours and controls; the field Vista's editable box, the list Vista's list box without column headers, the chosen row Vista's light blue"),
+            ("notify-icons", "Bevel95's Notification Icons (Bevel95 Settings > Taskbar > Customize...) under the Vista style: Vista Basic's frame and Vista's controls (until 2026-12-16 XP's Customize Notifications)"),
+            ("size-question", "The bar's Size question (a size between whole numbers drawn exactly) under the Vista style: Vista Basic's frame and Vista's push buttons"),
+        ] {
+            scenes.push(Scene { section, name: format!("vista-{window}-{label}"), caption, image: framed_scene(window, q, true, true) });
+        }
+        for (window, caption) in [
+            ("notify-icons", "Bevel95's Notification Icons under the 7 style (Basic): Windows 7 Basic's frame and the 7 controls (until 2026-12-16 the 2000 look)"),
+            ("size-question", "The bar's Size question under the 7 style (Basic): Windows 7 Basic's frame and the 7 push buttons (until 2026-12-16 the 2000 look)"),
+        ] {
+            scenes.push(Scene { section, name: format!("win7-{window}-basic-{label}"), caption, image: framed_scene(window, q, true, false) });
+        }
+        scenes.push(Scene {
+            section,
+            name: format!("vista-settings-theme-{label}"),
+            caption: "Bevel95 Settings' Theme page under the Vista style: Vista Basic's frame without icon, Vista's push buttons and drop-down lists, Windows 7's tabs, boxes and group boxes (Vista's own pictures are the same bytes)",
+            image: sheet_scene(q, properties::Sheet::Bevel95, 1, true, true, None),
+        });
+    }
+    scenes.push(Scene {
+        section,
+        name: "vista-shutdown-open-1".into(),
+        caption: "Vista's Shut Down Windows with its list open on a PC that can hibernate: Switch User, Log off, Restart, Sleep, Hibernate, Shut Down (Vista's words and capitals)",
+        image: shut_down_scene(4, true, true, true, true),
+    });
+    // 2026-12-16: Windows 7's own Taskbar and Start Menu Properties (its Taskbar tab) and Date and Time,
+    // Aero and Basic, at 1 and at 2 the upscaled way.
+    for (basic, look) in [(false, "aero"), (true, "basic")] {
+        for (q, label) in [(4, "1"), (8, "2")] {
+            scenes.push(Scene {
+                section,
+                name: format!("win7-taskbar-tab-{look}-{label}"),
+                caption: "Windows 7's own Taskbar and Start Menu Properties under the 7 style, its Taskbar tab (measured on the Reference PCs): Auto-hide and Aero Peek work (Peek greyed under Basic, as Windows 7 Basic showed it); Lock the taskbar, small icons, the location and the buttons' list greyed (Bevel95's 7 bar stands at the bottom and always combines); Customize... is Bevel95's notification icons window",
+                image: seven_form_scene(seven_taskbar_window(basic), q),
+            });
+            scenes.push(Scene {
+                section,
+                name: format!("win7-date-and-time-{look}-{label}"),
+                caption: "Windows 7's own Date and Time under the 7 style (measured on the Reference PC): Windows 7's clock face (timedate.cpl's), the hands drawn for the time, the long date and time, the zone and the daylight saving note; the two Change buttons open Bevel95's Date/Time Properties on that page; Notify greyed; the other two tabs left out (Bevel95 has no additional clocks or Internet time)",
+                image: seven_form_scene(seven_date_time_window(basic), q),
+            });
+        }
+    }
+    scenes
+}
+
+/// Windows 7's own Taskbar tab as the Reference PC showed it (Auto-hide off, Aero Peek on).
+fn seven_taskbar_window(basic: bool) -> bevel_core::seven::taskbar_props::SevenTaskbarWindow {
+    use bevel_core::aero_controls::Glass;
+    let glass = Glass { glass: Framebuffer::new(1, 1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic, active: true, vista: false };
+    bevel_core::seven::taskbar_props::SevenTaskbarWindow::new(false, true, glass)
+}
+
+/// Windows 7's own Date and Time at the Reference PC's moment (2026-11-25, 3:02:41 PM, Pacific Time).
+fn seven_date_time_window(basic: bool) -> bevel_core::seven::date_time::SevenDateTime {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::seven::date_time::{Rule, SevenDateTime, dst_note};
+    let glass = Glass { glass: Framebuffer::new(1, 1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic, active: true, vista: false };
+    let now = bevel_core::datetime::Moment { year: 2026, month: 11, day: 25, hour: 15, minute: 2, second: 41 };
+    let begins = Rule { month: 3, week: 2, weekday: 0, hour: 2, minute: 0 };
+    let ends = Rule { month: 11, week: 1, weekday: 0, hour: 2, minute: 0 };
+    SevenDateTime::new(now, "(UTC-08:00) Pacific Time (US & Canada)".into(), dst_note(now, begins, ends, 60), glass)
+}
+
+/// A 7 window drawn as the kit's host draws it at Bevel95's size `quarters` (the upscaled way above 1).
+fn seven_form_scene<F: bevel_core::kit::Form>(mut w: F, quarters: i32) -> Framebuffer {
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    w.layout(&f);
+    let (width, height) = w.size();
+    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
+    bevel_core::aero_controls::set_upscaled(true);
+    let ((), ops) = bevel_core::luna::parts(true, || w.paint(&mut one, &bevel_core::theme::WIN7_DIALOGS, &f));
+    if quarters == 4 {
+        return one;
+    }
+    let scale = Scale::from_quarters(quarters);
+    let mut big = scale.enlarge(&one);
+    bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
+    big
+}
+
+/// One of Bevel95's classic kit windows (`which`) in Windows 7's frame and dialog look
+/// (`seven::framed::SevenFramed`, theme `WIN7_DIALOGS`, the 7 look's letters) at Bevel95's size
+/// `quarters` (the upscaled way above 1), Aero's or Basic's frame over one glass colour.
+fn seven_framed_scene(which: &str, quarters: i32, basic: bool) -> Framebuffer {
+    framed_scene(which, quarters, basic, false)
+}
+
+/// The same in Windows 7's (`vista` false) or Windows Vista Basic's frame and dress (`VISTA_DIALOGS`).
+fn framed_scene(which: &str, quarters: i32, basic: bool, vista: bool) -> Framebuffer {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    use bevel_core::seven::framed::SevenFramed;
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+    let glass = || Some(Glass { glass: Framebuffer::new(1, 1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista });
+    fn drawn<F: Form>(mut w: SevenFramed<F>, quarters: i32, f: &Fonts, theme: &Theme) -> Framebuffer {
+        w.layout(f);
+        let (width, height) = w.size();
+        let mut one = Framebuffer::new(width, height, 0xFF00_0000);
+        bevel_core::aero_controls::set_upscaled(true);
+        bevel_core::aero_controls::set_vista_upscaled(true);
+        // (the host dresses a window of Vista's theme: `kit/paint.rs`)
+        let vista = bevel_core::theme::is_vista_dress(theme);
+        let ((), ops) = bevel_core::luna::parts(true, || bevel_core::aero_controls::dressed(vista, || w.paint(&mut one, theme, f)));
+        if quarters == 4 {
+            return one;
+        }
+        let scale = Scale::from_quarters(quarters);
+        let mut big = scale.enlarge(&one);
+        bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
+        big
+    }
+    match which {
+        "run" => drawn(SevenFramed::new(bevel_core::dialog::DialogWindow::new(Dialog::new_seven_run(), vec!["notepad".into()]), glass()), quarters, &f, theme),
+        "about" => drawn(SevenFramed::new(bevel_core::about::AboutWindow::new(Era::Win2000, "1a2b3c4"), glass()), quarters, &f, theme),
+        "welcome" => {
+            let welcome = bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1));
+            drawn(SevenFramed::new(bevel_core::welcome::WelcomeWindow::new(welcome, f.regular), glass()), quarters, &f, theme)
+        }
+        "quick-search" => {
+            use bevel_core::find::{self, FindWindow};
+            let mut window = FindWindow::new(Era::Win2000, find::programs(&sample_programs()), true);
+            // (the host's: under 7 and Vista the list as theirs)
+            window.plain_list = true;
+            window.typed('p');
+            drawn(SevenFramed::new(window, glass()), quarters, &f, theme)
+        }
+        "notify-icons" => {
+            use bevel_core::kit::{Key, Mods};
+            use bevel_core::notify_icons::{NotifyIconsWindow, Row};
+            let row = |art: &[&str; 16], name: &str, running: bool| Row { picture: Some(icon(art, 1)), name: name.to_string(), running };
+            let rows = vec![
+                (row(&MAIL, "Mail Checker", true), false),
+                (row(&COMPUTER, "Disk Monitor", true), true),
+                (row(&DOCUMENT, "Note Taker", true), true),
+                (row(&FOLDER, "Folder Sync", false), false),
+            ];
+            // (7's words under 7; Vista keeps XP's rule for hiding, so the classic words)
+            let mut window = NotifyIconsWindow::new(Era::Win2000, !vista, rows, true);
+            window.key(Key::Down, Mods::default());
+            drawn(SevenFramed::new(window, glass()), quarters, &f, theme)
+        }
+        "size-question" => {
+            let w = bevel_core::delete_confirm::ConfirmWindow::new(Era::Win2000, bevel_core::delete_confirm::Question::KeepSize, false);
+            drawn(SevenFramed::new(w, glass()), quarters, &f, theme)
+        }
+        _ => {
+            let shown = bevel_core::datetime::Moment { year: 2026, month: 12, day: 16, hour: 10, minute: 9, second: 30 };
+            let d = bevel_core::datetime::DateTime::new(Era::Win2000, shown, "Pacific Standard Time".to_string());
+            drawn(SevenFramed::new(bevel_core::datetime::DateTimeWindow::new(d, &f), glass()), quarters, &f, theme)
+        }
+    }
+}
+
+/// Windows 7's Shut Down Windows at Bevel95's size `quarters` (the upscaled way above 1), Aero or
+/// Basic over one glass colour, its list open or not, the keys' underlines shown (opened by Alt+F4).
+fn seven_shut_down_scene(quarters: i32, basic: bool, open: bool) -> Framebuffer {
+    seven_shut_down_scene_on(quarters, basic, open, false)
+}
+
+/// The same on a PC that can hibernate (`hibernate`: Hibernate in the list) or cannot.
+fn seven_shut_down_scene_on(quarters: i32, basic: bool, open: bool, hibernate: bool) -> Framebuffer {
+    shut_down_scene(quarters, basic, false, open, hibernate)
+}
+
+/// Windows 7's (`vista` false) or Windows Vista's Shut Down Windows (the same form, Vista's layout).
+fn shut_down_scene(quarters: i32, basic: bool, vista: bool, open: bool, hibernate: bool) -> Framebuffer {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    use bevel_core::seven::shut_down::{Choice, Part, ShutDownWindow};
+    let scale = Scale::from_quarters(quarters);
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    let glass = Glass { glass: Framebuffer::new(1, 1, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista };
+    let mut w = ShutDownWindow::new(Choice::ShutDown, glass, hibernate);
+    w.layout(&f);
+    w.show_keys();
+    if open {
+        w.press(Some(Part::List), 0, 0);
+    }
+    let (width, height) = w.size();
+    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
+    bevel_core::aero_controls::set_upscaled(true);
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+    let ((), ops) = bevel_core::luna::parts(true, || w.paint(&mut one, theme, &f));
+    if quarters == 4 {
+        return one;
+    }
+    let mut big = scale.enlarge(&one);
+    bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
+    big
+}
+
+/// Page `page` of `sheet` in Windows 7's dialog look (`WIN7_DIALOGS`, Aero or Basic's frame over one
+/// glass colour) at Bevel95's size `quarters` drawn the upscaled way, as the kit's host does: the 1x
+/// window painted while its parts are noted, enlarged, the parts laid again from their masters.
+fn seven_hd_sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool, hot: Option<(i32, i32)>) -> Framebuffer {
+    sheet_scene(quarters, sheet, page, basic, false, hot)
+}
+
+/// The same under the 7 style (`vista` false) or the Vista style (Vista Basic's frame and dress).
+fn sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool, vista: bool, hot: Option<(i32, i32)>) -> Framebuffer {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    use bevel_core::theme::BarStyle;
+    let scale = Scale::from_quarters(quarters);
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    let style = if vista { BarStyle::Vista } else { BarStyle::Seven };
+    let values = properties::Values { bar_style: style, seven_aero: !basic, ..settings_values(&WIN2000, Era::Win2000) };
+    let mut p = properties::Properties::new(sheet, Era::Win2000, values);
+    p.show_page(page);
+    let mut w = properties::PropertiesWindow::new(p, &f);
+    w.layout(&f);
+    let glass = |fb: Framebuffer| Glass { glass: fb, at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista };
+    w.seven = Some(glass(Framebuffer::new(1, 1, 0)));
+    let (width, height) = w.size();
+    w.seven = Some(glass(Framebuffer::new(width, height, rgb(0x6F8DB4))));
+    let mut one = Framebuffer::new(width, height, 0xFF00_0000);
+    bevel_core::aero_controls::set_upscaled(true);
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+    let ((), ops) = bevel_core::luna::parts(true, || bevel_core::luna_controls::with_hot(hot, || w.paint(&mut one, theme, &f)));
+    let mut big = scale.enlarge(&one);
+    bevel_core::luna::lay_masters_of(&mut big, &one, &ops, scale, false);
+    big
+}
+
+/// Stage 8: the 7 skin's parts are noted while a window paints (one for each control and the
+/// caption's X), laid again only above size 1, and noting them does not change the 1x picture.
+#[test]
+fn the_seven_skin_is_noted_without_changing_its_painting() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    let values = properties::Values { bar_style: bevel_core::theme::BarStyle::Seven, ..settings_values(&WIN2000, Era::Win2000) };
+    let mut w = properties::PropertiesWindow::new(properties::Properties::new(properties::Sheet::Taskbar, Era::Win2000, values), &f);
+    w.layout(&f);
+    let (width, height) = w.size();
+    w.seven = Some(Glass { glass: Framebuffer::new(width, height, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: false, active: true, vista: false });
+    let mut plain = Framebuffer::new(width, height, 0xFF00_0000);
+    w.paint(&mut plain, &bevel_core::theme::WIN7_DIALOGS, &f);
+    let mut noted = Framebuffer::new(width, height, 0xFF00_0000);
+    let ((), ops) = bevel_core::luna::parts(true, || w.paint(&mut noted, &bevel_core::theme::WIN7_DIALOGS, &f));
+    assert!(plain == noted, "noting the parts changes nothing at 1x");
+    let sevens = ops.iter().filter(|op| matches!(op.part, bevel_core::luna::Part::Seven(_))).count();
+    assert!(sevens >= 8, "{sevens} parts noted");
+    // At size 1 nothing is laid again.
+    let mut same = plain.clone();
+    bevel_core::luna::lay_masters_of(&mut same, &plain, &ops, Scale::ONE, false);
+    assert!(same == plain);
+}
+
+/// 7's previews of two windows at Bevel95's size `quarters` from their masters over the made-up
+/// backdrop, the first in front, the second under the pointer; DWM's live pictures stood in for by
+/// grey rectangles where the platform would lay them.
+fn seven_hd_preview_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::preview::{Pointer, Shown, layout_at};
+    let scale = Scale::from_quarters(quarters);
+    let screen = Rect::new(0, 0, scale.len(640), scale.len(330));
+    let button = scale.rect(Rect::new(240, 290, 60, 40));
+    let sizes = [(scale.len(584), scale.len(362)), (scale.len(300), scale.len(500))];
+    let l = layout_at(scale, &sizes, button, scale.at(290), screen).expect("fits");
+    // The glass behind the frame: the 1x glass of the backdrop there, enlarged smoothly, DWM's
+    // reflection laid at the screen's pixels (as the platform's `reflected`).
+    let (fx, fy) = (l.window.x + l.frame.x, l.window.y + l.frame.y);
+    let (x1, y1) = (scale.old(fx), scale.old(fy));
+    let small = hd_glass(x1, y1, scale.old_cover(l.frame.w), scale.old_cover(l.frame.h));
+    let mut glass = bevel_core::seven4::preview::glass_enlarged(&small, l.frame.w, l.frame.h, scale);
+    bevel_core::seven::glass::reflect(&mut glass, fx, fy, screen.w, screen.h);
+    let icons = [icon(&COMPUTER, quarters / 4 + 1), icon(&FOLDER, quarters / 4 + 1)];
+    let shown = [Shown { title: "My Computer", icon: Some(&icons[0]), front: true }, Shown { title: "A folder with a long name that is cut", icon: Some(&icons[1]), front: false }];
+    let (mut pic, shares) = bevel_core::seven4::preview::paint(&l, &glass, &shown, Pointer { entry: Some(1), on_close: false, down: false }, bevel_core::seven4::bar::Letters::Smooth);
+    let mut shares = shares;
+    for e in &l.entries {
+        for y in e.picture.y..e.picture.bottom() {
+            for x in e.picture.x..e.picture.right() {
+                pic.set(x, y, rgb(0x9A9A9A));
+                shares[(y * pic.width + x) as usize] = 255;
+            }
+        }
+    }
+    hd_over_backdrop(&pic, &shares, scale, (l.window.x, l.window.y), (screen.w, screen.h))
+}
+
+/// 2026-12-15, stage 7: the previews drawn from their masters are as large as their window at every
+/// quarter size, their live pictures the 1x ones times the size.
+#[test]
+fn the_sharp_previews_are_their_windows_size() {
+    use bevel_core::seven::preview::{Pointer, Shown, layout_at};
+    for q in [5, 6, 7, 8, 10, 12, 16] {
+        let s = Scale::from_quarters(q);
+        let l = layout_at(s, &[(s.len(400), s.len(300))], s.rect(Rect::new(300, 500, 60, 40)), s.at(500), Rect::new(0, 0, s.len(1000), s.len(540))).unwrap();
+        assert_eq!(l.scale, s, "q {q}");
+        let glass = Framebuffer::new(l.frame.w, l.frame.h, rgb(0x335577));
+        let (pic, shares) = bevel_core::seven4::preview::paint(&l, &glass, &[Shown { title: "Notepad", icon: None, front: true }], Pointer::default(), bevel_core::seven4::bar::Letters::Smooth);
+        assert_eq!((pic.width, pic.height, shares.len() as i32), (l.window.w, l.window.h, l.window.w * l.window.h), "q {q}");
+        // A 400 x 300 client at 1x is shown 147 x 110 (shrunk to fit 200 x 110), times the size.
+        let p = l.entries[0].picture;
+        assert!((p.w - s.len(147)).abs() <= 1 && (p.h - s.len(110)).abs() <= 1, "q {q}: {p:?}");
+    }
+}
+
+/// 7's volume flyout at Bevel95's size `quarters` from its masters, with Aero on the made-up
+/// backdrop's glass (a sound playing, the device's box under the pointer) or Basic (muted).
+fn seven_hd_volume_scene(quarters: i32, aero: bool) -> Framebuffer {
+    use bevel_core::seven::{Dpi, Press, flyout, volume};
+    let scale = Scale::from_quarters(quarters);
+    let l = volume::layout(Dpi::P100, if aero { flyout::border(Dpi::P100) } else { 1 });
+    let state = if aero {
+        volume::State { level: 0.7, peak: 0.6, device: (Press::Hot, 255), ..volume::State::default() }
+    } else {
+        volume::State { level: 0.4, muted: true, mute: (Press::Hot, 255), mixer_hot: true, ..volume::State::default() }
+    };
+    let (x1, y1) = (30, 20);
+    let glass = hd_glass(x1, y1, l.width, l.height);
+    let behind = aero.then(|| bevel_core::seven4::frame::Behind { glass: &glass, at: (scale.len(x1), scale.len(y1)), screen: (scale.len(1280), scale.len(1024)) });
+    bevel_core::seven4::frame::forget();
+    let (pic, shares) = bevel_core::seven4::volume::paint(&l, &state, scale, bevel_core::seven4::bar::Letters::Smooth, behind);
+    let [sl, st, ..] = bevel_core::seven4::frame::shadow(scale);
+    let at = if aero { (scale.len(x1) - sl, scale.len(y1) - st) } else { (scale.len(x1), scale.len(y1)) };
+    hd_over_backdrop(&pic, &shares, scale, at, (scale.len(x1 + l.width + 30), scale.len(y1 + l.height + 30)))
+}
+
+/// 7's network flyout at Bevel95's size `quarters` from its masters (made-up network names), with
+/// Aero or Basic.
+fn seven_hd_network_scene(quarters: i32, aero: bool) -> Framebuffer {
+    use bevel_core::seven::network::{self, Access, Connected, InRange, Kind, WifiList};
+    use bevel_core::seven::{Dpi, Press, flyout};
+    let scale = Scale::from_quarters(quarters);
+    let networks = [Connected { name: "Home Network".into(), kind: Kind::Home, access: Access::Internet }];
+    let wifi = [
+        InRange { name: "Home Network".into(), bars: 5, secured: true, connected: true },
+        InRange { name: "Library Guest".into(), bars: 3, secured: false, connected: false },
+        InRange { name: "Neighbour 5G".into(), bars: 2, secured: true, connected: false },
+    ];
+    let list = WifiList { networks: &wifi, selected: Some(2), ..WifiList::default() };
+    let l = network::layout(Dpi::P100, if aero { flyout::border(Dpi::P100) } else { 1 }, 1, Some(list), i32::MAX);
+    let state = network::State { refresh: (Press::Hot, 255), wifi_hot: Some(1), auto: true, button: Press::Hot, ..network::State::default() };
+    let (x1, y1) = (30, 20);
+    let glass = hd_glass(x1, y1, l.width, l.height);
+    let behind = aero.then(|| bevel_core::seven4::frame::Behind { glass: &glass, at: (scale.len(x1), scale.len(y1)), screen: (scale.len(1280), scale.len(1024)) });
+    bevel_core::seven4::frame::forget();
+    let (pic, shares) = bevel_core::seven4::network::paint(&l, &networks, &wifi, &state, scale, bevel_core::seven4::bar::Letters::Smooth, behind);
+    let [sl, st, ..] = bevel_core::seven4::frame::shadow(scale);
+    let at = if aero { (scale.len(x1) - sl, scale.len(y1) - st) } else { (scale.len(x1), scale.len(y1)) };
+    hd_over_backdrop(&pic, &shares, scale, at, (scale.len(x1 + l.width + 30), scale.len(y1 + l.height + 30)))
+}
+
+/// The bar's own notification pictures under the 7 style at the final size of `quarters` (16 x the
+/// size), in rows over the bar's dark glass colour: speakers, networks, batteries.
+fn seven_hd_tray_icons_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven4::icons;
+    use bevel_core::status::{Network, Power};
+    let scale = Scale::from_quarters(quarters);
+    let px = scale.len(16);
+    let speakers: Vec<Icon> = [(0.0, false), (0.2, false), (0.5, false), (0.9, false), (0.5, true)].iter().map(|&(v, m)| icons::speaker(v, m, px)).collect();
+    let net = |connected: bool, cable: bool, signal: Option<u8>| Network { connected, cable, signal, name: "x".into(), ..Network::default() };
+    let mut networks = vec![icons::network(&net(true, true, None), px), icons::network(&net(false, true, None), px)];
+    networks.extend([0u8, 10, 30, 50, 70, 90].iter().map(|&q| icons::network(&net(true, false, Some(q)), px)));
+    networks.push(icons::network(&net(false, false, None), px));
+    let battery = |on_ac: Option<bool>, percent: Option<u8>| Power { battery: true, on_ac, percent, ..Power::default() };
+    let batteries: Vec<Icon> =
+        [battery(Some(false), Some(90)), battery(Some(false), Some(50)), battery(Some(false), Some(8)), battery(Some(false), Some(4)), battery(Some(true), Some(60)), battery(None, None)].iter().map(|p| icons::power(p, px)).collect();
+    let cell = px + scale.len(8);
+    let rows = [speakers, networks, batteries];
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0) as i32;
+    let mut out = Framebuffer::new(cols * cell + scale.len(8), 3 * cell + scale.len(8), rgb(0x1C3A5C));
+    for (r, row) in rows.iter().enumerate() {
+        for (c, icon) in row.iter().enumerate() {
+            out.draw_icon(icon, scale.len(8) + c as i32 * cell, scale.len(8) + r as i32 * cell);
+        }
+    }
+    out
+}
+
+/// The made-up backdrop of the stage 5 and 6 scenes at a point given in 1x pixels: tilted bands of
+/// four colours.
+fn hd_backdrop(x: f64, y: f64) -> u32 {
+    let k = ((x + y / 2.0) / 37.0).floor() as i64;
+    [rgb(0x3A6EA5), rgb(0xE8C547), rgb(0x2D8A4E), rgb(0xB03A48)][k.rem_euclid(4) as usize]
+}
+
+/// A layered window's picture (over black, its shares) laid over the made-up backdrop at `scale`,
+/// its top-left at the final pixel (x, y) of a canvas `w` x `h`.
+fn hd_over_backdrop(pic: &Framebuffer, shares: &[u8], scale: Scale, (x0, y0): (i32, i32), (w, h): (i32, i32)) -> Framebuffer {
+    let s = f64::from(scale.quarters()) / 4.0;
+    let mut out = Framebuffer::new(w, h, 0);
+    for y in 0..h {
+        for x in 0..w {
+            let b = hd_backdrop((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s);
+            let (u, v) = (x - x0, y - y0);
+            let inside = u >= 0 && v >= 0 && u < pic.width && v < pic.height;
+            let (p, a) = if inside { (pic.get(u, v), u32::from(shares[(v * pic.width + u) as usize])) } else { (0, 0) };
+            let ch = |sh: u32| (((p >> sh) & 255).min(a) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+            out.set(x, y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+        }
+    }
+    out
+}
+
+/// The 1x glass of the made-up backdrop behind a window `w` x `h` whose top-left is at the 1x point
+/// (x, y), as the platform reads it (`glass::bare_glass_at`: blurred and tinted, Sky; no reflection).
+fn hd_glass(x: i32, y: i32, w: i32, h: i32) -> Framebuffer {
+    use bevel_core::seven::glass;
+    let (rx, ry) = (glass::REACH_X, glass::REACH_Y);
+    let mut around = Framebuffer::new(w + 2 * rx, h + 2 * ry, 0);
+    for v in 0..around.height {
+        for u in 0..around.width {
+            around.set(u, v, hd_backdrop(f64::from(x + u - rx) + 0.5, f64::from(y + v - ry) + 0.5));
+        }
+    }
+    glass::glass(&around, rx, ry, w, h, &glass::Colorization::default())
+}
+
+/// 7's box of three hidden icons at Bevel95's size `quarters` from its masters, with Aero (on the
+/// made-up backdrop's glass) or Basic, the middle cell under the pointer.
+fn seven_hd_box_scene(quarters: i32, aero: bool) -> Framebuffer {
+    use bevel_core::seven::{Dpi, Press, overflow};
+    let scale = Scale::from_quarters(quarters);
+    let l = overflow::layout(Dpi::P100, 3, aero);
+    let icons = [Some(icon(&COMPUTER, 4)), Some(icon(&FOLDER, 1)), Some(icon(&MAIL, 1))];
+    let boxes = if aero { vec![(Press::Normal, 0), (Press::Hot, 255), (Press::Normal, 0)] } else { vec![(Press::Normal, 0); 3] };
+    let (x1, y1) = (60, 40);
+    let glass = hd_glass(x1, y1, l.width, l.height);
+    let behind = aero.then(|| bevel_core::seven4::frame::Behind { glass: &glass, at: (scale.len(x1), scale.len(y1)), screen: (scale.len(1280), scale.len(1024)) });
+    let (pic, shares) = bevel_core::seven4::flyout::tray_box(&l, scale, bevel_core::seven4::bar::Letters::Smooth, &icons, &boxes, behind);
+    let [sl, st, ..] = bevel_core::seven4::frame::shadow(scale);
+    let at = if aero { (scale.len(x1) - sl, scale.len(y1) - st) } else { (scale.len(x1), scale.len(y1)) };
+    hd_over_backdrop(&pic, &shares, scale, at, (scale.len(x1 + l.width + 40), scale.len(y1 + l.height + 40)))
+}
+
+/// 7's Jump List of Windows Explorer at Bevel95's size `quarters` from its masters, with Aero or
+/// Basic: two pinned and frequent places (made-up), the first place under the pointer, its tasks.
+fn seven_hd_jump_scene(quarters: i32, aero: bool) -> Framebuffer {
+    use bevel_core::seven::{Dpi, flyout, jump};
+    let scale = Scale::from_quarters(quarters);
+    let places = [("Pinned", "Downloads", Some(true)), ("Frequent", "Projects", Some(false)), ("Frequent", "Pictures", Some(false))];
+    let tasks = ["Windows Explorer", jump::UNPIN, jump::CLOSE_ONE];
+    let edge = if aero { flyout::border(Dpi::P100) } else { 1 };
+    let l = jump::layout_with(Dpi::P100, &places, &tasks, edge);
+    let n = bevel_core::seven4::flyout::final_side(Dpi::P100, scale);
+    let sharp = |w: usize| Some(bevel_core::seven4::flyout::jump_glyph(w, n));
+    let entries: Vec<(Option<Icon>, String)> = places
+        .iter()
+        .map(|p| (Some(icon(&FOLDER, 1)), p.1.to_string()))
+        .chain([(Some(icon(&FOLDER, 2)), tasks[0].to_string()), (sharp(0), tasks[1].to_string()), (sharp(2), tasks[2].to_string())])
+        .collect();
+    let (x1, y1) = (40, 30);
+    let glass = hd_glass(x1, y1, l.width, l.height);
+    let behind = aero.then(|| bevel_core::seven4::frame::Behind { glass: &glass, at: (scale.len(x1), scale.len(y1)), screen: (scale.len(1280), scale.len(1024)) });
+    let (pic, shares) = bevel_core::seven4::flyout::jump(&l, scale, bevel_core::seven4::bar::Letters::Smooth, &entries, Some(0), false, behind);
+    let [sl, st, ..] = bevel_core::seven4::frame::shadow(scale);
+    let at = if aero { (scale.len(x1) - sl, scale.len(y1) - st) } else { (scale.len(x1), scale.len(y1)) };
+    hd_over_backdrop(&pic, &shares, scale, at, (scale.len(x1 + l.width + 40), scale.len(y1 + l.height + 40)))
+}
+
+/// Aero Peek's sheets at Bevel95's size `quarters` from the new material over the made-up backdrop:
+/// an inactive window's behind the active one's (screen pixels of a 1x region 520 x 340 times the
+/// size).
+fn seven_hd_peek_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::peek::Sheet;
+    let scale = Scale::from_quarters(quarters);
+    let screen = Rect::new(0, 0, scale.len(520), scale.len(340));
+    let sheets = [
+        Sheet { rect: scale.rect(Rect::new(40, 30, 260, 180)), active: false, maximized: false },
+        Sheet { rect: scale.rect(Rect::new(180, 110, 290, 190)), active: true, maximized: false },
+    ];
+    let (pic, shares) = bevel_core::seven4::peek::paint(screen, screen, &sheets, scale);
+    hd_over_backdrop(&pic, &shares, scale, (0, 0), (screen.w, screen.h))
+}
+
+/// 2026-12-15, stage 5: the box and the Jump List drawn from their masters are as large as their
+/// windows (with DWM's shadow under Aero) at every quarter size, and the frame's client shows the
+/// face (the frame is laid round it, never over it).
+#[test]
+fn the_sharp_flyouts_are_as_large_as_their_windows() {
+    use bevel_core::seven::{Dpi, Press, overflow};
+    let l = overflow::layout(Dpi::P100, 2, true);
+    let glass = Framebuffer::new(l.width, l.height, rgb(0x335577));
+    for q in [5, 6, 7, 8, 10, 12, 16] {
+        let s = Scale::from_quarters(q);
+        let behind = bevel_core::seven4::frame::Behind { glass: &glass, at: (100, 100), screen: (1920, 1080) };
+        let (pic, shares) = bevel_core::seven4::flyout::tray_box(&l, s, bevel_core::seven4::bar::Letters::Smooth, &[None, None], &[(Press::Normal, 0); 2], Some(behind));
+        let [a, b, c, d] = bevel_core::seven4::frame::shadow(s);
+        assert_eq!((pic.width, pic.height), (a + s.len(l.width) + c, b + s.len(l.height) + d), "q {q}");
+        assert_eq!(shares.len(), (pic.width * pic.height) as usize);
+        let cell = s.rect(l.cells[0]);
+        assert_eq!(pic.get(a + cell.x + 1, b + cell.y + 1) & 0xFF_FFFF, 0xFF_FFFF, "q {q}: the white face in the client");
+    }
+}
+
+/// 7's popup menu at Bevel95's size `quarters` drawn from its masters (`seven4::popup`): the bar's
+/// right-click menu with a check and a grayed entry, its access keys shown, the fourth entry under
+/// the pointer; or (`window`) the window menu of a maximized window, Close under the pointer.
+fn seven_hd_popup_scene(quarters: i32, window: bool) -> Framebuffer {
+    use bevel_core::paint::Mark;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let scale = Scale::from_quarters(quarters);
+    let mut menu = if window {
+        let state = bevel_core::window_menu::WindowState { maximized: true, resizable: true, has_minimize_box: true, has_maximize_box: true, closable: true, ..Default::default() };
+        let mut m = bevel_core::window_menu::menu(Era::Win2000, state);
+        m.hover = Some(6);
+        m
+    } else {
+        let item = |s: &str| MenuEntry::item(s, None);
+        let mut entries = vec![MenuEntry::submenu("&Toolbars", None), MenuEntry::separator()];
+        entries.extend(["Ca&scade windows", "Show windows stac&ked", "Show windows side by s&ide", "Show the &desktop"].map(item));
+        entries.extend([MenuEntry::separator(), item("Start Tas&k Manager"), MenuEntry::separator(), item("&Lock the taskbar"), item("P&roperties")]);
+        entries[5].disabled = true;
+        entries[9].mark = Some(Mark::Check);
+        let mut m = Menu::new(entries);
+        m.hover = Some(3);
+        m.show_keys = true;
+        m
+    };
+    menu.seven_dpi = Some(dpi);
+    let layout = bevel_core::seven::popup::layout(&menu, dpi);
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
+    let ((), rec) = bevel_core::seven4::popup::record(|| bevel_core::seven::popup::paint(&mut fb, &menu, &layout, dpi));
+    let (pic, _) = bevel_core::seven4::popup::upscale(&rec.expect("the popup was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth, &[]);
+    pic
+}
+
+/// 7's list of a stack's three windows at Bevel95's size `quarters` from its masters, the second
+/// under the pointer, the first window's picture given large (as the bar has it), the others small.
+fn seven_hd_list_scene(quarters: i32) -> Framebuffer {
+    let dpi = bevel_core::seven::Dpi::P100;
+    let scale = Scale::from_quarters(quarters);
+    let mut menu = Menu::new(["Inbox - Mail", "Notes - Notepad", "Pictures"].iter().zip([&MAIL, &DOCUMENT, &FOLDER]).map(|(n, a)| MenuEntry::item(n, Some(icon(a, 1)))).collect());
+    menu.hover = Some(1);
+    menu.seven_dpi = Some(dpi);
+    let layout = bevel_core::seven::popup::list_layout(&menu, dpi);
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
+    let ((), rec) = bevel_core::seven4::popup::record(|| bevel_core::seven::popup::list_paint(&mut fb, &menu, &layout, dpi));
+    let bigs = [Some(icon(&MAIL, 4)), None, None];
+    let (pic, _) = bevel_core::seven4::popup::upscale(&rec.expect("the list was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth, &bigs);
+    pic
+}
+
+/// The made-up Vista bar of the golden pictures: Quick Launch (Show desktop under the pointer, a
+/// folder), a button in front, a group of two, a flashing one, two notification icons behind the
+/// arrow, the clock.
+fn vista_bar_state(pointer: Option<paint::PointerPart>, down: bool, open: bool) -> Bar {
+    Bar {
+        tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active), task("Notes", &DOCUMENT, TaskState::Normal), task("Pictures", &FOLDER, TaskState::Flashing)],
+        task_windows: vec![1, 2, 1],
+        tray: vec![Some(icon(&COMPUTER, 1)), Some(icon(&FOLDER, 1))],
+        xp_arrow: Some(false),
+        clock: "3:45 PM".into(),
+        clock_widest: WIDEST.into(),
+        quick_launch: Some(bevel_core::quick_launch::Band { icons: vec![Some(bevel_core::vista::show_desktop_picture()), Some(icon(&FOLDER, 1))], hot: Some(0), ..Default::default() }),
+        pointer,
+        pointer_down: down,
+        start_pressed: open,
+        ..Bar::default()
+    }
+}
+
+/// A made-up backdrop: tilted bands of four colours.
+fn bands_at(x: i32, y: i32, cell: i32) -> u32 {
+    [rgb(0x3A6EA5), rgb(0xE8C547), rgb(0x2D8A4E), rgb(0xB03A48)][((x + y / 2) / cell.max(1)) as usize % 4]
+}
+
+/// The Vista bar at Bevel95's size `quarters` (size 1: the 1x painting itself; above: drawn from its
+/// masters, `vista4::bar`), 640 1x columns, under a strip of made-up backdrop with the orb's rows
+/// above the bar laid over it as its own window shows them: the cap and the bar meet here as on the
+/// screen.
+fn vista_bar_scene(quarters: i32, pointer: Option<paint::PointerPart>, down: bool) -> Framebuffer {
+    vista_bar_scene_open(quarters, pointer, down, false)
+}
+
+fn vista_bar_scene_open(quarters: i32, pointer: Option<paint::PointerPart>, down: bool, open: bool) -> Framebuffer {
+    let theme = &bevel_core::theme::WINVISTA;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let scale = Scale::from_quarters(quarters);
+    let bar = vista_bar_state(pointer, down, open);
+    let mut bar_fb = Framebuffer::new(640, bevel_core::vista::H, 0);
+    let pic = if quarters == 4 {
+        paint::paint_bar(&mut bar_fb, theme, &fonts, &bar);
+        bar_fb
+    } else {
+        let (_, rec) = bevel_core::vista4::bar::record(|| paint::paint_bar(&mut bar_fb, theme, &fonts, &bar));
+        bevel_core::vista4::bar::upscale(&rec.expect("the Vista bar was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth)
+    };
+    let cap_h = scale.len(bevel_core::vista::ORB_TOP_H);
+    let top = cap_h + scale.len(6);
+    let mut screen = Framebuffer::new(pic.width, top + pic.height, 0);
+    for y in 0..top {
+        for x in 0..pic.width {
+            screen.set(x, y, bands_at(x, y, scale.len(37)));
+        }
+    }
+    screen.blit(&pic, 0, top);
+    let state = bevel_core::vista::orb_state(&bar);
+    if quarters == 4 {
+        let mut c = part_of(&screen, Rect::new(0, top - cap_h, bevel_core::vista::ORB_W, cap_h));
+        bevel_core::vista::paint_orb_top(&mut c, state);
+        screen.blit(&c, 0, top - cap_h);
+    } else {
+        let cap = bevel_core::vista4::bar::cap(state, scale);
+        for y in 0..cap.h {
+            for x in 0..cap.w {
+                screen.over_premultiplied(x, top - cap_h + y, cap.get(x, y));
+            }
+        }
+    }
+    screen
+}
+
+/// The Vista orb at Bevel95's size `quarters` in its four looks side by side (resting, under the
+/// pointer, held, the menu open): each the cap over the backdrop and the bar's part under it.
+fn vista_orb_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::paint::PointerPart;
+    let states = [(None, false, false), (Some(PointerPart::Start), false, false), (Some(PointerPart::Start), true, false), (None, false, true)];
+    let s = Scale::from_quarters(quarters);
+    let (w, h) = (s.len(80), s.len(6) + s.len(8) + s.len(30));
+    let mut out = Framebuffer::new(w * 4, h, rgb(0xFFFFFF));
+    for (i, &(pointer, down, open)) in states.iter().enumerate() {
+        let pic = vista_bar_scene_open(quarters, pointer, down, open);
+        out.blit(&part_of(&pic, Rect::new(0, 0, w, h)), w * i as i32, 0);
+    }
+    out
+}
+
+/// Vista's Start menu at Bevel95's size `quarters` (size 1: the 1x painting; above: from its masters,
+/// `vista4::menu`), laid by its window's shares over the made-up backdrop. Made-up names; the user
+/// "User"; Documents under the pointer.
+fn vista_menu_scene(quarters: i32) -> Framebuffer {
+    let theme = &bevel_core::theme::WINVISTA;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let scale = Scale::from_quarters(quarters);
+    let programs: Vec<(String, Option<Icon>)> = [("Notes", &DOCUMENT), ("Mail", &MAIL), ("Calculator", &COMPUTER), ("Pictures Viewer", &FOLDER)].iter().map(|(n, a)| (n.to_string(), Some(icon(a, 2)))).collect();
+    let mut menu = bevel_core::seven_start::vista_menu("User", &programs, 569, false);
+    menu.hover = menu.entries.iter().position(|e| e.label == "Documents");
+    let layout = bevel_core::seven_start::layout(&menu);
+    let (w1, h1) = (layout.width, layout.height);
+    let (picture, cover) = if quarters == 4 {
+        let paint_on = |back: u32| {
+            let mut fb = Framebuffer::new(w1, h1, back);
+            paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
+            fb
+        };
+        let (black, white) = (paint_on(rgb(0x000000)), paint_on(rgb(0xFFFFFF)));
+        let cover = bevel_core::fb::coverage(&black, &white);
+        (black, cover)
+    } else {
+        let mut fb = Framebuffer::new(w1, h1, 0);
+        let ((), rec) = bevel_core::vista4::menu::record(|| paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout));
+        bevel_core::vista4::menu::upscale(&rec.expect("the Vista Start menu was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth, (w1, h1), &[])
+    };
+    let mut out = Framebuffer::new(picture.width, picture.height, 0);
+    for y in 0..picture.height {
+        for x in 0..picture.width {
+            let i = (y * picture.width + x) as usize;
+            let (p, a) = (picture.get(x, y), u32::from(cover[i]));
+            let b = bands_at(x, y, scale.len(37));
+            let ch = |sh: u32| (((p >> sh) & 255).min(a) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+            out.set(x, y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+        }
+    }
+    out
+}
+
+/// Vista's Start menu searching for "n" at Bevel95's size `quarters` (above 1 its 100% picture
+/// enlarged, as the platform shows it while it searches), over the made-up backdrop.
+fn vista_search_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::search::{Group, Hit, Kind, Search};
+    let theme = &bevel_core::theme::WINVISTA;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let scale = Scale::from_quarters(quarters);
+    let mut menu = bevel_core::seven_start::vista_menu("User", &[], 569, false);
+    let hit = |n: &str, a| Hit { name: n.into(), icon: Some(icon(a, 1)), target: format!("C:\\{n}.lnk") };
+    let hits = vec![hit("Notes", &DOCUMENT), hit("Network Mail", &MAIL), hit("Number Pad", &COMPUTER)];
+    let search = Search { text: "n".into(), groups: vec![Group { kind: Kind::Programs, total: 3, hits }], pointer: false };
+    bevel_core::seven_start::set_search(&mut menu, Some(search));
+    let layout = bevel_core::seven_start::layout(&menu);
+    let (w1, h1) = (layout.width, layout.height);
+    let paint_on = |back: u32| {
+        let mut fb = Framebuffer::new(w1, h1, back);
+        paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
+        fb
+    };
+    let (black, white) = (paint_on(rgb(0x000000)), paint_on(rgb(0xFFFFFF)));
+    let cover = bevel_core::fb::coverage(&black, &white);
+    let mut out = Framebuffer::new(w1, h1, 0);
+    for y in 0..h1 {
+        for x in 0..w1 {
+            let i = (y * w1 + x) as usize;
+            let (p, a) = (black.get(x, y), u32::from(cover[i]));
+            let b = bands_at(x, y, 37);
+            let ch = |sh: u32| (((p >> sh) & 255).min(a) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+            out.set(x, y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+        }
+    }
+    if quarters == 4 { out } else { scale.enlarge(&out) }
+}
+
+/// Vista's popup menu (the bar's right-click menu, made-up check) at Bevel95's size `quarters`.
+fn vista_popup_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::paint::Mark;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let item = |s: &str| MenuEntry::item(s, None);
+    let mut entries = vec![MenuEntry::submenu("&Toolbars", None), MenuEntry::separator()];
+    entries.extend(["Ca&scade Windows", "Show Windows S&tacked", "Show Windows Side by S&ide", "Show the &Desktop"].map(item));
+    entries.extend([MenuEntry::separator(), item("Tas&k Manager"), MenuEntry::separator(), item("&Lock the Taskbar"), item("P&roperties")]);
+    entries[5].disabled = true;
+    entries[9].mark = Some(Mark::Check);
+    let mut menu = Menu::new(entries);
+    menu.hover = Some(3);
+    menu.show_keys = true;
+    menu.vista = true;
+    menu.seven_dpi = Some(dpi);
+    let layout = bevel_core::seven::popup::layout(&menu, dpi);
+    let mut fb = Framebuffer::new(layout.width, layout.height, rgb(0x000000));
+    if quarters == 4 {
+        bevel_core::seven::popup::paint(&mut fb, &menu, &layout, dpi);
+        return fb;
+    }
+    let ((), rec) = bevel_core::seven4::popup::record(|| bevel_core::seven::popup::paint(&mut fb, &menu, &layout, dpi));
+    bevel_core::seven4::popup::upscale(&rec.expect("the popup was recorded"), Scale::from_quarters(quarters), bevel_core::seven4::bar::Letters::Smooth, &[]).0
+}
+
+/// Vista's group list of three windows at Bevel95's size `quarters` from its masters, the second
+/// under the pointer, the first window's picture given large.
+fn vista_list_scene(quarters: i32) -> Framebuffer {
+    let dpi = bevel_core::seven::Dpi::P100;
+    let mut menu = Menu::new(["Inbox - Mail", "Notes - Notepad", "Pictures"].iter().zip([&MAIL, &DOCUMENT, &FOLDER]).map(|(n, a)| MenuEntry::item(n, Some(icon(a, 1)))).collect());
+    menu.hover = Some(1);
+    menu.vista = true;
+    menu.seven_dpi = Some(dpi);
+    let layout = bevel_core::seven::popup::list_layout(&menu, dpi);
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
+    let ((), rec) = bevel_core::seven4::popup::record(|| bevel_core::seven::popup::list_paint(&mut fb, &menu, &layout, dpi));
+    let bigs = [Some(icon(&MAIL, 4)), None, None];
+    bevel_core::seven4::popup::upscale(&rec.expect("the list was recorded"), Scale::from_quarters(quarters), bevel_core::seven4::bar::Letters::Smooth, &bigs).0
+}
+
+/// Vista's tooltip ("Show desktop") at Bevel95's size `quarters` over a made-up backdrop, left half
+/// light, right half dark: size 1 painted over each; above, from its master by its shares.
+fn vista_tooltip_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::popup as sp;
+    let scale = Scale::from_quarters(quarters);
+    let text = "Show desktop";
+    let (w, h) = sp::tooltip_size_vista(text);
+    let pad = scale.len(6);
+    let (pw, ph) = (scale.len(w), scale.len(h));
+    let mut out = Framebuffer::new(2 * pw + 3 * pad, ph + 2 * pad, 0);
+    for y in 0..out.height {
+        for x in 0..out.width {
+            out.set(x, y, if x < out.width / 2 { rgb(0xE8E4D8) } else { rgb(0x1E3050) });
+        }
+    }
+    for (k, x0) in [pad, 2 * pad + pw].into_iter().enumerate() {
+        let behind = if k == 0 { rgb(0xE8E4D8) } else { rgb(0x1E3050) };
+        let mut fb = Framebuffer::new(w, h, behind);
+        if quarters == 4 {
+            sp::tooltip_paint_vista(&mut fb, text, behind);
+            out.blit(&fb, x0, pad);
+            continue;
+        }
+        let ((), rec) = bevel_core::seven4::popup::record(|| sp::tooltip_paint_vista(&mut fb, text, behind));
+        let (pic, shares) = bevel_core::seven4::popup::upscale(&rec.expect("the tooltip was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth, &[]);
+        let shares = shares.expect("a tooltip's shares");
+        for y in 0..pic.height {
+            for x in 0..pic.width {
+                let (p, a) = (pic.get(x, y), u32::from(shares[(y * pic.width + x) as usize]));
+                let b = out.get(x0 + x, pad + y);
+                let ch = |sh: u32| (((p >> sh) & 255).min(a) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+                out.set(x0 + x, pad + y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+            }
+        }
+    }
+    out
+}
+
+/// 2026-12-15: recording the Vista bar's and Start menu's 1x painting (`vista4::bar::record`,
+/// `vista4::menu::record`) changes nothing of it; what is drawn from the records is as large as the
+/// 1x picture enlarged.
+#[test]
+fn recording_the_vista_bar_and_menu_does_not_change_their_painting() {
+    let theme = &bevel_core::theme::WINVISTA;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let bar = vista_bar_state(None, false, false);
+    let (mut plain, mut recorded) = (Framebuffer::new(640, 30, 0), Framebuffer::new(640, 30, 0));
+    let a = paint::paint_bar(&mut plain, theme, &fonts, &bar);
+    let (b, rec) = bevel_core::vista4::bar::record(|| paint::paint_bar(&mut recorded, theme, &fonts, &bar));
+    assert_eq!(plain, recorded);
+    assert_eq!(a, b);
+    let rec = rec.expect("recorded");
+    for q in [5, 6, 7, 8, 11, 16] {
+        let s = Scale::from_quarters(q);
+        let pic = bevel_core::vista4::bar::upscale(&rec, s, bevel_core::seven4::bar::Letters::Smooth);
+        assert_eq!((pic.width, pic.height), (s.len(640), s.len(30)), "{q}");
+    }
+    let ((), none) = bevel_core::vista4::bar::record(|| ());
+    assert!(none.is_none());
+    let mut menu = bevel_core::seven_start::vista_menu("User", &[], 569, false);
+    menu.hover = Some(1);
+    let layout = bevel_core::seven_start::layout(&menu);
+    let (mut plain, mut recorded) = (Framebuffer::new(layout.width, layout.height, 0), Framebuffer::new(layout.width, layout.height, 0));
+    paint::paint_menu(&mut plain, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
+    let ((), rec) = bevel_core::vista4::menu::record(|| paint::paint_menu(&mut recorded, theme, &fonts, &menu, MenuStyle::SevenStart, &layout));
+    assert_eq!(plain, recorded);
+    let rec = rec.expect("recorded");
+    for q in [5, 6, 8, 12] {
+        let s = Scale::from_quarters(q);
+        let (pic, cover) = bevel_core::vista4::menu::upscale(&rec, s, bevel_core::seven4::bar::Letters::Smooth, (layout.width, layout.height), &[]);
+        assert_eq!((pic.width, pic.height, cover.len() as i32), (s.len(layout.width), s.len(layout.height), s.len(layout.width) * s.len(layout.height)), "{q}");
+    }
+}
+
+/// 7's tooltips at Bevel95's size `quarters` from their master over a made-up backdrop (left half
+/// light, right half dark): the clock's (its date) and the bar's own (Start), each laid by its
+/// shares as the layered window shows it.
+fn seven_hd_tooltip_scene(quarters: i32) -> Framebuffer {
+    use bevel_core::seven::popup as sp;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let scale = Scale::from_quarters(quarters);
+    let tips: Vec<(Framebuffer, Vec<u8>)> = [("Tuesday, December 15, 2026", false), ("Start", true)]
+        .iter()
+        .map(|&(text, bar)| {
+            let (w, h) = if bar { sp::bar_tooltip_size(dpi, text) } else { sp::tooltip_size(dpi, text) };
+            let mut fb = Framebuffer::new(w, h, rgb(0xFFFFFF));
+            let ((), rec) = bevel_core::seven4::popup::record(|| sp::tooltip_paint(&mut fb, dpi, text, rgb(0xFFFFFF)));
+            match bevel_core::seven4::popup::upscale(&rec.expect("the tooltip was recorded"), scale, bevel_core::seven4::bar::Letters::Smooth, &[]) {
+                (pic, Some(shares)) => (pic, shares),
+                (pic, None) => (pic, Vec::new()),
+            }
+        })
+        .collect();
+    let pad = scale.len(6);
+    let w = tips.iter().map(|(p, _)| p.width).max().unwrap_or(0) + 2 * pad;
+    let h = tips.iter().map(|(p, _)| p.height + pad).sum::<i32>() + pad;
+    let mut out = Framebuffer::new(w, h, 0);
+    for y in 0..h {
+        for x in 0..w {
+            out.set(x, y, if x < w / 2 { rgb(0xE8E4D8) } else { rgb(0x1E3050) });
+        }
+    }
+    let mut y0 = pad;
+    for (pic, shares) in &tips {
+        for y in 0..pic.height {
+            for x in 0..pic.width {
+                let (p, a) = (pic.get(x, y), u32::from(shares[(y * pic.width + x) as usize]));
+                let b = out.get(pad + x, y0 + y);
+                let ch = |sh: u32| (((p >> sh) & 255).min(a) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+                out.set(pad + x, y0 + y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+            }
+        }
+        y0 += pic.height + pad;
+    }
+    out
+}
+
+/// 2026-12-15, stage 4: recording a 7 popup menu's, list's and tooltip's 1x painting
+/// (`seven4::popup::record`) changes nothing of it, and what is drawn from the record is as large as
+/// the 1x picture enlarged; Vista's menus are never recorded.
+#[test]
+fn recording_the_seven_popups_does_not_change_their_painting() {
+    use bevel_core::seven::popup as sp;
+    use bevel_core::seven4::popup as hd;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let mut menu = Menu::new(vec![MenuEntry::submenu("&Toolbars", None), MenuEntry::separator(), MenuEntry::item("P&roperties", None)]);
+    menu.hover = Some(2);
+    let layout = sp::layout(&menu, dpi);
+    let mut plain = Framebuffer::new(layout.width, layout.height, 0);
+    sp::paint(&mut plain, &menu, &layout, dpi);
+    let mut recorded = Framebuffer::new(layout.width, layout.height, 0);
+    let ((), rec) = hd::record(|| sp::paint(&mut recorded, &menu, &layout, dpi));
+    assert_eq!(plain, recorded);
+    let rec = rec.expect("recorded");
+    let list_layout = sp::list_layout(&menu, dpi);
+    let mut plain_list = Framebuffer::new(list_layout.width, list_layout.height, 0);
+    sp::list_paint(&mut plain_list, &menu, &list_layout, dpi);
+    let mut rec_list = Framebuffer::new(list_layout.width, list_layout.height, 0);
+    let ((), list) = hd::record(|| sp::list_paint(&mut rec_list, &menu, &list_layout, dpi));
+    assert_eq!(plain_list, rec_list);
+    let (tw, th) = sp::tooltip_size(dpi, "Start");
+    let mut plain_tip = Framebuffer::new(tw, th, rgb(0xFFFFFF));
+    sp::tooltip_paint(&mut plain_tip, dpi, "Start", rgb(0xFFFFFF));
+    let mut rec_tip = Framebuffer::new(tw, th, rgb(0xFFFFFF));
+    let ((), tip) = hd::record(|| sp::tooltip_paint(&mut rec_tip, dpi, "Start", rgb(0xFFFFFF)));
+    assert_eq!(plain_tip, rec_tip);
+    for q in [5, 6, 8, 11, 16] {
+        let s = Scale::from_quarters(q);
+        for (rec, (w, h)) in [(&rec, (layout.width, layout.height)), (list.as_ref().expect("list"), (list_layout.width, list_layout.height)), (tip.as_ref().expect("tip"), (tw, th))] {
+            let (pic, shares) = hd::upscale(rec, s, bevel_core::seven4::bar::Letters::Smooth, &[]);
+            assert_eq!((pic.width, pic.height), (s.len(w), s.len(h)), "{q}");
+            if let Some(shares) = shares {
+                assert_eq!(shares.len(), (pic.width * pic.height) as usize);
+            }
+        }
+    }
+    // Vista's (2026-12-15): recorded too, as `menu.vista` (drawn from Vista's own masters), its 1x
+    // painting unchanged by the recording.
+    let mut vista = menu.clone();
+    vista.vista = true;
+    let mut plain_vista = Framebuffer::new(layout.width, layout.height, 0);
+    sp::paint(&mut plain_vista, &vista, &layout, dpi);
+    let mut rec_vista = Framebuffer::new(layout.width, layout.height, 0);
+    let ((), some) = hd::record(|| sp::paint(&mut rec_vista, &vista, &layout, dpi));
+    assert_eq!(plain_vista, rec_vista);
+    assert!(matches!(some, Some(hd::Recorded::Popup { menu, .. }) if menu.vista), "Vista's menus are recorded as Vista's");
+}
+
+/// 2026-12-15: recording 7's Start menu's 1x painting (`seven4::menu::record`) changes nothing of it,
+/// Aero and Basic, and the record is what was painted; the menu drawn from its masters is as large as
+/// its window at the size.
+#[test]
+fn recording_the_seven_start_menu_does_not_change_its_painting() {
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    for aero in [false, true] {
+        let programs: Vec<(String, Option<Icon>)> = vec![("Notes".into(), Some(icon(&DOCUMENT, 2)))];
+        let mut menu = bevel_core::seven_start::menu("User", &programs, 4000, bevel_core::seven::Dpi::P100);
+        if let Some(s) = menu.seven.as_mut() {
+            s.aero = aero;
+        }
+        let layout = bevel_core::seven_start::layout(&menu);
+        let mut plain = Framebuffer::new(layout.width, layout.height, 0);
+        paint::paint_menu(&mut plain, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
+        let mut recorded = Framebuffer::new(layout.width, layout.height, 0);
+        let ((), rec) = bevel_core::seven4::menu::record(|| paint::paint_menu(&mut recorded, theme, &fonts, &menu, MenuStyle::SevenStart, &layout));
+        assert_eq!(plain, recorded, "aero {aero}");
+        let rec = rec.expect("recorded");
+        assert_eq!(rec.menu.aero, aero);
+        for q in [5, 6, 8, 11, 16] {
+            let s = bevel_core::scale::Scale::from_quarters(q);
+            let (pic, cover) = bevel_core::seven4::menu::upscale(&rec, s, bevel_core::seven4::bar::Letters::Smooth, (layout.width, layout.height), &[], None);
+            assert_eq!((pic.width, pic.height), (s.len(layout.width), s.len(layout.height)), "{q}");
+            assert_eq!(cover.len(), (pic.width * pic.height) as usize);
+        }
+    }
 }
 
 /// The 7 bar with Aero (Sky, Enable transparency) at Bevel95's size `quarters` above 2 over a
@@ -3694,7 +4897,7 @@ fn seven_glass_size_scene(quarters: i32) -> Framebuffer {
     let (regular, bold) = (load_font(theme, false), load_font(theme, true));
     let fonts = Fonts { regular: &regular, bold: &bold };
     let (dpi, factor) = bevel_core::seven::enlarged(quarters);
-    let rows = if dpi == bevel_core::seven::Dpi::P100 { theme.bar.height } else { dpi.height() };
+    let rows = theme.bar.height;
     let width = 640;
     let (sw, top) = (factor.len(width), factor.len(30));
     let sh = top + factor.len(rows);
@@ -3728,8 +4931,8 @@ fn seven_glass_size_scene(quarters: i32) -> Framebuffer {
 }
 
 /// 2026-12-12: the enlarged bar's glass is the 100% glass of the screen at the bar's own pixels: at
-/// size 4 over a backdrop of 2x2 blocks, the glass is the 200% bar's glass over the unenlarged
-/// backdrop, pixel for pixel.
+/// size 4 (since 2026-12-15 the 100% bar times 4) over a backdrop of 4x4 blocks, the glass is the
+/// 100% bar's glass over the unenlarged backdrop, pixel for pixel.
 #[test]
 fn the_enlarged_bars_glass_is_the_glass_at_its_own_pixels() {
     use bevel_core::seven::glass;
@@ -3737,12 +4940,237 @@ fn the_enlarged_bars_glass_is_the_glass_at_its_own_pixels() {
     for (i, p) in small.pixels.iter_mut().enumerate() {
         *p = 0xFF00_0000 | ((i as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF);
     }
-    let big = bevel_core::scale::upscale(&small, 2);
+    let big = bevel_core::scale::upscale(&small, 4);
     let sky = glass::Colorization::default();
     let (dpi, factor) = bevel_core::seven::enlarged(16);
     let rows = dpi.height();
     let top = 90 - rows;
-    assert_eq!(glass::glass_enlarged(&big, (0, 2 * top), 300, rows, factor, &sky), glass::glass(&small, 0, top, 300, rows, &sky));
+    assert_eq!(glass::glass_enlarged(&big, (0, 4 * top), 300, rows, factor, &sky), glass::glass(&small, 0, top, 300, rows, &sky));
+}
+
+/// The 7 bar at Bevel95's size `quarters` over a made-up backdrop (as `seven_glass_size_scene`),
+/// with Aero (`aero`) or Windows 7 Basic, drawn sharp from the masters (`upscaled`: the 1x
+/// painting's record drawn anew at the size, `seven4::bar`) or its 100% picture enlarged; `pointer`
+/// and its press, the Start menu open (`open`), as the bar has them. The live program pictures are
+/// the 1x ones (the bar draws them at their final size over it; not here).
+#[allow(clippy::too_many_arguments)]
+fn seven_hd_scene(quarters: i32, aero: bool, upscaled: bool, letters: bevel_core::seven4::bar::Letters, pointer: Option<paint::PointerPart>, down: bool, open: bool, width: i32) -> Framebuffer {
+    use bevel_core::seven::glass;
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let (dpi, factor) = bevel_core::seven::enlarged(quarters);
+    let rows = theme.bar.height;
+    let (sw, top) = (factor.len(width), factor.len(30));
+    let sh = top + factor.len(rows);
+    let mut screen = Framebuffer::new(sw, sh, 0);
+    for y in 0..sh {
+        for x in 0..sw {
+            let band = [rgb(0x3A6EA5), rgb(0xE8C547), rgb(0x2D8A4E), rgb(0xB03A48)][((x + y / 2) / factor.len(37)) as usize % 4];
+            screen.set(x, y, if (y - top - factor.len(rows) / 3).abs() < factor.len(1) { rgb(0xFFFFFF) } else { band });
+        }
+    }
+    let g = aero.then(|| {
+        let sky = glass::Colorization::default();
+        let mut g = glass::glass_enlarged(&screen, (0, top), width, rows, factor, &sky);
+        glass::reflect(&mut g, 0, factor.old(top), factor.old_cover(sw), factor.old_cover(sh));
+        g
+    });
+    let bar = Bar {
+        tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active), task("Notes", &DOCUMENT, TaskState::Normal)],
+        pinned: vec![paint::Pinned { icon: Some(icon(&COMPUTER, 2)), task: None }, paint::Pinned { icon: Some(icon(&MAIL, 2)), task: Some(0) }],
+        big_icons: vec![Some(icon(&MAIL, 2)), Some(icon(&DOCUMENT, 2))],
+        task_windows: vec![1, 3],
+        tray: vec![Some(icon(&COMPUTER, 1)), Some(icon(&FOLDER, 1))],
+        tray_all_shown: false,
+        clock: "3:45 PM".into(),
+        clock_widest: WIDEST.into(),
+        date: "12/15/2026".into(),
+        seven_dpi: dpi,
+        seven_glass: g,
+        pointer,
+        pointer_down: down,
+        start_pressed: open,
+        ..Bar::default()
+    };
+    let mut bar_fb = Framebuffer::new(width, rows, 0);
+    let pic = if upscaled {
+        let (_, rec) = bevel_core::seven4::bar::record(|| paint::paint_bar(&mut bar_fb, theme, &fonts, &bar));
+        bevel_core::seven4::bar::upscale(&rec.expect("the 7 bar was recorded"), factor, letters)
+    } else {
+        paint::paint_bar(&mut bar_fb, theme, &fonts, &bar);
+        factor.enlarge(&bar_fb)
+    };
+    screen.blit(&pic, 0, top);
+    screen
+}
+
+/// What 7's Start menu shows in a golden picture drawn from its masters (`seven_hd_menu_scene`).
+#[derive(Clone, Copy, PartialEq)]
+enum MenuView {
+    /// The programs, Documents under the pointer.
+    Normal,
+    /// Searching "p": two groups of results, the first chosen.
+    Search,
+    /// All Programs opened in place, its scroll bar, a row under the pointer.
+    AllPrograms,
+}
+
+/// 7's Start menu at Bevel95's size `quarters` drawn from its masters (`seven4::menu`, 2026-12-15),
+/// with Aero (Sky, Enable transparency; the 1x glass of the made-up backdrop, as the bar reads it)
+/// or Windows 7 Basic, laid as its layered window shows over the backdrop: tilted bands, or one
+/// colour (`plain`). Made-up names; the user "User".
+fn seven_hd_menu_scene(quarters: i32, aero: bool, view: MenuView, plain: Option<u32>) -> Framebuffer {
+    use bevel_core::seven::glass;
+    use bevel_core::seven::menu::{List, ListRow};
+    use bevel_core::seven::search::{Group, Hit, Kind, Search};
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let scale = bevel_core::scale::Scale::from_quarters(quarters);
+    let programs: Vec<(String, Option<Icon>)> = [("Notes", &DOCUMENT), ("Mail", &MAIL), ("Calculator", &COMPUTER), ("Pictures Viewer", &FOLDER)].iter().map(|(n, a)| (n.to_string(), Some(icon(a, 2)))).collect();
+    let mut menu = bevel_core::seven_start::menu("User", &programs, 4000, bevel_core::seven::Dpi::P100);
+    if let Some(s) = menu.seven.as_mut() {
+        s.aero = aero;
+    }
+    match view {
+        MenuView::Normal => menu.hover = Some(programs.len() + 4),
+        MenuView::Search => {
+            let hits = |names: &[&str], art: &[&str; 16]| names.iter().map(|n| Hit { name: n.to_string(), icon: Some(icon(art, 1)), target: String::new() }).collect::<Vec<_>>();
+            let search = Search {
+                text: "p".into(),
+                groups: vec![
+                    Group { kind: Kind::Programs, total: 3, hits: hits(&["Paint", "Pictures Viewer", "Phone Book"], &COMPUTER) },
+                    Group { kind: Kind::ControlPanel, total: 2, hits: hits(&["Power Options", "Programs and Features"], &FOLDER) },
+                ],
+                pointer: false,
+            };
+            bevel_core::seven_start::set_search(&mut menu, Some(search));
+        }
+        MenuView::AllPrograms => {
+            let rows = (0..30)
+                .map(|k| ListRow { name: format!("Program {k}"), icon: Some(icon(if k % 3 == 0 { &FOLDER } else { &DOCUMENT }, 1)), depth: i32::from(k > 3 && k < 7), folder: k % 3 == 0, path: Vec::new(), item: Some(k as usize) })
+                .collect();
+            bevel_core::seven_start::open_list(&mut menu, List { rows, top: 0, open: Vec::new() });
+            menu.hover = Some(2);
+        }
+    }
+    let layout = bevel_core::seven_start::layout(&menu);
+    let (w1, h1) = (layout.width, layout.height);
+    let backdrop = |x: f64, y: f64| -> u32 {
+        plain.unwrap_or_else(|| {
+            let k = ((x + y / 2.0) / 37.0).floor() as i64;
+            [rgb(0x3A6EA5), rgb(0xE8C547), rgb(0x2D8A4E), rgb(0xB03A48)][k.rem_euclid(4) as usize]
+        })
+    };
+    // The 1x glass behind the menu's glass rows (as the platform reads it: the screen round them).
+    let body = bevel_core::seven_start::glass_rect(&menu);
+    let on_glass = body.map(|b| {
+        let (rx, ry) = (glass::REACH_X, glass::REACH_Y);
+        let mut around = Framebuffer::new(b.w + 2 * rx, b.h + 2 * ry, 0);
+        for y in 0..around.height {
+            for x in 0..around.width {
+                around.set(x, y, backdrop(f64::from(x - rx) + 0.5, f64::from(b.y + y - ry) + 0.5));
+            }
+        }
+        let mut g = glass::glass(&around, rx, ry, b.w, b.h, &glass::Colorization::default());
+        glass::reflect(&mut g, 40, 200 + b.y, 1280, 1024);
+        g
+    });
+    let mut fb = Framebuffer::new(w1, h1, 0);
+    let ((), rec) = bevel_core::seven4::menu::record(|| paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout));
+    let rec = rec.expect("the 7 Start menu was recorded");
+    let glass = on_glass.as_ref().map(|g| bevel_core::seven4::menu::OnGlass { glass: g, at: (scale.len(40), scale.len(200)), screen: (scale.len(1280), scale.len(1024)) });
+    let (picture, cover) = bevel_core::seven4::menu::upscale(&rec, scale, bevel_core::seven4::bar::Letters::Smooth, (w1, h1), &[], glass);
+    let s = f64::from(quarters) / 4.0;
+    let mut out = Framebuffer::new(picture.width, picture.height, 0);
+    for y in 0..picture.height {
+        for x in 0..picture.width {
+            let i = (y * picture.width + x) as usize;
+            let (p, a) = (picture.get(x, y), u32::from(cover[i]));
+            let b = backdrop((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s);
+            let ch = |sh: u32| (((p >> sh) & 255) + (((b >> sh) & 255) * (255 - a) + 127) / 255).min(255);
+            out.set(x, y, 0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0));
+        }
+    }
+    out
+}
+
+/// The top corners of 7's Start menu at 2 drawn from its masters over one colour (`plain`), each a
+/// 48 x 40 square of the menu's corner enlarged 4x for the eye (nearest), left and right side by side.
+fn seven_hd_menu_corners(plain: u32) -> Framebuffer {
+    let pic = seven_hd_menu_scene(8, true, MenuView::Normal, Some(plain));
+    let top = 2 * 28;
+    let (w, h) = (48, 40);
+    let left = part_of(&pic, Rect::new(0, top, w, h));
+    let right = part_of(&pic, Rect::new(pic.width - w, top, w, h));
+    let mut out = Framebuffer::new(2 * 4 * w + 8, 4 * h, rgb(0xFFFFFF));
+    out.blit(&bevel_core::scale::upscale(&left, 4), 0, 0);
+    out.blit(&bevel_core::scale::upscale(&right, 4), 4 * w + 8, 0);
+    out
+}
+
+/// The orb at size 2, drawn from its 8x strip over Aero's glass and over Basic: resting, under the
+/// pointer, held, the menu open, side by side (the bar's first 90 1x columns each).
+fn seven_hd_orb_scene() -> Framebuffer {
+    use bevel_core::paint::PointerPart;
+    use bevel_core::seven4::bar::Letters;
+    let states = [(None, false, false), (Some(PointerPart::Start), false, false), (Some(PointerPart::Start), true, false), (None, false, true)];
+    let (w, h) = (180, 140);
+    let mut out = Framebuffer::new(w * 4, h * 2, rgb(0xFFFFFF));
+    for (row, aero) in [true, false].into_iter().enumerate() {
+        for (i, &(pointer, down, open)) in states.iter().enumerate() {
+            let pic = seven_hd_scene(8, aero, true, Letters::Smooth, pointer, down, open, 480);
+            out.blit(&part_of(&pic, Rect::new(0, 0, w, h)), w * i as i32, h * row as i32);
+        }
+    }
+    out
+}
+
+/// 2026-12-15: recording the 7 bar's 1x painting (`seven4::bar::record`) changes nothing of it,
+/// Aero and Basic, and the record is what was painted.
+#[test]
+fn recording_the_seven_bar_does_not_change_its_painting() {
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    for glass in [None, Some(Framebuffer::new(480, 40, rgb(0x335577)))] {
+        let bar = Bar {
+            tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active)],
+            big_icons: vec![Some(icon(&MAIL, 2))],
+            tray: vec![Some(icon(&COMPUTER, 1))],
+            clock: "3:45 PM".into(),
+            clock_widest: WIDEST.into(),
+            date: "12/15/2026".into(),
+            seven_glass: glass,
+            ..Bar::default()
+        };
+        let (mut plain, mut recorded) = (Framebuffer::new(480, 40, 0), Framebuffer::new(480, 40, 0));
+        let a = paint::paint_bar(&mut plain, theme, &fonts, &bar);
+        let (b, rec) = bevel_core::seven4::bar::record(|| paint::paint_bar(&mut recorded, theme, &fonts, &bar));
+        assert_eq!(plain, recorded);
+        assert_eq!(a, b);
+        let rec = rec.expect("recorded");
+        assert_eq!((rec.layout.width, rec.layout.height, rec.bar.time.as_str()), (480, 40, "3:45 PM"));
+        // Outside a recording nothing is kept.
+        let ((), none) = bevel_core::seven4::bar::record(|| ());
+        assert!(none.is_none());
+    }
+}
+
+/// The masters' bar at a whole size is as wide and as high as the 1x picture enlarged, and every
+/// pixel opaque; at size 1 the platform never draws it (its picture stays the 1x one).
+#[test]
+fn the_seven_bar_from_its_masters_fills_the_enlarged_picture() {
+    use bevel_core::seven4::bar::Letters;
+    for q in [5, 6, 7, 8, 9, 11, 12, 16] {
+        for aero in [true, false] {
+            let up = seven_hd_scene(q, aero, true, Letters::Smooth, None, false, false, 300);
+            let exact = seven_hd_scene(q, aero, false, Letters::Smooth, None, false, false, 300);
+            assert_eq!((up.width, up.height), (exact.width, exact.height), "{q}");
+            assert!(up.pixels.iter().all(|p| p >> 24 == 255), "{q}");
+        }
+    }
 }
 
 /// A made-up round picture `side` wide: a disc of `color` with a soft edge one pixel wide (its
@@ -3907,7 +5335,7 @@ fn seven_size_base(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     let menu = bevel_core::seven_start::menu("User", &programs, 4000, dpi);
     let layout = bevel_core::seven_start::layout(&menu);
     let width = layout.width * 3 / 2;
-    let bar_rows = if dpi == bevel_core::seven::Dpi::P100 { theme.bar.height } else { dpi.height() };
+    let bar_rows = theme.bar.height;
     let mut screen = Framebuffer::new(width, layout.height + bar_rows, rgb(0x3A6EA5));
     let mut bar_fb = Framebuffer::new(width, bar_rows, 0);
     let bar = Bar {
@@ -3930,41 +5358,23 @@ fn seven_size_base(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen
 }
 
-/// The same at Bevel95's size `quarters` as the bar shows it since 2026-12-08: up to 2 Windows 7's
-/// own drawing at that size; above 2 a measured size's picture enlarged (`seven::enlarged`). With
-/// `carried_on`, the rule before: every size drawn by Windows 7's rule carried on past 200%.
-fn seven_size_scene(quarters: i32, carried_on: bool) -> Framebuffer {
-    if carried_on {
-        return seven_size_base(bevel_core::seven::Dpi::from_quarters(quarters).unwrap());
-    }
+/// The same at Bevel95's size `quarters` as the Start menu shows it since 2026-12-15 (and the bar
+/// drawn exactly): the 100% picture enlarged by the size (`seven::enlarged`).
+fn seven_size_scene(quarters: i32) -> Framebuffer {
     let (dpi, factor) = bevel_core::seven::enlarged(quarters);
     factor.enlarge(&seven_size_base(dpi))
 }
 
-/// 2026-12-08: 7 at 4 is 7 at 2 enlarged 2x pixel for pixel, 3 is 1.5 enlarged 2x, 2.5 is 1.25
-/// enlarged 2x; 1 to 2 are Windows 7's own drawing, not enlarged.
+/// 2026-12-15: 7 at 4 is the 100% picture enlarged 4x pixel for pixel, at 3 enlarged 3x, at 2 2x.
 #[test]
-fn seven_above_two_is_a_measured_size_enlarged() {
+fn seven_at_every_size_is_its_100_percent_picture_enlarged() {
     use bevel_core::scale::upscale;
     use bevel_core::seven::Dpi;
-    assert_eq!(seven_size_scene(16, false), upscale(&seven_size_base(Dpi::P200), 2));
-    assert_eq!(seven_size_scene(12, false), upscale(&seven_size_base(Dpi::P150), 2));
-    assert_eq!(seven_size_scene(10, false), upscale(&seven_size_base(Dpi::P125), 2));
-    for q in 4..=8 {
-        assert_eq!(seven_size_scene(q, false), seven_size_base(Dpi::from_quarters(q).unwrap()), "{q}");
+    let base = seven_size_base(Dpi::P100);
+    for n in [2, 3, 4] {
+        assert_eq!(seven_size_scene(4 * n), upscale(&base, n), "{n}");
     }
-}
-
-/// The person's two pictures (not golden pictures: written into `private`): the 7 bar with the
-/// Start menu open at size 4, as before 2026-12-08 (Windows 7's rule carried on past 200%) and now
-/// (the 200% picture enlarged 2x).
-#[test]
-#[ignore = "writes the person's pictures into private/"]
-fn write_seven_size_four_pictures() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("seven-big-20261208");
-    std::fs::create_dir_all(&dir).unwrap();
-    write_png(&dir.join("7-size-4-OLD.png"), &seven_size_scene(16, true));
-    write_png(&dir.join("7-size-4-NEW.png"), &seven_size_scene(16, false));
+    assert_eq!(seven_size_scene(4), base);
 }
 
 /// The XP Start menu open over the bar on an 800×600 screen, as Toasty Tech's default desktop

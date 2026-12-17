@@ -6,6 +6,7 @@
 //! `tray_choice::set`, which keeps them and paints the bar again at once.
 
 use bevel_core::notify_icons::{NotifyIconsWindow, Part, Row};
+use bevel_core::seven::framed::SevenFramed;
 use bevel_core::tray_choice::{Choice, Identity, Rule};
 use bevel_core::xp_notify::{Part as XpPart, Row as XpRow, XpNotifyWindow};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -16,19 +17,21 @@ use crate::kit::{self, Hosted};
 use crate::log::log;
 use crate::properties_window::SheetHost;
 
-/// The window, while it is open (one at a time), with each row's icon and program's name.
+/// The window, while it is open (one at a time), with each row's icon and program's name. Under the
+/// 7 and Vista styles (2026-12-16) in that style's frame and controls (`seven::framed`), as Bevel95
+/// Settings over it: never 2000's or XP's dress there.
 pub struct NotifyHost {
-    form: NotifyIconsWindow,
+    form: SevenFramed<NotifyIconsWindow>,
     who: Vec<(Identity, String)>,
     rule: Rule,
 }
 
 impl Hosted for NotifyHost {
-    type F = NotifyIconsWindow;
-    fn form(&self) -> &NotifyIconsWindow {
+    type F = SevenFramed<NotifyIconsWindow>;
+    fn form(&self) -> &SevenFramed<NotifyIconsWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut NotifyIconsWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<NotifyIconsWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -80,7 +83,10 @@ pub fn open<const OWN: bool>() {
     };
     let rule = rule.unwrap_or(Rule::Classic);
     let (listed, unlisted) = crate::tray_choice::listed(era);
-    if matches!(rule, Rule::Xp { .. }) {
+    // Under the 7 and Vista styles the frame and controls of that style (Vista keeps XP's rule for
+    // which icons hide, but never XP's window: Bevel95's own list in Vista's dress).
+    let seven = kit::seven_glass();
+    if matches!(rule, Rule::Xp { .. }) && seven.is_none() {
         // XP named each icon by its tooltip (Bevel95's list keeps the program's name for the file).
         let rows: Vec<(XpRow, Choice)> = listed
             .iter()
@@ -105,7 +111,9 @@ pub fn open<const OWN: bool>() {
     let count = rows.len();
     let mut form = NotifyIconsWindow::new(era, rule == Rule::Seven, rows, false);
     form.unlisted = unlisted;
-    if kit::open_dialog(owner, NotifyHost { form, who, rule }, |w, h| place(owner, w, h)).is_some() {
+    let framed = seven.is_some();
+    let form = SevenFramed::new(form, seven);
+    if kit::open_dialog_framed(owner, NotifyHost { form, who, rule }, framed, |w, h| place(owner, w, h)).is_some() {
         log(&format!("opened Notification Icons ({count} icons)"));
     }
 }

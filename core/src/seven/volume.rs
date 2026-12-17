@@ -34,84 +34,43 @@ use super::{Dpi, Press, flyout, overflow};
 use crate::art::{Look, Pic};
 use crate::fb::{Framebuffer, Icon, Rect};
 
-/// The face's width and height (with the band), the band's rows, at 96..192 DPI.
-const FACE_W: [i32; 5] = [68, 78, 98, 117, 127];
-const FACE_H: [i32; 5] = [289, 385, 481, 578, 616];
-const BAND_H: [i32; 5] = [43, 53, 65, 75, 86];
+/// The face's width and height (with the band), the band's rows, at 96 DPI.
+const FACE_W: i32 = 68;
+const FACE_H: i32 = 289;
+const BAND_H: i32 = 43;
 /// The device's and mute buttons' top-left corners in the face.
-const DEVICE_AT: [(i32, i32); 5] = [(14, 12), (16, 16), (20, 20), (24, 24), (26, 25)];
-const MUTE_AT: [(i32, i32); 5] = [(18, 198), (20, 264), (25, 329), (30, 395), (33, 421)];
+const DEVICE_AT: (i32, i32) = (14, 12);
+const MUTE_AT: (i32, i32) = (18, 198);
 /// The slider's channel (x, y, w, h) and thumb (x, top at the loudest, w, h, rows to silence).
-const CHANNEL: [(i32, i32, i32, i32); 5] = [(23, 68, 6, 117), (29, 90, 7, 158), (34, 111, 9, 200), (39, 131, 10, 245), (39, 139, 12, 262)];
-const THUMB: [(i32, i32, i32, i32, i32); 5] =
-    [(21, 64, 19, 11, 114), (24, 86, 24, 12, 153), (31, 106, 26, 14, 195), (36, 125, 26, 14, 242), (39, 132, 26, 14, 261)];
+const CHANNEL: (i32, i32, i32, i32) = (23, 68, 6, 117);
+const THUMB: (i32, i32, i32, i32, i32) = (21, 64, 19, 11, 114);
 /// The wedge and ticks beside the channel (x, y, w, h).
-const WEDGE: [(i32, i32, i32, i32); 5] = [(29, 64, 17, 125), (36, 86, 16, 165), (43, 106, 23, 209), (49, 126, 29, 255), (51, 134, 33, 273)];
+const WEDGE: (i32, i32, i32, i32) = (29, 64, 17, 125);
 /// "Mixer": its ink's first row, and the underline's row, down the band.
-const MIXER_INK: [i32; 5] = [17, 21, 27, 30, 36];
-const UNDERLINE: [i32; 5] = [27, 33, 42, 48, 55];
+const MIXER_INK: i32 = 17;
+const UNDERLINE: i32 = 27;
 pub const MIXER: &str = "Mixer";
 
 /// The channel's colours (TrackBar's 924): its corners, sides and inside.
-const CHANNEL_TOP: [u32; 3] = [0xFF9B_9C9C, 0xFFB0_B0B0, 0xFFEE_EFEF];
-const CHANNEL_MIDDLE: [u32; 3] = [0xFFB0_B0B0, 0xFFE7_EAEA, 0xFFFD_FDFD];
-const CHANNEL_BOTTOM: [u32; 3] = [0xFFEE_EFEF, 0xFFFC_FCFC, 0xFFFD_FDFD];
+pub(crate) const CHANNEL_TOP: [u32; 3] = [0xFF9B_9C9C, 0xFFB0_B0B0, 0xFFEE_EFEF];
+pub(crate) const CHANNEL_MIDDLE: [u32; 3] = [0xFFB0_B0B0, 0xFFE7_EAEA, 0xFFFD_FDFD];
+pub(crate) const CHANNEL_BOTTOM: [u32; 3] = [0xFFEE_EFEF, 0xFFFC_FCFC, 0xFFFD_FDFD];
 /// The meter: the greyed rows' left, middle and right columns; the green bar's top and bottom
 /// green; its bottom row (on the channel's bottom row).
-const GREYED: [u32; 3] = [0xFFD5_D7D7, 0xFFC3_C5C5, 0xFFE6_E6E6];
-const GREEN_TOP: i32 = 0xCC;
-const GREEN_BOTTOM: i32 = 0x9A;
-const GREEN_FOOT: [u32; 3] = [0xFFC1_DAC1, 0xFF8C_BF8C, 0xFFC2_DBC2];
+pub(crate) const GREYED: [u32; 3] = [0xFFD5_D7D7, 0xFFC3_C5C5, 0xFFE6_E6E6];
+pub(crate) const GREEN_TOP: i32 = 0xCC;
+pub(crate) const GREEN_BOTTOM: i32 = 0x9A;
+pub(crate) const GREEN_FOOT: [u32; 3] = [0xFFC1_DAC1, 0xFF8C_BF8C, 0xFFC2_DBC2];
 
-/// The thumbs, premultiplied: focused, hot, then muted (a column wider and a row higher from 120 DPI).
-const THUMBS: [Pic; 3] = [
-    crate::art::pic_exactly::<{ 19 * 33 * 4 }>("seven/vol-thumb-96-pm", Look::Win7),
-    crate::art::pic_exactly::<{ 25 * 37 * 4 }>("seven/vol-thumb-120-pm", Look::Win7),
-    crate::art::pic_exactly::<{ 27 * 43 * 4 }>("seven/vol-thumb-144-pm", Look::Win7),
-];
-const WEDGES: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 17 * 125 * 4 }>("seven/vol-wedge-96", Look::Win7),
-    crate::art::pic_exactly::<{ 16 * 165 * 4 }>("seven/vol-wedge-120", Look::Win7),
-    crate::art::pic_exactly::<{ 23 * 209 * 4 }>("seven/vol-wedge-144", Look::Win7),
-    crate::art::pic_exactly::<{ 29 * 255 * 4 }>("seven/vol-wedge-168", Look::Win7),
-    crate::art::pic_exactly::<{ 33 * 273 * 4 }>("seven/vol-wedge-192", Look::Win7),
-];
-const DEVICE: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/vol-device-32", Look::Win7),
-    crate::art::pic_exactly::<{ 40 * 40 * 4 }>("seven/vol-device-40", Look::Win7),
-    crate::art::pic_exactly::<{ 48 * 48 * 4 }>("seven/vol-device-48", Look::Win7),
-    crate::art::pic_exactly::<{ 56 * 56 * 4 }>("seven/vol-device-56", Look::Win7),
-    crate::art::pic_exactly::<{ 64 * 64 * 4 }>("seven/vol-device-64", Look::Win7),
-];
-const SPEAKER: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/vol-speaker-16", Look::Win7),
-    crate::art::pic_exactly::<{ 20 * 20 * 4 }>("seven/vol-speaker-20", Look::Win7),
-    crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/vol-speaker-24", Look::Win7),
-    crate::art::pic_exactly::<{ 28 * 28 * 4 }>("seven/vol-speaker-28", Look::Win7),
-    crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/vol-speaker-32", Look::Win7),
-];
-const MUTED: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/vol-muted-16", Look::Win7),
-    crate::art::pic_exactly::<{ 20 * 20 * 4 }>("seven/vol-muted-20", Look::Win7),
-    crate::art::pic_exactly::<{ 24 * 24 * 4 }>("seven/vol-muted-24", Look::Win7),
-    crate::art::pic_exactly::<{ 28 * 28 * 4 }>("seven/vol-muted-28", Look::Win7),
-    crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/vol-muted-32", Look::Win7),
-];
+/// The thumb, premultiplied: focused, hot, then muted.
+const THUMBS: Pic = crate::art::pic_exactly::<{ 19 * 33 * 4 }>("seven/vol-thumb-96-pm", Look::Win7);
+const WEDGES: Pic = crate::art::pic_exactly::<{ 17 * 125 * 4 }>("seven/vol-wedge-96", Look::Win7);
+const DEVICE: Pic = crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/vol-device-32", Look::Win7);
+const SPEAKER: Pic = crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/vol-speaker-16", Look::Win7);
+const MUTED: Pic = crate::art::pic_exactly::<{ 16 * 16 * 4 }>("seven/vol-muted-16", Look::Win7);
 /// The buttons' boxes, hot above pressed.
-const DEVICE_BOX: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 39 * 72 * 4 }>("seven/vol-device-box-96", Look::Win7),
-    crate::art::pic_exactly::<{ 47 * 88 * 4 }>("seven/vol-device-box-120", Look::Win7),
-    crate::art::pic_exactly::<{ 55 * 104 * 4 }>("seven/vol-device-box-144", Look::Win7),
-    crate::art::pic_exactly::<{ 63 * 120 * 4 }>("seven/vol-device-box-168", Look::Win7),
-    crate::art::pic_exactly::<{ 71 * 136 * 4 }>("seven/vol-device-box-192", Look::Win7),
-];
-const MUTE_BOX: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 32 * 60 * 4 }>("seven/vol-mute-box-96", Look::Win7),
-    crate::art::pic_exactly::<{ 40 * 76 * 4 }>("seven/vol-mute-box-120", Look::Win7),
-    crate::art::pic_exactly::<{ 48 * 92 * 4 }>("seven/vol-mute-box-144", Look::Win7),
-    crate::art::pic_exactly::<{ 56 * 108 * 4 }>("seven/vol-mute-box-168", Look::Win7),
-    crate::art::pic_exactly::<{ 64 * 124 * 4 }>("seven/vol-mute-box-192", Look::Win7),
-];
+const DEVICE_BOX: Pic = crate::art::pic_exactly::<{ 39 * 72 * 4 }>("seven/vol-device-box-96", Look::Win7);
+const MUTE_BOX: Pic = crate::art::pic_exactly::<{ 32 * 60 * 4 }>("seven/vol-mute-box-96", Look::Win7);
 
 /// The flyout's parts a pointer reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,39 +107,36 @@ pub struct VolumeLayout {
     pub underline_y: i32,
 }
 
-/// The tables' column for `dpi` (the five measured scales; the flyout is drawn at one of them).
-fn col(dpi: Dpi) -> usize {
-    (dpi.quarters() - 4).clamp(0, 4) as usize
-}
+/// The device's picture's side and the speaker's (mmres.dll 3010 and SndVol.exe's 110, 111).
+const DEVICE_SIDE: i32 = 32;
+const SPEAKER_SIDE: i32 = 16;
 
 /// The flyout at `dpi`, inside a frame of `edge` pixels each side.
 pub fn layout(dpi: Dpi, edge: i32) -> VolumeLayout {
-    let i = col(dpi);
-    let q = dpi.quarters();
-    let (fw, fh) = (FACE_W[i], FACE_H[i]);
+    let (fw, fh) = (FACE_W, FACE_H);
     let at = |(x, y): (i32, i32), w: i32, h: i32| Rect::new(edge + x, edge + y, w, h);
-    let (cx, cy, cw, ch) = CHANNEL[i];
-    let (tx, ty, tw, th, travel) = THUMB[i];
-    let band = Rect::new(edge, edge + fh - BAND_H[i], fw, BAND_H[i]);
+    let (cx, cy, cw, ch) = CHANNEL;
+    let (tx, ty, tw, th, travel) = THUMB;
+    let band = Rect::new(edge, edge + fh - BAND_H, fw, BAND_H);
     let font = dpi.letters(false);
     let (dx, dy) = overflow::ink_offset(font, MIXER);
     let ink_w = ink_width(font, MIXER);
-    let mixer_at = (edge + (fw - ink_w + 1) / 2 - dx, band.y + MIXER_INK[i] - dy);
+    let mixer_at = (edge + (fw - ink_w + 1) / 2 - dx, band.y + MIXER_INK - dy);
     VolumeLayout {
         dpi,
         width: fw + 2 * edge,
         height: fh + 2 * edge,
         edge,
         band,
-        device: at(DEVICE_AT[i], 8 * q + 7, 8 * q + 4),
-        mute: at(MUTE_AT[i], 8 * q, 8 * q - 2),
+        device: at(DEVICE_AT, DEVICE_SIDE + 7, DEVICE_SIDE + 4),
+        mute: at(MUTE_AT, DEVICE_SIDE, DEVICE_SIDE - 2),
         channel: at((cx, cy), cw, ch),
         thumb: at((tx, ty), tw, th),
         travel,
-        wedge: at((WEDGE[i].0, WEDGE[i].1), WEDGE[i].2, WEDGE[i].3),
+        wedge: at((WEDGE.0, WEDGE.1), WEDGE.2, WEDGE.3),
         mixer: Rect::new(mixer_at.0, mixer_at.1, font.measure(MIXER), font.height),
         mixer_at,
-        underline_y: band.y + UNDERLINE[i],
+        underline_y: band.y + UNDERLINE,
     }
 }
 
@@ -294,13 +250,11 @@ fn paint_meter(fb: &mut Framebuffer, ch: Rect, s: &State) {
 /// Paints the face and what is on it into `fb` at the layout's place (the Basic frame round it when
 /// the edge is 1).
 pub fn paint(fb: &mut Framebuffer, l: &VolumeLayout, s: &State) {
-    let i = col(l.dpi);
-    let q = l.dpi.quarters();
     let e = l.edge;
     fb.fill(Rect::new(e, e, l.width - 2 * e, l.height - 2 * e), overflow::FACE);
     overflow::paint_band(fb, l.band);
     // The wedge and ticks, the channel, the meter in it.
-    let wedge = WEDGES[i].bytes();
+    let wedge = WEDGES.bytes();
     for y in 0..l.wedge.h {
         for x in 0..l.wedge.w {
             fb.set(l.wedge.x + x, l.wedge.y + y, straight(wedge, l.wedge.w, x, y));
@@ -316,27 +270,26 @@ pub fn paint(fb: &mut Framebuffer, l: &VolumeLayout, s: &State) {
     paint_meter(fb, ch, s);
     // The thumb: focused, hot, or normal at half its strength when muted.
     let thumb = thumb_at(l, s.level);
-    let pic = THUMBS[i.min(2)].bytes();
-    let more = i32::from(i > 0);
-    let (row0, strength, grow) = match (s.muted, s.thumb_hot) {
-        (true, _) => (2 * thumb.h, 128, more),
-        (false, true) => (thumb.h, 255, 0),
-        (false, false) => (0, 255, 0),
+    let pic = THUMBS.bytes();
+    let (row0, strength) = match (s.muted, s.thumb_hot) {
+        (true, _) => (2 * thumb.h, 128),
+        (false, true) => (thumb.h, 255),
+        (false, false) => (0, 255),
     };
-    for y in 0..thumb.h + grow {
-        for x in 0..thumb.w + grow {
-            let p = super::px(pic, thumb.w + more, x, row0 + y);
+    for y in 0..thumb.h {
+        for x in 0..thumb.w {
+            let p = super::px(pic, thumb.w, x, row0 + y);
             fb.over_premultiplied(thumb.x + x, thumb.y + y, if strength == 255 { p } else { super::mix(0, p, strength) });
         }
     }
     // The buttons, their pictures (one column right when pressed).
-    let (device, speaker) = (8 * q, 4 * q);
-    lay_box(fb, DEVICE_BOX[i].bytes(), l.device, s.device);
+    let (device, speaker) = (DEVICE_SIDE, SPEAKER_SIDE);
+    lay_box(fb, DEVICE_BOX.bytes(), l.device, s.device);
     let shift = |b: (Press, u8)| i32::from(b.0 == Press::Pressed);
-    fb.draw_icon(&crate::luna::icon_of(DEVICE[i].bytes(), device), l.device.x + 3 + shift(s.device), l.device.y + 2);
-    lay_box(fb, MUTE_BOX[i].bytes(), l.mute, s.mute);
-    let pic = if s.muted { MUTED[i].bytes() } else { SPEAKER[i].bytes() };
-    fb.draw_icon(&crate::luna::icon_of(pic, speaker), l.mute.x + 2 * q + shift(s.mute), l.mute.y + 2 * q - 1);
+    fb.draw_icon(&crate::luna::icon_of(DEVICE.bytes(), device), l.device.x + 3 + shift(s.device), l.device.y + 2);
+    lay_box(fb, MUTE_BOX.bytes(), l.mute, s.mute);
+    let pic = if s.muted { MUTED.bytes() } else { SPEAKER.bytes() };
+    fb.draw_icon(&crate::luna::icon_of(pic, speaker), l.mute.x + 8 + shift(s.mute), l.mute.y + 7);
     // "Mixer", underlined under the pointer.
     l.dpi.letters(false).draw(fb, l.mixer_at.0, l.mixer_at.1, MIXER, overflow::LINK);
     if s.mixer_hot {
@@ -360,34 +313,27 @@ pub fn paint_aero(fb: &mut Framebuffer, l: &VolumeLayout, glass: &Framebuffer, a
 }
 
 /// The device's picture at the flyout's size (for a check of the pictures' sizes).
-pub fn device_picture(dpi: Dpi) -> Icon {
-    crate::luna::icon_of(DEVICE[col(dpi)].bytes(), 8 * dpi.quarters())
+pub fn device_picture(_dpi: Dpi) -> Icon {
+    crate::luna::icon_of(DEVICE.bytes(), DEVICE_SIDE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const DPIS: [Dpi; 5] = [Dpi::P100, Dpi::P125, Dpi::P150, Dpi::P175, Dpi::P200];
-
-    /// The faces Windows 7 drew at the five scales (inside DWM's frame): their size, their band,
-    /// their buttons and slider where its captures have them.
+    /// The face Windows 7 drew at 100% (inside DWM's frame): its size, its band, its buttons and
+    /// slider where its captures have them (the other scales went on 2026-12-15).
     #[test]
     fn the_flyout_is_laid_out_as_windows_7s() {
-        let faces = [(68, 289, 246), (78, 385, 332), (98, 481, 416), (117, 578, 503), (127, 616, 530)];
-        for (dpi, (w, h, band)) in DPIS.into_iter().zip(faces) {
-            let e = flyout::border(dpi);
-            let l = layout(dpi, e);
-            assert_eq!((l.width - 2 * e, l.height - 2 * e, l.band.y - e), (w, h, band), "{dpi:?}");
-            assert_eq!(device_picture(dpi).width, 8 * dpi.quarters());
-        }
+        let dpi = Dpi::P100;
+        let e = flyout::border(dpi);
+        let l = layout(dpi, e);
+        assert_eq!((l.width - 2 * e, l.height - 2 * e, l.band.y - e), (68, 289, 246));
+        assert_eq!(device_picture(dpi).width, 32);
         let l = layout(Dpi::P100, 8);
         assert_eq!(l.device, Rect::new(8 + 14, 8 + 12, 39, 36));
         assert_eq!(l.mute, Rect::new(8 + 18, 8 + 198, 32, 30));
         assert_eq!(l.wedge, Rect::new(8 + 29, 8 + 64, 17, 125));
-        let l = layout(Dpi::P200, 13);
-        assert_eq!(l.mute, Rect::new(13 + 33, 13 + 421, 64, 62));
-        assert_eq!(l.wedge, Rect::new(13 + 51, 13 + 134, 33, 273));
     }
 
     /// The thumb's top at the volumes Windows 7's captures show (96 DPI: 100, 80, 60, 40, 20, 5, 0

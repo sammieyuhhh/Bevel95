@@ -68,6 +68,17 @@ struct Open {
     /// `PointerPart::TrayIcon` of its place in the box), and when they last moved.
     glow: Vec<(PointerPart, f32, i32)>,
     glow_at: Instant,
+    /// Drawn sharp at the size (the 7 style above size 1 with `seven_drawn = upscaled`, 2026-12-15,
+    /// stage 5: `seven4::flyout::tray_box`): the letters' way; None: the 100% picture enlarged.
+    hd: Option<bevel_core::seven4::bar::Letters>,
+}
+
+/// Whether the 7 style's flyouts are drawn sharp at `factor` now, and the letters' way (asked once
+/// as a flyout opens).
+pub fn sharp_letters(factor: Scale) -> Option<bevel_core::seven4::bar::Letters> {
+    use bevel_core::seven4::bar::Letters;
+    crate::bar::with_app(|app| (app.seven_upscaled_now() && factor.quarters() > 4).then_some(if app.seven_smooth_letters { Letters::Smooth } else { Letters::Original }))
+        .flatten()
 }
 
 /// The Aero box's scale, the glass behind its window (without the reflection), whether that glass
@@ -98,7 +109,11 @@ pub fn is_open() -> bool {
 /// The pictures of `keys`, as the notification area holds them (`None`: gone or none given).
 fn pictures(keys: &[Key]) -> Vec<Option<Icon>> {
     let shown = tray::shown();
-    keys.iter().map(|k| crate::bar::own_picture(*k).or_else(|| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone()))).collect()
+    // (drawn sharp: another program's own larger picture where the bar proved it the same,
+    // `bar::larger_picture`, 2026-12-15)
+    keys.iter()
+        .map(|k| crate::bar::own_picture(*k).or_else(|| crate::bar::larger_tray_picture(*k)).or_else(|| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone())))
+        .collect()
 }
 
 /// Opens the box over the arrow (`bar::tray_box_anchor`: under the 7 style with icons hidden;
@@ -109,6 +124,7 @@ pub fn open(owner: HWND) {
         return;
     };
     let icons = pictures(&keys);
+    let hd = sharp_letters(factor);
     let aero = crate::bar::with_app(|app| app.aero_glass()).unwrap_or(false);
     let (layout, rect, aero) = laid_out(dpi, keys.len(), factor, centre, bar_top, screen, aero);
     let at = if aero.is_some() { crate::layered::shadowed(rect, factor) } else { rect };
@@ -140,7 +156,7 @@ pub fn open(owner: HWND) {
     if aero.is_some() {
         crate::glass::leave_out(hwnd);
     }
-    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, aero, previous, pressed: None, hover: None, tracking: false, glow: Vec::new(), glow_at: Instant::now() }));
+    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, aero, previous, pressed: None, hover: None, tracking: false, glow: Vec::new(), glow_at: Instant::now(), hd }));
     repaint(hwnd);
     // SAFETY: our own windows.
     unsafe {
@@ -480,6 +496,13 @@ fn present() {
         let at = crate::layered::shadowed(o.rect, f);
         let small = crate::layered::shadowed(Rect::new(0, 0, o.layout.width, o.layout.height), Scale::ONE);
         let boxes = cell_boxes(o, true);
+        // Drawn sharp at the size (stage 5): the frame from the new material over the 1x glass
+        // enlarged smoothly, the face from its masters.
+        if let Some(letters) = o.hd {
+            let behind = bevel_core::seven4::frame::Behind { glass: &a.glass, at: (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y), screen: (a.monitor.w, a.monitor.h) };
+            let (over_black, coverage) = bevel_core::seven4::flyout::tray_box(&o.layout, f, letters, &o.icons, &boxes, Some(behind));
+            return Some((o.hwnd, Rect::new(at.x, at.y, over_black.width, over_black.height), over_black, coverage));
+        }
         let draw = |fb: &mut Framebuffer| {
             let on_screen = (f.old(o.rect.x - a.monitor.x), f.old(o.rect.y - a.monitor.y));
             overflow::paint_aero(fb, a.dpi, &o.layout, &a.glass, on_screen, (f.old_cover(a.monitor.w), f.old_cover(a.monitor.h)), &o.icons, &boxes);
@@ -505,8 +528,13 @@ fn paint(hwnd: HWND) {
         if o.aero.is_some() {
             return;
         }
-        let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
         let boxes = cell_boxes(o, lit);
+        if let Some(letters) = o.hd {
+            let (big, _) = bevel_core::seven4::flyout::tray_box(&o.layout, o.factor, letters, &o.icons, &boxes, None);
+            blit(hdc, &big, big.width);
+            return;
+        }
+        let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
         overflow::paint(&mut fb, &o.layout, &o.icons, &boxes);
         let big = o.factor.enlarge(&fb);
         blit(hdc, &big, big.width);
@@ -665,6 +693,7 @@ mod tests {
                 tracking: false,
                 glow: Vec::new(),
                 glow_at: std::time::Instant::now(),
+                hd: None,
             })
         });
         let at = POINT { x: 860, y: 700 };

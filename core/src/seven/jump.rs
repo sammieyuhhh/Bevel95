@@ -79,18 +79,18 @@ pub struct JumpLayout {
 }
 
 /// An entry's rows, the first one's row in the face, and twice the step from one entry to the next
-/// (Windows 7 steps by half rows, rounding each entry's place up), at 100..200% (measured).
-const ROW_H: [i32; 5] = [20, 24, 29, 34, 36];
-const FIRST_ROW: [i32; 5] = [6, 5, 5, 5, 5];
-const STEP2: [i32; 5] = [44, 53, 63, 73, 77];
+/// (Windows 7 steps by half rows, rounding each entry's place up), at 96 DPI (measured).
+const ROW_H: i32 = 20;
+const FIRST_ROW: i32 = 6;
+const STEP2: i32 = 44;
 /// A category title's letters' cell, from its row's top and from the face's left (the capitals'
-/// ink from face column 8 or 9, their tops 7 rows under the title's row at 96 DPI; 192 not measured).
-const TITLE_CELL: [i32; 5] = [3, 4, 5, 6, 7];
-const TITLE_X: [i32; 5] = [7, 7, 8, 8, 9];
+/// ink from face column 8 or 9, their tops 7 rows under the title's row at 96 DPI).
+pub(crate) const TITLE_CELL: i32 = 3;
+const TITLE_X: i32 = 7;
 
 /// The part of a line Windows 7 keeps: its first 63 characters; when it cut more, it draws "..."
 /// after them, past the width it gave them (names of 80 characters at 144 and 192 DPI).
-fn kept(line: &str) -> (&str, bool) {
+pub(crate) fn kept(line: &str) -> (&str, bool) {
     match line.char_indices().nth(63) {
         Some((i, _)) => (&line[..i], true),
         None => (line, false),
@@ -105,39 +105,38 @@ pub fn layout(dpi: Dpi, lines: &[&str], edge: i32) -> JumpLayout {
 /// The list of `places` under their categories' titles (in the categories' order), then of the
 /// tasks `lines`, at `dpi`, inside a frame of `edge` pixels each side.
 pub fn layout_with(dpi: Dpi, places: &[Listed], lines: &[&str], edge: i32) -> JumpLayout {
-    let q = dpi.quarters();
     let font = dpi.letters(false);
     // Only the tasks widen the list: a place's name is cut before its pin.
     let longest = lines.iter().map(|t| font.measure(kept(t).0)).max().unwrap_or(0);
-    let text_x = 15 + 4 * q;
-    let pin_w = (27 * q + 1) / 4;
-    // At least 230 pixels of 96 DPI wide with DWM's frame, the fraction dropped.
-    let face_w = (text_x + longest + 11 + 8 * q).max(230 * q / 4 - 2 * flyout::border(dpi));
-    let (row_h, first, step2) = (dpi.measured(ROW_H), dpi.measured(FIRST_ROW), dpi.measured(STEP2));
+    let text_x = 31;
+    let pin_w = 27;
+    // At least 230 pixels wide with DWM's frame.
+    let face_w = (text_x + longest + 11 + 32).max(230 - 2 * flyout::border(dpi));
+    let (row_h, first, step2) = (ROW_H, FIRST_ROW, STEP2);
     let n = lines.len() as i32;
-    // Measured at 96 to 168 DPI: a title from face row 1, or from the place above's bottom; its first
-    // place 6 + 5q under it; places and tasks half of `step2` apart, rounded down; the tasks' part 15
-    // under the last place, its first task 5q - 9 under that; 9 rows under the last task.
+    // Measured: a title from face row 1, or from the place above's bottom; its first place 26 under
+    // it; places and tasks half of `step2` apart, rounded down; the tasks' part 15 under the last
+    // place, its first task 11 under that; 9 rows under the last task.
     let (mut rows, mut titles, mut y) = (Vec::new(), Vec::new(), 1);
     let row = |y: i32, h: i32| Rect::new(edge + 7, edge + y, face_w - 13, h);
     for (k, &(title, name, _)) in places.iter().enumerate() {
         if k == 0 || places[k - 1].0 != title {
-            titles.push((title.to_string(), edge + dpi.measured(TITLE_X), edge + y + dpi.measured(TITLE_CELL)));
-            y += 6 + 5 * q;
+            titles.push((title.to_string(), edge + TITLE_X, edge + y + TITLE_CELL));
+            y += 26;
         } else {
             y += step2 / 2 - row_h;
         }
         if name.is_empty() {
-            // PROVISIONAL until measured: a separator, 2 q rows with its line in the middle.
-            rows.push(row(y + q, 0));
-            y += 2 * q - (step2 / 2 - row_h);
+            // PROVISIONAL until measured: a separator, 8 rows with its line in the middle.
+            rows.push(row(y + 4, 0));
+            y += 8 - (step2 / 2 - row_h);
         } else {
             rows.push(row(y, row_h));
             y += row_h;
         }
     }
     let tasks_top = (!places.is_empty()).then_some(y + 15);
-    let (base, pitch) = tasks_top.map_or((first, None), |t| (t + 5 * q - 9, Some(step2 / 2)));
+    let (base, pitch) = tasks_top.map_or((first, None), |t| (t + 11, Some(step2 / 2)));
     rows.extend((0..n).map(|i| row(base + pitch.map_or((i * step2 + 1) / 2, |p| i * p), row_h)));
     let face_h = rows.last().map_or(first + row_h, |r| r.y - edge + row_h) + if places.is_empty() { 6 } else { 9 };
     let icon = dpi.tray_icon();
@@ -145,7 +144,7 @@ pub fn layout_with(dpi: Dpi, places: &[Listed], lines: &[&str], edge: i32) -> Ju
     let icons = rows
         .iter()
         .enumerate()
-        .map(|(i, r)| if i == program { Rect::new(edge + 9, r.y + (row_h - icon) / 2, icon, icon) } else { Rect::new(edge + 13 - q, r.y + (q + 1) / 2, icon, icon) })
+        .map(|(i, r)| if i == program { Rect::new(edge + 9, r.y + (row_h - icon) / 2, icon, icon) } else { Rect::new(edge + 9, r.y + 2, icon, icon) })
         .collect();
     let pins = rows[..program].iter().zip(places).map(|(r, p)| p.2.and(Some(Rect::new(r.right() - pin_w, r.y, pin_w, r.h)))).collect();
     JumpLayout {
@@ -162,6 +161,29 @@ pub fn layout_with(dpi: Dpi, places: &[Listed], lines: &[&str], edge: i32) -> Ju
         titles,
         tasks_top: tasks_top.map(|t| edge + t),
     }
+}
+
+/// Which of `places` the list keeps so that it is no taller than `room` rows at 1x (the screen above
+/// the bar less the gap, over the size: an outside review of 2026-12-16 found Explorer's list at 2
+/// with 8 pinned and 10 frequent folders 1120 pixels tall, its top 136 above the screen). The
+/// indices kept, in order: the frequent (not pinned) ones go first, from the last; when the pinned
+/// ones alone are still too many, they go from the last too (how Windows 7 cut a list taller than
+/// its screen is not in the references: the simplest rule, the first pinned kept). A separator left
+/// at the end goes with what was under it. The tasks always stay.
+pub fn fitted(dpi: Dpi, places: &[Listed], lines: &[&str], edge: i32, room: i32) -> Vec<usize> {
+    let mut kept: Vec<usize> = (0..places.len()).collect();
+    let height = |kept: &[usize]| {
+        let listed: Vec<Listed> = kept.iter().map(|&i| places[i]).collect();
+        layout_with(dpi, &listed, lines, edge).height
+    };
+    while !kept.is_empty() && height(&kept) > room {
+        let k = kept.iter().rposition(|&i| places[i].2 != Some(true)).unwrap_or(kept.len() - 1);
+        kept.remove(k);
+        while kept.last().is_some_and(|&i| places[i].1.is_empty()) {
+            kept.pop();
+        }
+    }
+    kept
 }
 
 /// The place whose pin is under the point (x, y) of the list's window.
@@ -202,7 +224,7 @@ pub fn paint(fb: &mut Framebuffer, l: &JumpLayout, entries: &[(Option<Icon>, Str
     for (title, x, y) in &l.titles {
         smoothed(fb, font, *x, *y, title, TITLE_INK);
         // The line from 6 columns after the title to 5 before the face's right, at alpha 77.
-        let (from, line_y) = (x + font.measure(title) + 6, y - l.dpi.measured(TITLE_CELL) + 11 * l.dpi.quarters() / 4);
+        let (from, line_y) = (x + font.measure(title) + 6, y - TITLE_CELL + 11);
         for px in from..face.right() - 5 {
             fb.over_premultiplied(px, line_y, LINE);
         }
@@ -237,8 +259,8 @@ pub fn paint(fb: &mut Framebuffer, l: &JumpLayout, entries: &[(Option<Icon>, Str
 }
 
 /// The categories' titles' ink, and their line's: 003399 at alpha 77, premultiplied.
-const TITLE_INK: u32 = 0xFF00_3399;
-const LINE: u32 = 0x4D00_0F2E;
+pub(crate) const TITLE_INK: u32 = 0xFF00_3399;
+pub(crate) const LINE: u32 = 0x4D00_0F2E;
 
 /// Paints the Aero list into `fb`, the window's picture with DWM's shadow round it (`flyout::SHADOW`
 /// wider and higher than the layout): DWM's frame over `glass`, the glass behind the window without
@@ -300,8 +322,8 @@ pub fn shown(opening: bool, ms: f32) -> f32 {
 }
 
 /// How many rows below its place the list stands while `shown` of it shows.
-pub fn sunk(dpi: Dpi, shown: f32) -> i32 {
-    ((5 * dpi.quarters()) as f32 * (1.0 - shown)).round() as i32
+pub fn sunk(_dpi: Dpi, shown: f32) -> i32 {
+    (20.0 * (1.0 - shown)).round() as i32
 }
 
 #[cfg(test)]
@@ -329,41 +351,13 @@ mod tests {
         assert_eq!(entry_at(&l, 10, 40), None, "left of the light");
     }
 
-    /// Windows 7's faces at 120..192 DPI (2026-12-09): Notepad (open, not pinned: the narrowest
-    /// face), Windows Media Player (pinned), the calculator pinned as "Measuring a Jump List with a
-    /// rather long program name"; each entry's light, picture and letters.
-    #[test]
-    fn the_list_follows_windows_7_at_every_scale() {
-        const NOTEPAD: [&str; 3] = ["Notepad", PIN, CLOSE_ONE];
-        const PLAYER: [&str; 2] = ["Windows Media Player", UNPIN];
-        const LONG: [&str; 2] = ["Measuring a Jump List with a rather long program name", UNPIN];
-        let face = |q: i32, lines: &[&str]| {
-            let l = layout(Dpi { quarters: q }, lines, 0);
-            (l.width, l.height)
-        };
-        assert_eq!([face(5, &NOTEPAD), face(6, &NOTEPAD), face(7, &NOTEPAD), face(8, &NOTEPAD)], [(269, 88), (323, 103), (378, 118), (434, 124)]);
-        assert_eq!([face(5, &PLAYER), face(6, &PLAYER), face(7, &PLAYER), face(8, &PLAYER)], [(302, 62), (360, 72), (412, 82), (470, 86)]);
-        assert_eq!([face(5, &LONG), face(6, &LONG), face(7, &LONG), face(8, &LONG)], [(456, 62), (542, 72), (631, 82), (722, 86)]);
-        let rows = |q: i32| layout(Dpi { quarters: q }, &NOTEPAD, 0).rows.iter().map(|r| (r.y, r.h)).collect::<Vec<_>>();
-        assert_eq!(rows(5), [(5, 24), (32, 24), (58, 24)]);
-        assert_eq!(rows(6), [(5, 29), (37, 29), (68, 29)]);
-        assert_eq!(rows(7), [(5, 34), (42, 34), (78, 34)]);
-        assert_eq!(rows(8), [(5, 36), (44, 36), (82, 36)]);
-        let l = layout(Dpi { quarters: 6 }, &NOTEPAD, 0);
-        assert_eq!((l.rows[1].x, l.rows[1].w, l.icons[1], l.text_x), (7, 310, Rect::new(7, 40, 24, 24), 39));
-        let l = layout(Dpi { quarters: 8 }, &NOTEPAD, 0);
-        assert_eq!((l.icons[0], l.icons[2], l.text_x), (Rect::new(9, 7, 32, 32), Rect::new(5, 86, 32, 32), 47));
-        assert_eq!(layout(Dpi { quarters: 7 }, &NOTEPAD, 0).icons[0], Rect::new(9, 8, 28, 28), "the program's centred");
-    }
-
     /// A name past 63 characters: Windows 7 keeps 63 and draws "..." after them, the face as wide as
-    /// the 63 (2026-12-09: 645 and 859 wide at 144 and 192 DPI; one word of 102 letters, 753 at 192).
+    /// the 63 (measured at 144 and 192 DPI, 2026-12-09; those layouts went on 2026-12-15).
     #[test]
     fn a_long_name_keeps_63_characters() {
-        let named = |q: i32, name: &str| layout(Dpi { quarters: q }, &[name, UNPIN], 0).width;
+        let named = |name: &str| layout(Dpi::P100, &[name, UNPIN], 0).width;
         let words = "A much longer program name to measure how wide the Jump List of Windows 7 grows";
-        assert_eq!((named(6, words), named(8, words)), (645, 859));
-        assert_eq!(named(8, &"Supercalifragilisticexpialidocious".repeat(3)), 753);
+        assert_eq!(named(words), named(kept(words).0));
         assert_eq!(kept(words), ("A much longer program name to measure how wide the Jump List of", true));
         assert_eq!(kept("Notepad"), ("Notepad", false));
     }
@@ -414,7 +408,7 @@ mod tests {
     }
 
     /// Opening and closing as Windows 7's films: each frame `a` shown and 20 (1 - a) rows low.
-    /// The rows of Windows Explorer's list with places, measured on Windows 7 at 96 and 144 DPI.
+    /// The rows of Windows Explorer's list with places, measured on Windows 7 at 96 DPI.
     #[test]
     fn places_sit_where_windows_7_puts_them() {
         let places = [("Pinned", "Desktop", Some(true)), ("Frequent", "Pictures", Some(false)), ("Frequent", "Music", Some(false)), ("Frequent", "Videos", Some(false))];
@@ -423,10 +417,6 @@ mod tests {
         assert_eq!(l.rows.iter().map(|r| r.y).collect::<Vec<_>>(), [27, 73, 95, 117, 163, 185]);
         assert_eq!((l.width, l.height, l.tasks_top), (247, 214, Some(152)));
         assert_eq!(l.pins[0].map(|p| (p.x, p.right())), Some((214, 241)));
-        let five = [("Pinned", "Desktop", Some(true)), ("Pinned", "Documents", Some(true)), places[1], places[2], places[3]];
-        let l = layout_with(Dpi::P150, &five, &tasks, 0);
-        assert_eq!(l.rows.iter().map(|r| r.y).collect::<Vec<_>>(), [37, 68, 133, 164, 195, 260, 291]);
-        assert_eq!((l.height, l.tasks_top, l.pins[0].map(|p| p.w)), (329, Some(239), Some(40)));
     }
 
     #[test]
@@ -438,6 +428,5 @@ mod tests {
         for (a, dy) in film {
             assert_eq!(sunk(Dpi::P100, a), dy, "{a}");
         }
-        assert_eq!(sunk(Dpi::P150, 0.0), 30);
     }
 }

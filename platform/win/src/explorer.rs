@@ -579,6 +579,27 @@ pub fn first_window_answers_within(waits: Waits) -> bool {
     first_answers_of(TRAY_CLASS, waits)
 }
 
+/// Whether Explorer's own taskbar window (`main_tray`: the first "Shell_TrayWnd" that is not one of
+/// Bevel95's stand-ins) answers within `waits` (Windows' hung count at once, then a WM_NULL within
+/// its `other`); None when there is no such window. Asked BEFORE the stand-in steps aside for the
+/// bar's reservation (`appbar::to_explorer`), so that the stand-in is out of the way only for the
+/// calls themselves, never while the proof waits (a review of 2026-12-15, item 2).
+pub fn own_taskbar_answers(waits: Waits) -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let tray = main_tray();
+    if tray.is_null() {
+        return None;
+    }
+    // SAFETY: a plain query of another process's window (a stale handle fails harmlessly).
+    let hung = unsafe { IsHungAppWindow(tray) != 0 };
+    Some(first_answers_by(First::Window { stand_in: false, hung }, waits, |wait| {
+        let mut result = 0usize;
+        let ms = wait.as_millis().min(u128::from(u32::MAX)) as u32;
+        // SAFETY: a message that carries nothing, with a time limit; a stale handle fails harmlessly.
+        unsafe { SendMessageTimeoutW(tray, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, ms, &mut result) != 0 }
+    }))
+}
+
 /// The same probe on the first window of a made-up class (appbar.rs's tests: never the taskbar).
 #[cfg(test)]
 pub(crate) fn first_of_class_answers(class: &str, waits: Waits) -> bool {

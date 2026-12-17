@@ -131,12 +131,11 @@ fn planned(fonts: &Fonts, width: i32, bar: &Bar) -> (Plan, seven::Layout) {
     let language = bar.language.as_deref().map_or(0, |text| seven::language_w(dpi, letters(bar), text));
     let band_end = seven::layout_with(dpi, width, 0, bar.tray.len(), space, arrow, language).language.x;
     let p = plan(dpi, &slots(bar), band_end, bar.row);
-    let mut l = if p.pages.is_some() {
+    let l = if p.pages.is_some() {
         seven::layout_paged_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     } else {
         seven::layout_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     };
-    l.thick = seven::thick_lines(dpi, bar.seven_thick);
     (p, l)
 }
 
@@ -679,7 +678,8 @@ mod tests {
         let order = |pinned_idle: usize, running: usize| -> Vec<SlotOf> {
             (0..pinned_idle).map(|k| SlotOf::Pinned(k, None)).chain((0..running).map(SlotOf::Task)).collect()
         };
-        for dpi in [seven::Dpi::P100, seven::Dpi::P125, seven::Dpi::P150, seven::Dpi::P200] {
+        {
+            let dpi = seven::Dpi::P100;
             for zone in [1810, 864, 663, 360, 150, 60, 0, -50] {
                 for (idle, running) in [(9, 3), (3, 9), (12, 12), (0, 40), (30, 0), (0, 0)] {
                     let all = order(idle, running);

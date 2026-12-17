@@ -8,8 +8,10 @@
 
 use std::cell::{Cell, RefCell};
 
+use bevel_core::aero_controls::Glass;
 use bevel_core::delete_confirm::{ConfirmWindow, Part, Question};
 use bevel_core::desktop::ItemKind;
+use bevel_core::seven::framed::SevenFramed;
 use bevel_core::rename_warning::{self, Part as WarningPart, RenameWarning};
 use bevel_core::theme::Era;
 use std::ptr::{null, null_mut};
@@ -45,16 +47,18 @@ thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
+/// The question; under the bar's 7 and Vista styles in that style's frame and controls
+/// (`Place::seven`, 2026-12-16: never 2000's dress there).
 pub struct ConfirmHost {
-    form: ConfirmWindow,
+    form: SevenFramed<ConfirmWindow>,
 }
 
 impl Hosted for ConfirmHost {
-    type F = ConfirmWindow;
-    fn form(&self) -> &ConfirmWindow {
+    type F = SevenFramed<ConfirmWindow>;
+    fn form(&self) -> &Self::F {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut ConfirmWindow {
+    fn form_mut(&mut self) -> &mut Self::F {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -120,9 +124,17 @@ pub struct Place {
     pub era: Era,
     pub kind: Kind,
     pub work: RECT,
+    /// The bar's 7 or Vista frame (its look then the style's dialog look): the window is wrapped in
+    /// it (`seven::framed::SevenFramed`). None: the look's own window.
+    pub seven: Option<Glass>,
 }
 
 impl Place {
+    /// The look's own window at a place (no 7 or Vista frame).
+    pub fn plain(look: Look, era: Era, kind: Kind, work: RECT) -> Place {
+        Place { look, era, kind, work, seven: None }
+    }
+
     /// The same place for a second window (a message after a question); None for a program's
     /// own main window kinds, which carry pictures (no question goes there).
     fn again(&self) -> Option<Place> {
@@ -132,7 +144,7 @@ impl Place {
             Kind::Owned { owner } => Kind::Owned { owner },
             Kind::Program { .. } | Kind::ResizableProgram { .. } => return None,
         };
-        Some(Place { look: self.look.clone(), era: self.era, kind, work: self.work })
+        Some(Place { look: self.look.clone(), era: self.era, kind, work: self.work, seven: self.seven.clone() })
     }
 }
 
@@ -156,6 +168,7 @@ fn open(place: Place, question: Question, pending: Pending, by_keyboard: bool, b
     let mut form = ConfirmWindow::new(place.era, question, by_keyboard);
     form.bin_full = bin_full;
     let work = place.work;
+    let form = SevenFramed::new(form, place.seven);
     let opened = kit::open_as(place.kind, ConfirmHost { form }, place.look, |w, h| {
         (work.left + (rect_w(&work) - w) / 2, work.top + (rect_h(&work) - h) / 2)
     });
@@ -519,11 +532,11 @@ pub fn ask_recycle(place: Place, paths: Vec<String>) {
 
 /// Windows' message box with the error picture and OK (`DiskBox::message`).
 pub struct MessageHost {
-    form: bevel_core::disk_box::DiskBox,
+    form: SevenFramed<bevel_core::disk_box::DiskBox>,
 }
 
 impl Hosted for MessageHost {
-    type F = bevel_core::disk_box::DiskBox;
+    type F = SevenFramed<bevel_core::disk_box::DiskBox>;
     fn form(&self) -> &Self::F {
         &self.form
     }
@@ -567,7 +580,7 @@ pub fn bad_name(place: Place, then: fn()) {
 /// Shows the look's message box `title` / `text` in the middle of the work area.
 pub fn show_message(place: Place, title: &str, text: &str) {
     let screen_w = place.look.scale.old_fit(rect_w(&place.work));
-    let form = bevel_core::disk_box::DiskBox::message(place.era, title, text, screen_w, &place.look.regular);
+    let form = SevenFramed::new(bevel_core::disk_box::DiskBox::message(place.era, title, text, screen_w, &place.look.regular), place.seven);
     let work = place.work;
     if kit::open_as(place.kind, MessageHost { form }, place.look, |w, h| (work.left + (rect_w(&work) - w) / 2, work.top + (rect_h(&work) - h) / 2))
         .is_none()

@@ -738,7 +738,7 @@ fn ask_close(hwnd: HWND) {
     }
     let Some(look) = kit::scope::<Browser, _>(hwnd, kit::look_of::<Browser>) else { return };
     let era = kit::scope::<Browser, _>(hwnd, || kit::with::<Browser, _>(|b| b.form.era)).unwrap_or(Era::Win98);
-    let place = bevel_winkit::confirm::Place { look, era, kind: Kind::Dialog { owner: hwnd }, work: look::main_screen().0 };
+    let place = bevel_winkit::confirm::Place::plain(look, era, Kind::Dialog { owner: hwnd }, look::main_screen().0);
     let yes: Box<dyn FnOnce()> = Box::new(move || close_window(hwnd));
     bevel_winkit::confirm::ask_choice(place, bevel_core::delete_confirm::Question::CloseWindow, false, yes, Box::new(|| {}));
 }
@@ -751,7 +751,7 @@ fn cannot_open(hwnd: HWND, text: &str) {
     }
     let Some(look) = kit::scope::<Browser, _>(hwnd, kit::look_of::<Browser>) else { return };
     let era = kit::scope::<Browser, _>(hwnd, || kit::with::<Browser, _>(|b| b.form.era)).unwrap_or(Era::Win98);
-    let place = bevel_winkit::confirm::Place { look, era, kind: Kind::Dialog { owner: hwnd }, work: look::main_screen().0 };
+    let place = bevel_winkit::confirm::Place::plain(look, era, Kind::Dialog { owner: hwnd }, look::main_screen().0);
     bevel_winkit::confirm::show_message(place, error::MESSAGE_TITLE, text);
 }
 

@@ -158,6 +158,11 @@ impl DropList {
 /// arrows grayed out (gray with a white copy 1px down and right), no thumb. Each arrow is 16px
 /// high, or half the bar when it is shorter than two (PROVISIONAL: not seen).
 fn paint_grayed_bar(fb: &mut Framebuffer, c: &Colors, bar: Rect) {
+    // Under 7 and Vista their own disabled scroll bar (2026-12-16: the classic one was 2000's dress).
+    if c.aero {
+        crate::aero_controls::scroll_bar_disabled(fb, bar);
+        return;
+    }
     for y in bar.y..bar.bottom() {
         for x in bar.x..bar.right() {
             fb.set(x, y, if (x + y) % 2 == 1 { c.highlight } else { c.face });

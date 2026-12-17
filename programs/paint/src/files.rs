@@ -86,7 +86,7 @@ fn place() -> Option<Place> {
     let owner = hwnd()?;
     let look = kit::look_of::<Paint>()?;
     let era = kit::with::<Paint, _>(|p| p.form.era)?;
-    Some(Place { look, era, kind: Kind::Dialog { owner }, work: crate::work_area(&window_rect(owner)) })
+    Some(Place::plain(look, era, Kind::Dialog { owner }, crate::work_area(&window_rect(owner))))
 }
 
 fn window_rect(hwnd: HWND) -> RECT {

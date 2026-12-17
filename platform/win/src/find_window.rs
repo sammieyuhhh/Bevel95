@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use bevel_core::config::QuickSearch;
 use bevel_core::find::{self, FindWindow, Part, Program};
+use bevel_core::seven::framed::SevenFramed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -38,9 +39,10 @@ pub const WM_FIND_PROGRAMS_READ: u32 = windows_sys::Win32::UI::WindowsAndMessagi
 static PROGRAMS: Mutex<Option<Vec<Program>>> = Mutex::new(None);
 static READING: AtomicBool = AtomicBool::new(false);
 
-/// The window, while it is open.
+/// The window, while it is open; under the 7 style in Windows 7's frame and dialog look
+/// (`kit::seven_glass`).
 pub struct FindHost {
-    form: FindWindow,
+    form: SevenFramed<FindWindow>,
     /// How many ticks of `TIMER` a scroll bar button has been held down.
     held: u32,
 }
@@ -52,11 +54,11 @@ const TICK_MS: u32 = 50;
 const HOLD_TICKS: u32 = 5;
 
 impl Hosted for FindHost {
-    type F = FindWindow;
-    fn form(&self) -> &FindWindow {
+    type F = SevenFramed<FindWindow>;
+    fn form(&self) -> &SevenFramed<FindWindow> {
         &self.form
     }
-    fn form_mut(&mut self) -> &mut FindWindow {
+    fn form_mut(&mut self) -> &mut SevenFramed<FindWindow> {
         &mut self.form
     }
     fn activate(part: Part) {
@@ -242,7 +244,11 @@ pub fn open() {
     fetch_icons(&mut form);
     let monitor = with_app(|app| app.monitor);
     // Where Run opens: in the lower left, above the Start button.
-    let opened = kit::open(FindHost { form, held: 0 }, |w, h| match (win31, monitor) {
+    let seven = kit::seven_glass();
+    let framed = seven.is_some();
+    // Under 7 and Vista the list as theirs (no column headers, their list box and selection).
+    form.plain_list = framed;
+    let opened = kit::open_framed(FindHost { form: SevenFramed::new(form, seven), held: 0 }, framed, |w, h| match (win31, monitor) {
         (true, Some(m)) => (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2),
         _ => (monitor_left + scale.len(12), bar_top - h - scale.len(12)),
     });
@@ -257,17 +263,6 @@ pub fn open() {
     }
     crate::apps::refresh();
     refresh();
-}
-
-/// Types `ch` into the open window's box, as a key press there would (Vista's Start menu hands its
-/// typed character over).
-pub fn type_char(ch: char) {
-    if let Some(hwnd) = kit::hwnd::<FindHost>() {
-        // SAFETY: a posted message to our own window.
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR, ch as usize, 0) } == 0 {
-            log("Quick Search: the typed character could not be handed over");
-        }
-    }
 }
 
 /// Closes the window.

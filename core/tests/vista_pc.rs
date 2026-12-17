@@ -280,6 +280,81 @@ fn cut_vista_start_art() {
     }
 }
 
+/// Reads one of Windows 7's 1x pictures in art/assets/seven (RGBA bytes) as 0xAARRGGBB pixels.
+fn seven_art(name: &str, width: i32) -> Framebuffer {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("art").join("assets").join("seven").join(format!("{name}.rgba"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let pixels: Vec<u32> = bytes.chunks(4).map(|c| (u32::from(c[3]) << 24) | (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2])).collect();
+    Framebuffer { width, height: pixels.len() as i32 / width, pixels }
+}
+
+/// Where `pic` stands (opaque, exactly) in `shot` within `area`, if anywhere.
+fn find_exactly(shot: &Framebuffer, pic: &Framebuffer, area: Rect) -> Option<(i32, i32)> {
+    for y in area.y..area.bottom() - pic.height {
+        for x in area.x..area.right() - pic.width {
+            if (0..pic.height).all(|dy| (0..pic.width).all(|dx| rgb(shot.get(x + dx, y + dy)) == rgb(pic.get(dx, dy)))) {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// Windows Vista's own dialog pictures at 100% for the Vista style's dress (2026-12-16): Vista's push
+/// button (Button part 1, 515), its read-only drop-down (Combobox part 5, 524) and the caption's close
+/// face (Window part 18, 815), as stored
+/// (premultiplied; 815 is opaque); the Shut Down Windows banner cut from the capture (411 x 77 at the
+/// client's top, opaque). And the checks the art request left for the builder: that Windows 7's 1x
+/// pictures Bevel95 already has equal Vista's own where the themes' pictures were found equal (so the
+/// Vista dress may draw them), and that the Shut Down and Run pictures on Vista's screens are the
+/// ones cut from Windows 7's. Run on request:
+/// `cargo test -p bevel-core --test vista_pc -- --ignored cut_vista_dialog_art --nocapture`.
+#[test]
+#[ignore = "writes art/assets/vista from the Vista Reference PC; run on request"]
+fn cut_vista_dialog_art() {
+    for (name, id, size) in [("dlg-push-515-pm", 515, (22, 138)), ("dlg-combo-524-pm", 524, (11, 84)), ("dlg-close-815", 815, (25, 120))] {
+        let pic = theme_image(id);
+        assert_eq!((pic.width, pic.height), size, "{id}");
+        write_rgba(name, &pic);
+    }
+    let shot = capture("dlg-shutdown");
+    // The window at (186, 112), its client from (194, 140): the banner across its top.
+    write_rgba("dlg-shutdown-banner", &cut(&shot, 194, 140, 411, 77));
+    // Windows 7's 1x pictures against Vista's theme (the same class, part and state).
+    for (seven, width, id) in [
+        ("aero-check-box", 13, 508),
+        ("aero-radio-button", 13, 516),
+        ("aero-group-box", 5, 514),
+        ("aero-tab-item", 5, 726),
+        ("basic-caption", 66, 813),
+        ("basic-frame-left", 8, 820),
+        ("basic-frame-right", 8, 821),
+        ("basic-frame-bottom", 5, 819),
+        ("basic-close-glyph", 13, 816),
+        ("combo-border-526-pm", 5, 523),
+    ] {
+        let ours = seven_art(seven, width);
+        let vista = theme_image(id);
+        let same = (ours.width, ours.height) == (vista.width, vista.height) && ours.pixels == vista.pixels;
+        println!("seven/{seven} against Vista's {id}: {}", if same { "the same" } else { "DIFFERENT" });
+    }
+    // Windows 7's list box border (Listbox part 1, 7:712: 3 x 12, 4 states, margins 1), for Quick
+    // Search's list under 7 and Vista, written into art/assets/seven; Vista's own (661) checked equal.
+    let seven_712 = read_png(&private().join("probes").join("win7-pc").join("theme").join("aero").join("IMAGE").join("712.png"));
+    assert_eq!((seven_712.width, seven_712.height), (3, 12));
+    let vista_661 = theme_image(661);
+    println!("Windows 7's list box border 712 against Vista's 661: {}", if seven_712.pixels == vista_661.pixels { "the same" } else { "DIFFERENT" });
+    let seven_dir = art_dir().join("..").join("seven");
+    let bytes: Vec<u8> = seven_712.pixels.iter().flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]).collect();
+    std::fs::write(seven_dir.join("listbox-border-712-pm.rgba"), bytes).unwrap();
+    println!("wrote ../seven/listbox-border-712-pm.rgba (3x12)");
+    // Windows 7's Shut Down and Run pictures (cut over F0F0F0 and white) on Vista's screens.
+    let computer = seven_art("shutdown-icon", 32);
+    println!("seven/shutdown-icon on Vista's Shut Down Windows at {:?}", find_exactly(&shot, &computer, Rect::new(194, 217, 60, 60)));
+    let run = seven_art("run-icon", 32);
+    println!("seven/run-icon on Vista's Run at {:?}", find_exactly(&capture("dlg-run"), &run, Rect::new(16, 384, 60, 60)));
+}
+
 // ---- the bar against the captures ----
 
 use bevel_core::paint::{Bar, PointerPart, Task, TaskState};
@@ -498,6 +573,9 @@ fn vista_bar_matches_the_reference_pc() {
     }
     let _ = ICON;
     println!("{} parts differ:\n{}", wrong.len(), wrong.join("\n"));
+    // Today's count (2026-12-16: the clock's letters, the stand-in Segoe UI): never more; lower the
+    // number when a repair brings it down.
+    assert!(wrong.len() <= 8, "{} parts differ, 8 known", wrong.len());
 }
 
 // ---- the bar's menus, the group's list and the tooltips ----
@@ -852,10 +930,9 @@ fn vista_start_matches_the_reference_pc() {
         });
         print_counts(name, &counts, &mut wrong);
     }
-    // The arrow button's menu, as the PC showed it (Sleep greyed there, Hibernate kept: Bevel95's
-    // leaves Hibernate out and Sleep usable), found where it stands.
-    let mut power = bevel_core::seven_start::vista_power_menu();
-    power.entries.insert(7, entry("&Hibernate"));
+    // The arrow button's menu, as the PC showed it (Sleep greyed there; Bevel95's has Hibernate
+    // where the PC can hibernate, as the PC did, and Sleep usable), found where it stands.
+    let mut power = bevel_core::seven_start::vista_power_menu(true);
     power.entries[6].disabled = true;
     power.vista = true;
     let dpi = bevel_core::seven::Dpi::P100;
@@ -865,6 +942,9 @@ fn vista_start_matches_the_reference_pc() {
     let (at, n, all) = best_place(&capture("sm-arrow-menu"), &fb, &|_, _| false, (396, 394), 8);
     println!("arrow-menu: at {at:?}, {}x{}: {n} of {all} differ", l.width, l.height);
     println!("{} parts differ:\n{}", wrong.len(), wrong.join("\n"));
+    // Today's counts (2026-12-16): never more; lower them when a repair brings them down.
+    assert!(wrong.len() <= 46, "{} parts differ, 46 known", wrong.len());
+    assert!(n <= 26072, "the arrow button's menu: {n} pixels differ, 26072 known");
 }
 
 /// Preview pictures of the Vista style for looking at (lossless PNG, size 1), written into
@@ -920,7 +1000,7 @@ fn write_vista_previews() {
     // The arrow button's menu beside it (the arrow under the pointer).
     let arrow = entry_of(&menu, seven_start::Item::PowerMenu);
     let (_, mut s) = with_menu(Some(arrow), None);
-    let mut power = seven_start::vista_power_menu();
+    let mut power = seven_start::vista_power_menu(true);
     power.vista = true;
     let dpi = bevel_core::seven::Dpi::P100;
     let l = bevel_core::seven::popup::layout(&power, dpi);

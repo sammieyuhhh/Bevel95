@@ -79,9 +79,6 @@ pub struct Values {
     /// How the taskbar and the Start menu are drawn (brief 112; `bar_style`): Windows XP's is the
     /// Look group's fourth choice, with `era` 2000.
     pub bar_style: crate::theme::BarStyle,
-    /// Bevel95's own "Thicker lines at larger sizes" under the 7 style (General page, in the place
-    /// of the quarter sizes' box; `seven_thick_lines`; brief 120, step 4).
-    pub seven_thick: bool,
     /// The 7 style's Aero look, its colour and its Enable transparency (`seven_aero`,
     /// `seven_color`, `seven_transparency`; the Theme page's Aero list and Transparency box).
     pub seven_aero: bool,
@@ -90,6 +87,15 @@ pub struct Values {
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn = upscaled`; brief 121):
     /// the General page's Drawn as list's last choice under the XP style.
     pub xp_upscaled: bool,
+    /// The 7 style above size 1 drawn sharp from Bevel95's own masters (`seven_drawn = upscaled`),
+    /// and its letters there Windows 7's own at the size (`seven_letters = smooth`): the Theme page's
+    /// Windows 7 group (2026-12-15).
+    pub seven_upscaled: bool,
+    pub seven_smooth_letters: bool,
+    /// The same two choices of the Vista style (`vista_drawn`, `vista_letters`; 2026-12-15): the Theme
+    /// page's Windows Vista group, the same option buttons (`Part::SevenDrawn`, `SevenLetters`).
+    pub vista_upscaled: bool,
+    pub vista_smooth_letters: bool,
     /// This copy is a portable one (its settings beside its program): the General page then shows
     /// its Desktop shortcuts group (brief 128). Not a setting: what the copy is.
     pub portable: bool,
@@ -187,8 +193,6 @@ pub enum Check {
     QuarterSizes,
     /// Bevel95 Settings, Desktop page: the desktop's Properties opens Windows' own display settings.
     WindowsDisplay,
-    /// Bevel95 Settings, General page, under the 7 style only: thicker lines from size 1.5.
-    ThickLines,
     /// Bevel95 Settings, Theme page, under the 7 style's Aero look: Windows 7's Enable
     /// transparency.
     Transparency,
@@ -297,6 +301,13 @@ impl Sheet {
             Sheet::Taskbar => Values { options: shown.options, start: shown.start, ..in_effect },
             // The colours are Display Properties' since 2026-12-12 (its Settings tab, as on the old
             // Windows): Bevel95 Settings never puts back the colours it opened with.
+            // Under the 7 style its Taskbar page also holds Always on top and Show clock (`shown_check`).
+            Sheet::Bevel95 if shown.bar_style == BarStyle::Seven => Values {
+                options: TaskbarOptions { always_on_top: shown.options.always_on_top, show_clock: shown.options.show_clock, ..in_effect.options },
+                start: in_effect.start,
+                colors: in_effect.colors,
+                ..shown
+            },
             Sheet::Bevel95 => Values { options: in_effect.options, start: in_effect.start, colors: in_effect.colors, ..shown },
         }
     }
@@ -323,6 +334,36 @@ impl Sheet {
     /// them, and only a change from what it showed counts.
     pub fn style_chosen(self, shown: Values, opened: Values) -> bool {
         self == Sheet::Bevel95 && (shown.era, shown.bar_style) != (opened.era, opened.bar_style)
+    }
+
+    /// Whether the size was chosen in this window: only Bevel95 Settings offers it (its Size list),
+    /// and only a change from what it showed counts.
+    pub fn size_chosen(self, shown: Values, opened: Values) -> bool {
+        self == Sheet::Bevel95 && shown.scale.quarters() != opened.scale.quarters()
+    }
+}
+
+/// Each bar style keeps its own size (settings.txt's `scale`, `scale_xp`, `scale_vista`, `scale_7`).
+/// Which style an Apply's size goes to, and when: an Apply that changes the style takes the new
+/// style's own size, and a size chosen in that same Apply is the new style's, set after the switch
+/// (an outside review of 2026-12-16: it was saved to the style left, then the new style's stored
+/// size was loaded over it); without a change of style the size goes to the style in use as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeGoes {
+    /// Set before anything else, to the style in use.
+    ToCurrent,
+    /// Set after the style changed, to the new style.
+    ToNewStyle,
+    /// Not set: the new style's own size stands.
+    Nowhere,
+}
+
+/// `SizeGoes` for an Apply: whether it changes the style, and whether the size was chosen in it.
+pub fn size_goes(style_changes: bool, size_chosen: bool) -> SizeGoes {
+    match (style_changes, size_chosen) {
+        (false, _) => SizeGoes::ToCurrent,
+        (true, true) => SizeGoes::ToNewStyle,
+        (true, false) => SizeGoes::Nowhere,
     }
 }
 
@@ -357,6 +398,11 @@ pub enum Part {
     /// Bevel95 Settings, Theme page, under the XP style: XP above size 1 drawn exactly as it was
     /// (`false`) or upscaled from the masters (`true`; brief 123).
     XpDrawn(bool),
+    /// Bevel95 Settings, Theme page, under the 7 style (2026-12-15): above size 1 drawn exactly as it
+    /// was (`false`) or upscaled from the masters (`true`); and the letters where it is drawn so:
+    /// Windows 7's own at the size (`true`) or the 100% letters enlarged (`false`).
+    SevenDrawn(bool),
+    SevenLetters(bool),
     /// Bevel95 Settings, Folders page: where the folder windows' tabs go, and where their X
     /// goes (brief 110).
     TabsList,
@@ -432,7 +478,7 @@ impl Part {
     /// the XP drawing choice, missing from three of four such lists, could be chosen only with
     /// the arrows (the person's report of 2026-12-08).
     pub fn is_option(self) -> bool {
-        matches!(self, Part::XpDrawn(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_))
+        matches!(self, Part::XpDrawn(_) | Part::SevenDrawn(_) | Part::SevenLetters(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_))
     }
 
     /// A check box or an option button: what a click, Space or its access key flips or chooses.
@@ -499,9 +545,6 @@ fn check_label(check: Check) -> &'static str {
         Check::QuarterSizes => "Allow &quarter sizes (not as sharp)",
         // Ours (PROVISIONAL), under the group's title "Properties".
         Check::WindowsDisplay => "&Open Windows' own display settings",
-        // Ours (brief 120, step 4), in the quarter sizes' place under 7: its words say it is Bevel95's
-        // own (2026-12-12: "(not in Windows 7)" read as if it were unavailable in the 7 look).
-        Check::ThickLines => "T&hicker lines at larger sizes (Bevel95's own)",
         // Windows 7's Enable transparency (Window Color and Appearance), shortened to fit beside
         // the Aero list.
         Check::Transparency => "&Transparency",
@@ -563,16 +606,22 @@ fn look_text(part: Part) -> String {
 
 /// The sizes the Size list offers: every size the menus offer with "Allow quarter sizes" ticked
 /// (`quarters`), without it only the faithful ones of the bar style `style`
-/// (`bar_menu::faithful`: the whole sizes; under 7 every size, all drawn by Windows 7's rule).
-fn size_choices(quarters: bool, style: BarStyle) -> Vec<Scale> {
-    MENU_SCALES.into_iter().filter(|&s| quarters || crate::bar_menu::faithful(style, s)).collect()
+/// (`bar_menu::faithful`: the whole sizes; under 7 and Vista drawn from their masters, `sharp`,
+/// every size).
+fn size_choices(quarters: bool, style: BarStyle, sharp: bool) -> Vec<Scale> {
+    MENU_SCALES.into_iter().filter(|&s| quarters || crate::bar_menu::faithful(style, s, sharp)).collect()
 }
 
-/// The choices of drop-down list `list` (`Part::SizeList` or `Part::WayList`); `quarters` and
-/// `style` as for `size_choices`.
-fn list_choices(list: Part, quarters: bool, style: BarStyle) -> Vec<String> {
+/// The style shown in `v` is drawn from its masters above size 1 (7 or Vista, `*_drawn = upscaled`).
+fn drawn_sharp_in(v: &Values) -> bool {
+    (v.bar_style == BarStyle::Seven && v.seven_upscaled) || (v.bar_style == BarStyle::Vista && v.vista_upscaled)
+}
+
+/// The choices of drop-down list `list` (`Part::SizeList` or `Part::WayList`); `quarters`, `style`
+/// and `sharp` as for `size_choices`.
+fn list_choices(list: Part, quarters: bool, style: BarStyle, sharp: bool) -> Vec<String> {
     match list {
-        Part::SizeList => size_choices(quarters, style).into_iter().map(size_text).collect(),
+        Part::SizeList => size_choices(quarters, style, sharp).into_iter().map(size_text).collect(),
         Part::WayList => Way::ALL.iter().map(|w| w.title().to_string()).collect(),
         Part::TabsList => crate::folder::tabs::Place::ALL.iter().map(|p| p.label().to_string()).collect(),
         Part::TabsCloseList => crate::folder::tabs::CloseAt::ALL.iter().map(|c| c.label().to_string()).collect(),
@@ -639,6 +688,12 @@ fn label_of(era: Era, part: Part) -> Option<String> {
         Part::WayList => Some(WAY_LIST_LABEL.to_string()),
         Part::XpDrawn(false) => Some("&Exactly as it was, enlarged".to_string()),
         Part::XpDrawn(true) => Some("&Upscaled, smooth".to_string()),
+        // The 7 style's (2026-12-15): keys clear of the page's L, Z, D, Q, E, O, T.
+        Part::SevenDrawn(false) => Some("E&xactly as it was, enlarged".to_string()),
+        Part::SevenDrawn(true) => Some("&Upscaled, smooth".to_string()),
+        Part::SevenLetters(true) => Some("S&mooth letters".to_string()),
+        // (", enlarged" does not fit the group in 95's letters; the row above says it)
+        Part::SevenLetters(false) => Some("O&riginal letters".to_string()),
         Part::TabsList => Some(TABS_LIST_LABEL.to_string()),
         Part::TabsCloseList => Some(TABS_CLOSE_LABEL.to_string()),
         Part::AeroList => Some(AERO_LIST_LABEL.to_string()),
@@ -738,8 +793,8 @@ impl Properties {
             programs: ProgramList::default(),
             screen: (0, 0),
             drop: None,
-            quarters: !crate::bar_menu::faithful(values.bar_style, values.scale),
-            quarters_followed: !crate::bar_menu::faithful(values.bar_style, values.scale),
+            quarters: !crate::bar_menu::faithful(values.bar_style, values.scale, drawn_sharp_in(&values)),
+            quarters_followed: !crate::bar_menu::faithful(values.bar_style, values.scale, drawn_sharp_in(&values)),
             quarter_before: None,
         }
     }
@@ -763,7 +818,7 @@ impl Properties {
 
     /// Whether `scale` is faithful under the bar style shown (`bar_menu::faithful`).
     fn faithful(&self, scale: Scale) -> bool {
-        crate::bar_menu::faithful(self.values.bar_style, scale)
+        crate::bar_menu::faithful(self.values.bar_style, scale, self.drawn_sharp())
     }
 
     /// Whether the 7 style is shown: every size is Windows 7's own rule there (brief 118), so the
@@ -774,6 +829,21 @@ impl Properties {
 
     fn seven(&self) -> bool {
         self.values.bar_style == BarStyle::Seven
+    }
+
+    fn vista(&self) -> bool {
+        self.values.bar_style == BarStyle::Vista
+    }
+
+    /// The style shown is drawn from its masters above size 1 (7 or Vista, `*_drawn = upscaled`).
+    fn drawn_sharp(&self) -> bool {
+        drawn_sharp_in(&self.values)
+    }
+
+    /// The 7 or Vista style's two choices above size 1 (`Part::SevenDrawn`, `SevenLetters`): how it
+    /// is drawn and its letters, the style's own values.
+    fn drawn_values(&self) -> (bool, bool) {
+        if self.vista() { (self.values.vista_upscaled, self.values.vista_smooth_letters) } else { (self.values.seven_upscaled, self.values.seven_smooth_letters) }
     }
 
     /// The Desktop page has its "Desktop Icons..." button (GitHub issue 18) in the 95 look (which
@@ -787,14 +857,14 @@ impl Properties {
 
     /// The choices of drop-down list `list` as it offers them now.
     pub fn choices(&self, list: Part) -> Vec<String> {
-        list_choices(list, self.quarters, self.values.bar_style)
+        list_choices(list, self.quarters, self.values.bar_style, self.drawn_sharp())
     }
 
     /// The entry of drop-down list `list` that is chosen now, if the list has it (a size set in
     /// settings.txt that the list does not offer has none).
     pub fn list_chosen(&self, list: Part) -> Option<usize> {
         match list {
-            Part::SizeList => size_choices(self.quarters, self.values.bar_style).iter().position(|s| s.quarters() == self.values.scale.quarters()),
+            Part::SizeList => size_choices(self.quarters, self.values.bar_style, self.drawn_sharp()).iter().position(|s| s.quarters() == self.values.scale.quarters()),
             Part::WayList => Way::ALL.iter().position(|&w| w == self.values.scale.way),
             Part::TabsList => crate::folder::tabs::Place::ALL.iter().position(|&p| p == self.values.folder_tabs),
             Part::TabsCloseList => crate::folder::tabs::CloseAt::ALL.iter().position(|&c| c == self.values.folder_tabs_close),
@@ -809,7 +879,7 @@ impl Properties {
     fn list_near(&self, list: Part) -> usize {
         self.list_chosen(list).unwrap_or_else(|| match list {
             Part::SizeList => {
-                let (q, sizes) = (self.values.scale.quarters(), size_choices(self.quarters, self.values.bar_style));
+                let (q, sizes) = (self.values.scale.quarters(), size_choices(self.quarters, self.values.bar_style, self.drawn_sharp()));
                 (0..sizes.len()).min_by_key(|&i| (sizes[i].quarters() - q).abs()).unwrap_or(0)
             }
             _ => 0,
@@ -830,7 +900,7 @@ impl Properties {
 
     /// Entry `i` of drop-down list `list` is chosen. False if it does not have one.
     pub fn choose_entry(&mut self, list: Part, i: usize) -> bool {
-        let sizes = size_choices(self.quarters, self.values.bar_style);
+        let sizes = size_choices(self.quarters, self.values.bar_style, self.drawn_sharp());
         let v = &mut self.values;
         match list {
             Part::SizeList => match sizes.get(i) {
@@ -1001,14 +1071,25 @@ impl Properties {
             Part::Check(Check::PersonalizedMenus) => false,
             // XP greyed its Customize... while Hide inactive icons was unticked (GitHub issue 13).
             Part::Customize => self.xp() && self.values.options.hide_inactive,
-            // How a size is drawn matters only between whole numbers, and never under 7 (every
-            // size drawn by Windows 7's own rule: brief 118), nor under XP drawn upscaled (its own
-            // way at every size); nor does the box under 7.
-            Part::WayList => !self.seven() && !(self.xp() && self.values.xp_upscaled) && self.quarters && !self.values.scale.is_whole(),
+            // How a size is drawn matters only between whole numbers, and never under XP or 7 drawn
+            // upscaled (their own way at every size); the quarter sizes' box never under 7.
+            // (Since 2026-12-15 the 7 style drawn exactly is its 100% picture enlarged, as XP's: the
+            // ways apply there at a size between whole numbers, which its list always offers.)
+            Part::WayList => {
+                !self.drawn_sharp()
+                    && !(self.xp() && self.values.xp_upscaled)
+                    && (self.quarters || self.seven() || self.vista())
+                    && !self.values.scale.is_whole()
+            }
             // The XP style's own choice, shown only under it (brief 123).
             Part::XpDrawn(_) => self.xp(),
-            Part::Check(Check::QuarterSizes) if self.seven() => false,
-            Part::Check(Check::ThickLines | Check::Aero) => self.seven(),
+            // The 7 style's own (2026-12-15), and Vista's (the same day, its own two values); the
+            // letters matter only where it is drawn sharp.
+            Part::SevenDrawn(_) => self.seven() || self.vista(),
+            Part::SevenLetters(_) => self.drawn_sharp(),
+            // (7 and Vista drawn exactly follow XP's rule: a quarter size asks, the box applies)
+            Part::Check(Check::QuarterSizes) if self.drawn_sharp() => false,
+            Part::Check(Check::Aero) => self.seven(),
             // Only Aero has glass: its colour and transparency are grey under Basic (the person,
             // 2026-12-12: "Yes gray out"), and keep what they hold.
             Part::AeroList | Part::Check(Check::Transparency) => self.seven() && self.values.seven_aero,
@@ -1072,7 +1153,7 @@ impl Properties {
             if !self.quarters && !self.faithful(s) {
                 // The nearest size the list offers without the box (halfway: the larger, as the
                 // whole sizes always were).
-                let near = size_choices(false, self.values.bar_style)
+                let near = size_choices(false, self.values.bar_style, self.drawn_sharp())
                     .into_iter()
                     .min_by_key(|f| ((f.quarters() - s.quarters()).abs(), -f.quarters()))
                     .unwrap_or(Scale::ONE);
@@ -1103,6 +1184,10 @@ impl Properties {
             // A look, as the Look list's entry for it.
             look @ (Part::Look(_) | Part::LookXp | Part::LookSeven | Part::LookVista | Part::LookWin31) => set_look(v, look),
             Part::XpDrawn(up) => v.xp_upscaled = up,
+            Part::SevenDrawn(up) if v.bar_style == BarStyle::Vista => v.vista_upscaled = up,
+            Part::SevenLetters(smooth) if v.bar_style == BarStyle::Vista => v.vista_smooth_letters = smooth,
+            Part::SevenDrawn(up) => v.seven_upscaled = up,
+            Part::SevenLetters(smooth) => v.seven_smooth_letters = smooth,
             Part::WinKey(key) => v.windows_key = key,
             Part::Lines(strength) => v.monitor_lines = strength,
             Part::Shown(shown) => {
@@ -1140,6 +1225,12 @@ impl Properties {
                 *b = !*b;
             }
             _ => return false,
+        }
+        // Drawn exactly, a size between whole numbers is a quarter size again (XP's rule, the review
+        // of 2026-12-16): the box is ticked by itself, as for a size set from outside.
+        if matches!(part, Part::SevenDrawn(_)) && !self.faithful(self.values.scale) && !self.quarters {
+            self.quarters = true;
+            self.quarters_followed = true;
         }
         self.changed = true;
         true
@@ -1194,8 +1285,10 @@ impl Properties {
     pub fn tab_stops(&self) -> Vec<Part> {
         let mut stops = vec![Part::Tab(self.page)];
         for part in controls(self.era, self.xp(), self.current_page()) {
-            let stop = match part {
+            let stop = match shown_part(part, &self.values) {
                 Part::XpDrawn(_) => Part::XpDrawn(self.values.xp_upscaled),
+                Part::SevenDrawn(_) => Part::SevenDrawn(self.drawn_values().0),
+                Part::SevenLetters(_) => Part::SevenLetters(self.drawn_values().1),
                 Part::WinKey(_) => Part::WinKey(self.values.windows_key),
                 Part::Lines(_) => Part::Lines(self.values.monitor_lines),
                 Part::Shown(_) => Part::Shown(self.values.programs),
@@ -1212,7 +1305,7 @@ impl Properties {
     /// The control of the current page whose access key is `ch` (Apply too).
     pub fn access_key(&self, ch: char) -> Option<Part> {
         let ch = ch.to_ascii_lowercase();
-        let parts = controls(self.era, self.xp(), self.current_page()).into_iter().chain([Part::Apply]);
+        let parts = controls(self.era, self.xp(), self.current_page()).into_iter().map(|p| shown_part(p, &self.values)).chain([Part::Apply]);
         parts.filter(|&p| self.enabled(p)).find(|&p| {
             label_of(self.era, p).is_some_and(|label| {
                 let (text, key) = split_access_key(&label);
@@ -1225,6 +1318,8 @@ impl Properties {
     pub fn arrow(&self, part: Part, forward: bool) -> Option<Part> {
         let group: Vec<Part> = match part {
             Part::XpDrawn(_) => vec![Part::XpDrawn(false), Part::XpDrawn(true)],
+            Part::SevenDrawn(_) => vec![Part::SevenDrawn(false), Part::SevenDrawn(true)],
+            Part::SevenLetters(_) => vec![Part::SevenLetters(true), Part::SevenLetters(false)],
             Part::WinKey(_) => WindowsKey::ALL.iter().map(|&k| Part::WinKey(k)).collect(),
             Part::Lines(_) => Strength::ALL.iter().map(|&s| Part::Lines(s)).collect(),
             Part::Shown(_) => Shown::ALL.iter().map(|&s| Part::Shown(s)).collect(),
@@ -1331,7 +1426,6 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::UpdateCheck => &mut v.update_check,
         Check::QuickLaunch => &mut v.quick_launch,
         Check::WindowsDisplay => &mut v.windows_display,
-        Check::ThickLines => &mut v.seven_thick,
         Check::Transparency => &mut v.seven_transparency,
         Check::Aero => &mut v.seven_aero,
         Check::DesktopShortcuts => &mut v.desktop_shortcuts,
@@ -1385,6 +1479,25 @@ fn look_part(values: &Values) -> Part {
     }
 }
 
+/// The Taskbar page's Buttons group under the 7 style (2026-12-16): grouping and Quick Launch do
+/// nothing there (Windows 7's bar always combines; its pinned programs are Quick Launch's), and
+/// Windows 7's own Taskbar tab has no place for Always on top and Show clock (2000's General page
+/// had them): so under 7 that group holds those two, which stay reachable this way.
+fn shown_check(check: Check, v: &Values) -> Check {
+    match (check, v.bar_style == BarStyle::Seven) {
+        (Check::Group, true) => Check::AlwaysOnTop,
+        (Check::QuickLaunch, true) => Check::ShowClock,
+        (c, _) => c,
+    }
+}
+
+fn shown_part(part: Part, v: &Values) -> Part {
+    match part {
+        Part::Check(c) => Part::Check(shown_check(c, v)),
+        p => p,
+    }
+}
+
 /// The controls of a page, in Tab order.
 fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
     match page {
@@ -1413,7 +1526,10 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             Part::Check(Check::Aero),
             Part::AeroList,
             Part::Check(Check::Transparency),
-            Part::Check(Check::ThickLines),
+            Part::SevenDrawn(false),
+            Part::SevenDrawn(true),
+            Part::SevenLetters(true),
+            Part::SevenLetters(false),
         ],
         Page::OwnTaskbar => {
             WindowsKey::ALL
@@ -1655,19 +1771,47 @@ fn theme_form(_p: &Properties) -> &'static ThemeForm {
 /// under them: the box's row as XP's option buttons' (16 below the group's top), the field 20 below
 /// it, Transparency on the field's text line, Thicker lines 3 below the field and the group's
 /// bottom 19 below that (both as before; the group 79 high).
+/// Since 2026-12-15 the 7 style's group holds, under the colour list, its two choices above size 1
+/// as XP's option buttons (how it is drawn, then its letters), 20 apart, in Thicker lines' place
+/// (that box went: the 7 style keeps its 100% layout at every size now, so its lines are one 1x
+/// pixel times the size and the option did nothing); the group 99 high.
 const XP_GROUP_H: i32 = 57;
-const SEVEN_GROUP_H: i32 = 79;
+const SEVEN_GROUP_H: i32 = 99;
+const SEVEN_DRAWN_DY: i32 = 60;
+const SEVEN_LETTERS_DY: i32 = 80;
 /// In the 7 style's group: the colour list (as the Size group's lists), Transparency beside it.
 const AERO_FIELD_W: i32 = 108;
 const TRANSPARENCY_X: i32 = 210;
 const AERO_CHECK_DY: i32 = 16;
 const AERO_FIELD_DY: i32 = 36;
-const THICK_DY: i32 = 60;
 
 fn aero_field(g: &ThemeForm) -> Rect {
     Rect::new(LIST_X, g.style_y + AERO_FIELD_DY, AERO_FIELD_W, 21)
 }
 const XP_DRAWN_X: [i32; 2] = [36, 196];
+
+/// The 7 group's four option buttons: each part, its column and its row below the group's top.
+fn seven_options() -> [(Part, i32, i32); 4] {
+    [
+        (Part::SevenDrawn(false), XP_DRAWN_X[0], SEVEN_DRAWN_DY),
+        (Part::SevenDrawn(true), XP_DRAWN_X[1], SEVEN_DRAWN_DY),
+        (Part::SevenLetters(true), XP_DRAWN_X[0], SEVEN_LETTERS_DY),
+        (Part::SevenLetters(false), XP_DRAWN_X[1], SEVEN_LETTERS_DY),
+    ]
+}
+
+/// The Vista style's group (2026-12-15): the same two choices as 7's (its own values), as XP's
+/// option buttons on their rows (16 below the group's top, the letters 20 under them); the group
+/// 57 high, as XP's.
+const VISTA_GROUP_H: i32 = 57;
+fn vista_options() -> [(Part, i32, i32); 4] {
+    [
+        (Part::SevenDrawn(false), XP_DRAWN_X[0], 16),
+        (Part::SevenDrawn(true), XP_DRAWN_X[1], 16),
+        (Part::SevenLetters(true), XP_DRAWN_X[0], 36),
+        (Part::SevenLetters(false), XP_DRAWN_X[1], 36),
+    ]
+}
 
 /// Under the Look group: what XP, Vista and 7 are, in one plain line.
 const SIX_NOTE: &str = "XP, Vista and 7: taskbar and Start menu only, a first version.";
@@ -1717,6 +1861,8 @@ const WIN_E_TEXT: &str = "Shift: Windows' own";
 const BUTTONS_GROUP: Rect = Rect::new(24, 144, 296, 90);
 const GROUP_CHECK: (i32, i32) = (36, 161);
 const GROUP_TEXT: &str = "Off: every window has a button of its own.";
+/// Ours (PROVISIONAL, 2026-12-16), under the 7 style's two boxes there.
+const SEVEN_TASKBAR_TEXT: &str = "Not in Windows 7's own Taskbar Properties.";
 const QUICK_LAUNCH_CHECK: (i32, i32) = (36, 204);
 /// 8 below the Buttons group, the Quick Search group (as high as Startup on the General page),
 /// its check box as Startup's.
@@ -1904,7 +2050,13 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                 parts.push(check(Part::Check(Check::Aero), 36, g.style_y + AERO_CHECK_DY));
                 parts.push((Part::AeroList, aero_field(g)));
                 parts.push(check(Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + AERO_FIELD_DY + 4));
-                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY));
+                for (part, x, dy) in seven_options() {
+                    parts.push((part, Rect::new(x, g.style_y + dy, 17 + label_w(part) + 1, 16)));
+                }
+            } else if p.vista() {
+                for (part, x, dy) in vista_options() {
+                    parts.push((part, Rect::new(x, g.style_y + dy, 17 + label_w(part) + 1, 16)));
+                }
             }
         }
         Page::OwnTaskbar => {
@@ -1913,8 +2065,8 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                 parts.push((part, Rect::new(x, y, 17 + label_w(part) + 1, 16)));
             }
             parts.push(check(Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1));
-            parts.push(check(Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1));
-            parts.push(check(Part::Check(Check::QuickLaunch), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1));
+            parts.push(check(Part::Check(shown_check(Check::Group, &p.values)), GROUP_CHECK.0, GROUP_CHECK.1));
+            parts.push(check(Part::Check(shown_check(Check::QuickLaunch, &p.values)), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1));
             parts.push(check(Part::Check(Check::QuickSearchAll), SEARCH_CHECK.0, SEARCH_CHECK.1));
             parts.push(check(Part::Check(Check::BatteryPercent), BATTERY_CHECK.0, BATTERY_CHECK.1));
             parts.push((Part::NotifyIcons, NOTIFY_BUTTON));
@@ -2244,7 +2396,7 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         if enabled {
             font.draw_label(fb, (tx, y), label, i32::MAX, c.text, keys);
         } else if c.aero {
-            font.draw_label(fb, (tx, y), label, i32::MAX, crate::aero_controls::DISABLED_TEXT, keys);
+            font.draw_label(fb, (tx, y), label, i32::MAX, crate::aero_controls::disabled_text(), keys);
         } else {
             font.draw_label(fb, (tx + 1, y + 1), label, i32::MAX, c.etch, keys);
             font.draw_label(fb, (tx, y), label, i32::MAX, c.shadow, keys);
@@ -2281,7 +2433,7 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         if p.enabled(part) {
             font.draw_label(fb, (tx, ty), &label, i32::MAX, c.text, keys);
         } else if c.aero {
-            font.draw_label(fb, (tx, ty), &label, i32::MAX, crate::aero_controls::DISABLED_TEXT, keys);
+            font.draw_label(fb, (tx, ty), &label, i32::MAX, crate::aero_controls::disabled_text(), keys);
         } else {
             // Greyed (the colors under Windows XP: brief 112's review), etched as the lists' labels.
             font.draw_label(fb, (tx + 1, ty + 1), &label, i32::MAX, c.etch, keys);
@@ -2383,7 +2535,7 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                 if enabled {
                     font.draw_label(fb, at, &label, i32::MAX, c.text, keys);
                 } else if c.aero {
-                    font.draw_label(fb, at, &label, i32::MAX, crate::aero_controls::DISABLED_TEXT, keys);
+                    font.draw_label(fb, at, &label, i32::MAX, crate::aero_controls::disabled_text(), keys);
                 } else {
                     font.draw_label(fb, (at.0 + 1, at.1 + 1), &label, i32::MAX, c.etch, keys);
                     font.draw_label(fb, at, &label, i32::MAX, c.shadow, keys);
@@ -2411,7 +2563,24 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                 check(fb, Part::Check(Check::Aero), 36, g.style_y + AERO_CHECK_DY);
                 labelled(fb, Part::AeroList, aero_field(g));
                 check(fb, Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + AERO_FIELD_DY + 4);
-                check(fb, Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY);
+                for (part, x, dy) in seven_options() {
+                    let on = match part {
+                        Part::SevenDrawn(up) => p.values.seven_upscaled == up,
+                        Part::SevenLetters(smooth) => p.values.seven_smooth_letters == smooth,
+                        _ => false,
+                    };
+                    option(fb, part, on, x, g.style_y + dy);
+                }
+            } else if p.vista() {
+                group_box(fb, c, font, Rect::new(24, g.style_y, 296, VISTA_GROUP_H), "Windows Vista above size 1", false);
+                for (part, x, dy) in vista_options() {
+                    let on = match part {
+                        Part::SevenDrawn(up) => p.values.vista_upscaled == up,
+                        Part::SevenLetters(smooth) => p.values.vista_smooth_letters == smooth,
+                        _ => false,
+                    };
+                    option(fb, part, on, x, g.style_y + dy);
+                }
             }
         }        Page::OwnTaskbar => {
             group_box(fb, c, font, KEY_GROUP, "Windows key", false);
@@ -2420,10 +2589,12 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             }
             check(fb, Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1);
             lines(fb, WIN_E_CHECK.0 + 17, WIN_E_CHECK.1 + 22, &[WIN_E_TEXT]);
-            group_box(fb, c, font, BUTTONS_GROUP, "Buttons", false);
-            check(fb, Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1);
-            lines(fb, 36, GROUP_CHECK.1 + 22, &[GROUP_TEXT]);
-            check(fb, Part::Check(Check::QuickLaunch), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1);
+            // (under the 7 style Always on top and Show clock: `shown_check`)
+            let seven = p.values.bar_style == BarStyle::Seven;
+            group_box(fb, c, font, BUTTONS_GROUP, if seven { "Taskbar" } else { "Buttons" }, false);
+            check(fb, Part::Check(shown_check(Check::Group, &p.values)), GROUP_CHECK.0, GROUP_CHECK.1);
+            lines(fb, 36, GROUP_CHECK.1 + 22, &[if seven { SEVEN_TASKBAR_TEXT } else { GROUP_TEXT }]);
+            check(fb, Part::Check(shown_check(Check::QuickLaunch, &p.values)), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1);
             group_box(fb, c, font, SEARCH_GROUP, "Quick Search", false);
             check(fb, Part::Check(Check::QuickSearchAll), SEARCH_CHECK.0, SEARCH_CHECK.1);
             group_box(fb, c, font, BATTERY_GROUP, "Notification area", false);
@@ -2514,7 +2685,7 @@ fn paint_list_field(fb: &mut Framebuffer, theme: &Theme, font: &Font, p: &Proper
         if focused {
             fb.fill(item, c.menu_highlight);
         }
-        let color = if !enabled { crate::aero_controls::DISABLED_TEXT } else if focused { c.menu_highlight_text } else { c.text };
+        let color = if !enabled { crate::aero_controls::disabled_text() } else if focused { c.menu_highlight_text } else { c.text };
         font.draw(fb, item.x + 1, item.y + 1, &p.list_text(list), color);
         if focused && keys {
             dialog::invert_dots(fb, theme, item);
@@ -2675,7 +2846,7 @@ impl PropertiesWindow {
 
     /// How far the classic picture is moved in the window.
     fn shift(&self) -> (i32, i32) {
-        if self.seven.is_some() { crate::aero_controls::OFFSET } else { (0, 0) }
+        self.seven.as_ref().map_or((0, 0), crate::aero_controls::Glass::offset)
     }
 
     /// A point of the window in the classic picture.
@@ -2716,10 +2887,13 @@ impl kit::Form for PropertiesWindow {
     }
     fn size(&self) -> (i32, i32) {
         let classic = (self.layout.width, self.layout.height);
-        if self.seven.is_some() { crate::aero_controls::outer(classic) } else { classic }
+        self.seven.as_ref().map_or(classic, |g| g.outer(classic))
     }
     fn title_rows(&self) -> std::ops::Range<i32> {
-        if self.seven.is_some() { 0..crate::aero_controls::TOP } else { kit::TITLE_ROWS }
+        match &self.seven {
+            Some(g) => 0..g.top(),
+            None => kit::TITLE_ROWS,
+        }
     }
     fn layout(&mut self, fonts: &Fonts) {
         self.layout = layout(&self.props, fonts);
@@ -2734,17 +2908,23 @@ impl kit::Form for PropertiesWindow {
         let mut classic = Framebuffer::new(self.layout.width, self.layout.height, 0);
         let hot = crate::luna_controls::hot().map(|(x, y)| (x - dx, y - dy));
         let held = |part: Part| self.props.pressed == Some(part);
-        let close = crate::aero_controls::close_button(fb.width, glass.basic);
+        let close = glass.close(fb.width);
         // The X's look: normal, hot, held (the frame's only part that follows the pointer).
         let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
         let mut paint_all = || {
-            crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout));
+            crate::aero_controls::dressed(glass.vista, || crate::luna_controls::with_hot(hot, || paint(&mut classic, theme, fonts, &self.props, &self.layout)));
             let mut kept = self.frame.borrow_mut();
             match kept.as_ref() {
                 Some((g, kx, framed)) if g == glass && *kx == x && (framed.width, framed.height) == (fb.width, fb.height) => fb.blit(framed, 0, 0),
                 _ => {
-                    crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
-                    crate::aero_controls::sheet_icon(fb, glass);
+                    if glass.vista {
+                        // Under Vista no icon (Windows 7's sheet icon is not Vista's; Bevel95's
+                        // own windows have none), the title where Vista's plain caption has it.
+                        crate::aero_controls::frame_no_icon(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
+                    } else {
+                        crate::aero_controls::frame(fb, glass, self.layout.title, (close, held(Part::TitleClose)));
+                        crate::aero_controls::sheet_icon(fb, glass);
+                    }
                     // While the X fades the frame is painted again at each frame (-1 matches no X).
                     let settled = if crate::aero_motion::is_fading("caption close") { -1 } else { x };
                     *kept = Some((glass.clone(), settled, fb.clone()));
@@ -2759,7 +2939,7 @@ impl kit::Form for PropertiesWindow {
             }
         }
         // The client over it (the frame leaves the client as it was).
-        let inside = crate::aero_controls::client(fb.width, fb.height);
+        let inside = glass.client(fb.width, fb.height);
         for y in inside.y..inside.bottom() {
             for x in inside.x..inside.right() {
                 fb.set(x, y, classic.get(x - dx, y - dy));
@@ -2803,10 +2983,10 @@ impl kit::Form for PropertiesWindow {
 
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
         if let Some(glass) = &self.seven {
-            if crate::aero_controls::close_button(self.size().0, glass.basic).contains(x, y) {
+            if glass.close(self.size().0).contains(x, y) {
                 return Some(Part::TitleClose);
             }
-            if y < crate::aero_controls::TOP {
+            if y < glass.top() {
                 return None;
             }
         }
@@ -2818,7 +2998,7 @@ impl kit::Form for PropertiesWindow {
             match part {
                 // Windows 7's sheet has no "?".
                 Part::TitleHelp => return None,
-                Part::TitleClose => return Some(crate::aero_controls::close_button(self.size().0, self.seven.as_ref().is_some_and(|g| g.basic))),
+                Part::TitleClose => return self.seven.as_ref().map(|g| g.close(self.size().0)),
                 _ => {}
             }
         }
@@ -3151,11 +3331,14 @@ mod tests {
             battery_percent: false,
             update_check: true,
             windows_display: false,
-            seven_thick: false,
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
             xp_upscaled: false,
+            seven_upscaled: true,
+            seven_smooth_letters: true,
+            vista_upscaled: true,
+            vista_smooth_letters: true,
             portable: false,
             desktop_shortcuts: false,
             pointers: PointerChoice::default(),
@@ -3284,6 +3467,30 @@ mod tests {
         let now = Values { windows_key: WindowsKey::Start, ..values() };
         assert_eq!(Sheet::Bevel95.merge(now, values()).windows_key, WindowsKey::Start);
         assert_eq!(Sheet::Taskbar.merge(values(), now).windows_key, WindowsKey::Start);
+    }
+
+    /// Under the 7 style the Taskbar page's Buttons group holds Always on top and Show clock (2000's
+    /// General page had them; Windows 7's own Taskbar tab has no place for them), and Bevel95 Settings'
+    /// OK and Apply put those two into effect; the other looks keep grouping and Quick Launch there.
+    #[test]
+    fn under_seven_the_taskbar_page_keeps_always_on_top_and_the_clock() {
+        let mut v = values();
+        v.bar_style = BarStyle::Seven;
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win2000, v);
+        p.show_page(2);
+        let stops = p.tab_stops();
+        assert!(stops.contains(&Part::Check(Check::AlwaysOnTop)) && stops.contains(&Part::Check(Check::ShowClock)));
+        assert!(!stops.contains(&Part::Check(Check::Group)) && !stops.contains(&Part::Check(Check::QuickLaunch)));
+        assert_eq!(p.access_key('t'), Some(Part::Check(Check::AlwaysOnTop)));
+        let before = p.values.options;
+        p.choose(Part::Check(Check::AlwaysOnTop));
+        p.choose(Part::Check(Check::ShowClock));
+        let merged = Sheet::Bevel95.merge(p.values, v);
+        assert_eq!((merged.options.always_on_top, merged.options.show_clock), (!before.always_on_top, !before.show_clock));
+        assert_eq!(merged.options.auto_hide, v.options.auto_hide);
+        // The classic look's Bevel95 Settings never puts the taskbar's options into effect.
+        let classic = Properties::new(Sheet::Bevel95, Era::Win2000, values());
+        assert_eq!(Sheet::Bevel95.merge(Values { options: TaskbarOptions { always_on_top: !values().options.always_on_top, ..values().options }, ..classic.values }, values()).options, values().options);
     }
 
     #[test]
@@ -3461,16 +3668,33 @@ mod tests {
         let mut w = PropertiesWindow::new(Properties::new(Sheet::Bevel95, Era::Win98, values()), &fonts);
         w.props.show_page(THEME);
         // Every size the menus offer, 1 to 4 in quarter steps; the size in use chosen.
-        assert_eq!(list_choices(Part::SizeList, true, BarStyle::Classic).len(), MENU_SCALES.len());
-        assert_eq!(list_choices(Part::SizeList, false, BarStyle::Classic), ["1\u{d7}", "2\u{d7}", "3\u{d7}", "4\u{d7}"]);
-        assert_eq!(list_choices(Part::SizeList, false, BarStyle::Xp), ["1\u{d7}", "2\u{d7}", "3\u{d7}", "4\u{d7}"]);
-        // Under 7 (brief 118): every size, drawn by Windows 7's own rule; the box and "Drawn as"
-        // grey (they act on nothing there).
-        assert_eq!(list_choices(Part::SizeList, false, BarStyle::Seven).len(), MENU_SCALES.len());
+        assert_eq!(list_choices(Part::SizeList, true, BarStyle::Classic, false).len(), MENU_SCALES.len());
+        assert_eq!(list_choices(Part::SizeList, false, BarStyle::Classic, false), ["1\u{d7}", "2\u{d7}", "3\u{d7}", "4\u{d7}"]);
+        assert_eq!(list_choices(Part::SizeList, false, BarStyle::Xp, true), ["1\u{d7}", "2\u{d7}", "3\u{d7}", "4\u{d7}"]);
+        // Under 7 and Vista drawn from their masters (brief 118, 2026-12-15): every size; the box and
+        // "Drawn as" grey (they act on nothing there).
+        for style in [BarStyle::Seven, BarStyle::Vista] {
+            assert_eq!(list_choices(Part::SizeList, false, style, true).len(), MENU_SCALES.len());
+            // Drawn exactly (the review of 2026-12-16): XP's rule, the whole sizes without the box.
+            assert_eq!(list_choices(Part::SizeList, false, style, false), ["1\u{d7}", "2\u{d7}", "3\u{d7}", "4\u{d7}"]);
+        }
         let seven = |scale: Scale| Properties::new(Sheet::Bevel95, Era::Win2000, Values { bar_style: BarStyle::Seven, scale, ..values() });
         for q in [5, 7, 12] {
             let s = seven(Scale::from_quarters(q));
             assert!(!s.quarters && !s.enabled(Part::Check(Check::QuarterSizes)) && !s.enabled(Part::WayList), "{q}");
+            // Drawn exactly: a quarter size ticks the box by itself and the way applies; a whole
+            // size leaves it unticked (the box usable).
+            let whole = Scale::from_quarters(q).is_whole();
+            for style in [BarStyle::Seven, BarStyle::Vista] {
+                let exact = Properties::new(Sheet::Bevel95, Era::Win2000, Values { bar_style: style, scale: Scale::from_quarters(q), seven_upscaled: false, vista_upscaled: false, ..values() });
+                assert!(exact.enabled(Part::Check(Check::QuarterSizes)), "{style:?} {q}");
+                assert_eq!((exact.quarters, exact.enabled(Part::WayList)), (!whole, !whole), "{style:?} {q}");
+            }
+            // Choosing "Exactly as it was, enlarged" at such a size ticks the box too.
+            let mut s = s;
+            assert!(s.choose(Part::SevenDrawn(false)));
+            assert_eq!(s.quarters, !whole, "{q}");
+            assert!(s.enabled(Part::Check(Check::QuarterSizes)), "{q}");
         }
         // At a whole size the quarter sizes are not allowed until the box is ticked.
         assert!(!w.props.quarters && !w.props.is_checked(Check::QuarterSizes));
@@ -3858,6 +4082,29 @@ mod tests {
         assert!(!Sheet::Bevel95.style_chosen(era_only.values, era_only.opened), "not chosen in this window");
     }
 
+    /// An outside review of 2026-12-16: 7 at size 1 with Vista's own size 2 stored; Vista and 1.5
+    /// chosen in one Apply. The size goes to Vista, after the switch (not to 7, with Vista's 2 loaded
+    /// over it); Vista chosen alone takes Vista's own 2; a size alone is the style in use's.
+    #[test]
+    fn a_size_chosen_with_a_style_belongs_to_that_style() {
+        use crate::theme::BarStyle;
+        let opened = Values { era: Era::Win2000, bar_style: BarStyle::Seven, scale: Scale::ONE, ..values() };
+        let both = Values { bar_style: BarStyle::Vista, scale: Scale::from_quarters(6), ..opened };
+        let sheet = Sheet::Bevel95;
+        assert!(sheet.style_chosen(both, opened) && sheet.size_chosen(both, opened));
+        assert_eq!(size_goes(sheet.style_chosen(both, opened), sheet.size_chosen(both, opened)), SizeGoes::ToNewStyle);
+        let style_only = Values { bar_style: BarStyle::Vista, ..opened };
+        assert!(!sheet.size_chosen(style_only, opened));
+        assert_eq!(size_goes(true, sheet.size_chosen(style_only, opened)), SizeGoes::Nowhere, "Vista's own size stands");
+        let size_only = Values { scale: Scale::whole(2), ..opened };
+        assert_eq!(size_goes(sheet.style_chosen(size_only, opened), sheet.size_chosen(size_only, opened)), SizeGoes::ToCurrent);
+        // Only the way of drawing changed: no size chosen.
+        let way_only = Values { scale: Scale::ONE.with_way(crate::scale::Way::Smooth), ..opened };
+        assert!(!sheet.size_chosen(way_only, opened));
+        // Taskbar Properties offers no size.
+        assert!(!Sheet::Taskbar.size_chosen(both, opened));
+    }
+
     /// The review of brief 112, finding 1: Bevel95 Settings open while the bar is switched from
     /// its Theme menu follows the style in effect, both ways, so its next OK keeps it.
     #[test]
@@ -3898,7 +4145,7 @@ mod tests {
                 }
                 let room = g.way_field.w - 22;
                 for quarters in [false, true] {
-                    for choice in list_choices(Part::WayList, quarters, BarStyle::Classic) {
+                    for choice in list_choices(Part::WayList, quarters, BarStyle::Classic, false) {
                         assert!(font.measure(&choice) <= room, "{choice}: {} of {room}", font.measure(&choice));
                     }
                 }
@@ -3936,7 +4183,7 @@ mod tests {
                 assert!(g.style_y + XP_GROUP_H <= PAGE.bottom() - 8 && g.style_y + SEVEN_GROUP_H <= PAGE.bottom() - 8);
                 assert!(36 + font.measure(XP_UPSCALED_NOTE) <= 320 - 8, "the XP line fits its group");
                 assert!(l.rect(Part::XpDrawn(true)).is_some() == (style == BarStyle::Xp), "{style:?}");
-                assert!(l.rect(Part::Check(Check::ThickLines)).is_some() == (style == BarStyle::Seven), "{style:?}");
+                assert!(l.rect(Part::SevenDrawn(true)).is_some() == (style == BarStyle::Seven), "{style:?}");
                 if let (Some(a), Some(b)) = (l.rect(Part::XpDrawn(false)), l.rect(Part::XpDrawn(true))) {
                     assert!(a.right() <= b.x, "the two XP choices side by side");
                 }
@@ -3953,8 +4200,16 @@ mod tests {
                 // The 7 group's rows one under the other, inside the group, nothing overlapping.
                 if style == BarStyle::Seven {
                     let group = Rect::new(24, g.style_y, 296, SEVEN_GROUP_H);
-                    let rows: Vec<Rect> = [Part::Check(Check::Aero), Part::AeroList, Part::Check(Check::Transparency), Part::Check(Check::ThickLines)]
-                        .iter()
+                    let rows: Vec<Rect> = [
+                        Part::Check(Check::Aero),
+                        Part::AeroList,
+                        Part::Check(Check::Transparency),
+                        Part::SevenDrawn(false),
+                        Part::SevenDrawn(true),
+                        Part::SevenLetters(true),
+                        Part::SevenLetters(false),
+                    ]
+                    .iter()
                         .map(|&part| l.rect(part).unwrap())
                         .collect();
                     for (i, r) in rows.iter().enumerate() {
@@ -4016,6 +4271,8 @@ mod tests {
             Part::Check(c) => p.is_checked(c),
             Part::ListRow(i) => p.is_on(SETTINGS[i]),
             Part::XpDrawn(up) => v.xp_upscaled == up,
+            Part::SevenDrawn(up) => v.seven_upscaled == up,
+            Part::SevenLetters(smooth) => v.seven_smooth_letters == smooth,
             Part::WinKey(k) => v.windows_key == k,
             Part::Lines(s) => v.monitor_lines == s,
             Part::Shown(s) => v.programs == s,
@@ -4654,11 +4911,11 @@ mod tests {
         Font::new("test".into(), false, 13, 11, vec![glyph]).unwrap()
     }
 
-    /// Brief 120, step 4: "Thicker lines at larger sizes (Bevel95's own)" stands inside its group
-    /// in every look's letters (MS Sans Serif for 95 and 98, Tahoma for 2000): since brief 123 the
-    /// Windows 7 group under the Size group on the Theme page, the quarter sizes' box grey.
+    /// The 7 group's four option buttons (2026-12-15, in Thicker lines' place) stand inside the
+    /// group in every look's letters (MS Sans Serif for 95 and 98, Tahoma for 2000), side by side
+    /// without touching; the quarter sizes' box grey; the letters grey while drawn exactly.
     #[test]
-    fn the_thicker_lines_box_fits_its_group() {
+    fn the_seven_options_fit_their_group() {
         use crate::kit::Form;
         for (era, face) in [(Era::Win95, "MS Sans Serif"), (Era::Win98, "MS Sans Serif"), (Era::Win2000, "Tahoma")] {
             let font = crate::text::stored(face, 11, false).unwrap();
@@ -4669,11 +4926,89 @@ mod tests {
             let mut w = PropertiesWindow::new(Properties::new(Sheet::Bevel95, era, v), &fonts);
             w.props.show_page(THEME);
             w.layout(&fonts);
-            let r = w.rect(Part::Check(Check::ThickLines)).expect("shown under 7");
             assert!(!w.props.enabled(Part::Check(Check::QuarterSizes)), "{era:?}: the quarter sizes' box grey");
             let group = Rect::new(24, theme_form(&w.props).style_y, 296, SEVEN_GROUP_H);
-            assert!(group.contains(r.x, r.y) && r.bottom() <= group.bottom());
-            assert!(r.right() <= group.right() - 4, "{era:?}: the label ends at {}, the group at {}", r.right(), group.right());
+            for (part, ..) in seven_options() {
+                let r = w.rect(part).expect("shown under 7");
+                assert!(group.contains(r.x, r.y) && r.bottom() <= group.bottom());
+                assert!(r.right() <= group.right() - 4, "{era:?} {part:?}: the label ends at {}, the group at {}", r.right(), group.right());
+            }
+            for (a, b) in [(Part::SevenDrawn(false), Part::SevenDrawn(true)), (Part::SevenLetters(true), Part::SevenLetters(false))] {
+                assert!(w.rect(a).unwrap().right() <= w.rect(b).unwrap().x, "{era:?}: side by side");
+            }
+        }
+    }
+
+    /// The 7 style's own choice above size 1 (2026-12-15): one Tab stop per pair, the arrows, X, U,
+    /// M and R; the letters grey while it is drawn exactly; nothing of it under the other styles.
+    #[test]
+    fn seven_has_its_drawing_and_letters_choices() {
+        let mut v = values();
+        v.bar_style = BarStyle::Seven;
+        v.era = Era::Win2000;
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win2000, v);
+        p.show_page(THEME);
+        assert!(p.values.seven_upscaled && p.values.seven_smooth_letters, "the defaults");
+        let stops = p.tab_stops();
+        assert!(stops.contains(&Part::SevenDrawn(true)) && !stops.contains(&Part::SevenDrawn(false)));
+        assert!(stops.contains(&Part::SevenLetters(true)) && !stops.contains(&Part::SevenLetters(false)));
+        assert_eq!(p.arrow(Part::SevenDrawn(true), false), Some(Part::SevenDrawn(false)));
+        assert_eq!(p.arrow(Part::SevenLetters(true), true), Some(Part::SevenLetters(false)));
+        assert_eq!((p.access_key('x'), p.access_key('u')), (Some(Part::SevenDrawn(false)), Some(Part::SevenDrawn(true))));
+        assert_eq!((p.access_key('m'), p.access_key('r')), (Some(Part::SevenLetters(true)), Some(Part::SevenLetters(false))));
+        assert!(p.choose(Part::SevenLetters(false)) && !p.values.seven_smooth_letters && p.changed);
+        assert!(p.choose(Part::SevenDrawn(false)) && !p.values.seven_upscaled);
+        assert!(!p.enabled(Part::SevenLetters(true)) && !p.tab_stops().iter().any(|s| matches!(s, Part::SevenLetters(_))), "exact: the letters grey");
+        assert!(p.values.vista_upscaled && p.values.vista_smooth_letters, "Vista's own values untouched");
+        for style in [BarStyle::Classic, BarStyle::Xp] {
+            let mut v = values();
+            v.bar_style = style;
+            let mut q = Properties::new(Sheet::Bevel95, Era::Win2000, v);
+            q.show_page(THEME);
+            assert!(!q.enabled(Part::SevenDrawn(true)) && !q.tab_stops().iter().any(|s| matches!(s, Part::SevenDrawn(_) | Part::SevenLetters(_))), "{style:?}");
+        }
+    }
+
+    /// The Vista style's two choices (2026-12-15): the same option buttons as 7's in a group of its
+    /// own, acting on Vista's own values (7's untouched); the letters grey while drawn exactly; the
+    /// quarter sizes offered as under 7 (every size its 100% layout times the size); the group within
+    /// the page in both fonts.
+    #[test]
+    fn vista_has_its_own_drawing_and_letters_choices() {
+        let mut v = values();
+        v.bar_style = BarStyle::Vista;
+        v.era = Era::Win2000;
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win2000, v);
+        p.show_page(THEME);
+        assert!(p.values.vista_upscaled && p.values.vista_smooth_letters, "the defaults");
+        let stops = p.tab_stops();
+        assert!(stops.contains(&Part::SevenDrawn(true)) && stops.contains(&Part::SevenLetters(true)));
+        assert_eq!((p.access_key('x'), p.access_key('u')), (Some(Part::SevenDrawn(false)), Some(Part::SevenDrawn(true))));
+        assert!(p.choose(Part::SevenLetters(false)) && !p.values.vista_smooth_letters && p.changed);
+        assert!(p.choose(Part::SevenDrawn(false)) && !p.values.vista_upscaled);
+        assert!(p.values.seven_upscaled && p.values.seven_smooth_letters, "7's own untouched");
+        assert!(!p.enabled(Part::SevenLetters(true)), "exact: the letters grey");
+        // Drawn exactly (the review of 2026-12-16): XP's rule, the quarter sizes behind the box.
+        assert!(p.enabled(Part::Check(Check::QuarterSizes)), "exact: the quarter sizes' box applies");
+        assert_eq!(p.choices(Part::SizeList).len(), if p.quarters { MENU_SCALES.len() } else { 4 });
+        assert!(p.choose(Part::SevenDrawn(true)) && p.values.vista_upscaled);
+        assert!(!p.enabled(Part::Check(Check::QuarterSizes)), "drawn from the masters: every size offered");
+        assert_eq!(p.choices(Part::SizeList).len(), MENU_SCALES.len());
+        assert!(p.choose(Part::SevenDrawn(false)));
+        for (era, face) in [(Era::Win95, "MS Sans Serif"), (Era::Win2000, "Tahoma")] {
+            use crate::kit::Form;
+            let font = crate::text::stored(face, 11, false).unwrap();
+            let fonts = Fonts { regular: &font, bold: &font };
+            let mut w = PropertiesWindow::new(Properties::new(Sheet::Bevel95, era, Values { era, ..v }), &fonts);
+            w.props.show_page(THEME);
+            w.layout(&fonts);
+            let g = theme_form(&w.props);
+            let group = Rect::new(24, g.style_y, 296, VISTA_GROUP_H);
+            assert!(group.bottom() <= PAGE.bottom() - 8);
+            for (part, ..) in vista_options() {
+                let r = w.rect(part).expect("shown under Vista");
+                assert!(group.contains(r.x, r.y) && r.bottom() <= group.bottom() && r.right() <= group.right() - 4, "{era:?} {part:?}");
+            }
         }
     }
 

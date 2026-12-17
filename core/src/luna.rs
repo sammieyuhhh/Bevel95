@@ -329,9 +329,12 @@ pub enum Part {
     TaskButton,
     /// A control of the kit's Luna skin (`luna_controls::TABLE`, by its row's name): no master yet.
     Control(&'static str),
+    /// A part of the 7 skin (`aero_controls`: its controls, the caption's X, Basic's frame and the
+    /// sheet's icon), laid above size 1 from its master `aero_controls::HD[i]` (stage 8).
+    Seven(u8),
 }
 
-pub use crate::luna_masters::{Op, corner_insets, lay_icon_part, lay_part, lay_masters, master, parts, use_folder_masters, within};
+pub use crate::luna_masters::{Op, corner_insets, lay_icon_part, lay_masters, lay_masters_of, lay_part, master, parts, use_folder_masters, within};
 
 /// Whether XP's pictures are drawn upscaled above size 1 (`xp_drawn`).
 pub fn upscaled() -> bool {
@@ -353,7 +356,8 @@ pub(crate) fn picture(part: Part) -> Icon {
         | Part::Tab
         | Part::TaskHeader
         | Part::TaskButton
-        | Part::Control(_) => return Icon { width: 0, height: 0, pixels: Vec::new() },
+        | Part::Control(_)
+        | Part::Seven(_) => return Icon { width: 0, height: 0, pixels: Vec::new() },
         Part::Caption => (CAPTION_PIC, 66),
         Part::Maximized => (MAXIMIZED_PIC, 66),
         Part::Left => (LEFT_PIC, 5),
@@ -383,7 +387,7 @@ fn lay(fb: &mut Framebuffer, ops: &mut Vec<Op>, part: Part, states: i32, state: 
     let pic = picture(part);
     let under = crate::luna_masters::snapshot(fb, rect);
     crate::xp::paint_part(fb, &pic, states, state, margins, rect, false);
-    ops.push(Op { part, pic, states, state, margins, rect, clip: Rect::new(0, 0, fb.width, fb.height), under, icon: false, dropped: None });
+    ops.push(Op { part, pic, states, state, margins, rect, clip: Rect::new(0, 0, fb.width, fb.height), under, icon: false, dropped: None, blend: None });
 }
 
 /// Paints XP's frame over `fb`, the framed picture: the classic picture moved down `TALLER` rows
@@ -447,7 +451,7 @@ fn paint_kind(fb: &mut Framebuffer, rec: &Record, hot: Option<TitleButton>) -> V
                 let mut four = Framebuffer::new(4, side, 0);
                 crate::xp::paint_part(&mut four, &pic, 2, state, (2, 2, 0, 0), Rect::new(0, 0, 4, side), false);
                 fb.blit_part(&four, Rect::new(1, 0, 3, side), x, ch);
-                ops.push(Op { part, pic, states: 2, state, margins: (2, 2, 0, 0), rect: at, clip: Rect::new(x, ch, 3, side), under, icon: false, dropped: None });
+                ops.push(Op { part, pic, states: 2, state, margins: (2, 2, 0, 0), rect: at, clip: Rect::new(x, ch, 3, side), under, icon: false, dropped: None, blend: None });
             }
         } else {
             lay(fb, &mut ops, Part::Left, 2, state, (2, 2, 0, 0), Rect::new(0, ch, f, side));
@@ -462,7 +466,7 @@ fn paint_kind(fb: &mut Framebuffer, rec: &Record, hot: Option<TitleButton>) -> V
             crate::xp::paint_part(&mut four, &pic, 2, state, (5, 5, 2, 2), Rect::new(0, 0, w, 4), false);
             fb.blit_part(&four, Rect::new(0, 0, w, 1), 0, h - 3);
             fb.blit_part(&four, Rect::new(0, 2, w, 2), 0, h - 2);
-            ops.push(Op { part: Part::Bottom, pic, states: 2, state, margins: (5, 5, 2, 2), rect: at, clip: at, under, icon: false, dropped: Some(1) });
+            ops.push(Op { part: Part::Bottom, pic, states: 2, state, margins: (5, 5, 2, 2), rect: at, clip: at, under, icon: false, dropped: Some(1), blend: None });
         } else {
             lay(fb, &mut ops, Part::Bottom, 2, state, (5, 5, 2, 2), Rect::new(0, h - f, w, f));
         }

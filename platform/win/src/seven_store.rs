@@ -42,6 +42,11 @@ pub enum Asker {
     MenuSized = 3,
     /// The XP desktop's pictures of the person's own items at their final size.
     Desktop = 4,
+    /// The 7 and Vista styles drawn sharp (2026-12-15): the program files of other programs'
+    /// notification icons and of the bar's windows at a small picture's own size and at its final
+    /// size (`bevel_core::larger`: a larger one only when provably the same picture), and the
+    /// programs' pictures for their Jump Lists at the final size.
+    Larger = 5,
 }
 
 /// The 1x pictures' size.
@@ -100,7 +105,7 @@ pub fn menus_told() {
 
 type Key = (String, i32);
 
-static WANTED: Mutex<[Vec<Key>; 5]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+static WANTED: Mutex<[Vec<Key>; 6]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
 static KNOWN: Mutex<Option<HashMap<Key, Entry>>> = Mutex::new(None);
 /// Shortcuts just made by "Pin this program to taskbar" and the program each points at, until the
 /// store has read them (`pinned_now`).
@@ -280,13 +285,15 @@ pub fn want_sized(asker: Asker, files: &[Key]) {
     if !LATER.load(Ordering::SeqCst) {
         return;
     }
-    let files: Vec<Key> = files.iter().filter(|(f, size)| is_file(f) && (1..=256).contains(size)).cloned().collect();
+    // (the same list again, as at most of the bar's paints: compared in place, nothing copied; the
+    // review of 2026-12-16)
+    let readable = |(f, size): &&Key| is_file(f) && (1..=256).contains(size);
     let changed = match WANTED.lock() {
         Ok(mut wanted) => {
             let slot = &mut wanted[asker as usize];
-            let changed = *slot != files;
+            let changed = !slot.iter().eq(files.iter().filter(readable));
             if changed {
-                *slot = files;
+                *slot = files.iter().filter(readable).cloned().collect();
             }
             changed
         }
@@ -301,9 +308,25 @@ pub fn want_sized(asker: Asker, files: &[Key]) {
     }
     // Also when a wanted picture could not be read before and may be tried again (brief 125: the
     // next opening of the menu, the next paint of the bar).
-    if changed || WANTED.lock().ok().is_some_and(|w| w[asker as usize].iter().any(|k| picture_store::needs_read(state_of(k)) && state_of(k) != State::Unread)) {
+    if changed || retry_owed(asker) {
         wake();
     }
+}
+
+/// Whether a picture `asker` wants could not be read before and may be tried again: one lock of
+/// each list for the whole look (before 2026-12-16 the known list was locked twice per entry).
+fn retry_owed(asker: Asker) -> bool {
+    let Ok(wanted) = WANTED.lock() else {
+        return false;
+    };
+    let Ok(known) = KNOWN.lock() else {
+        return false;
+    };
+    let state = |k: &Key| known.as_ref().and_then(|m| m.get(k).map(Entry::state)).unwrap_or(State::Unread);
+    wanted[asker as usize].iter().any(|k| {
+        let s = state(k);
+        picture_store::needs_read(s) && s != State::Unread
+    })
 }
 
 fn known<T>(file: &str, size: i32, f: impl FnOnce(&Entry) -> Option<T>) -> Option<T> {

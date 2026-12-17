@@ -53,8 +53,10 @@ struct Shown {
     part: &'static str,
     r: Rect,
     state: i32,
-    /// What showed when the state last changed, and when (ms) and for how long it fades out.
+    /// What showed when the state last changed, and when (ms) and for how long it fades out; the
+    /// state it had then (for the part's master above size 1: `fade`'s answer).
     from: Option<Vec<u32>>,
+    was: i32,
     start: u64,
     ms: u32,
     /// What it shows now.
@@ -144,12 +146,16 @@ fn mix_all(from: &[u32], to: &mut [u32], t: u32) {
 
 /// Paints control `part` over `r` in `state` (`paint` lays a state's picture), fading from what it
 /// showed if its state changed. `pulse`: the state the default button pulses towards at rest.
-pub(crate) fn fade(fb: &mut Framebuffer, part: &'static str, state: i32, r: Rect, pulse: Option<i32>, paint: impl Fn(&mut Framebuffer, i32)) {
+/// What shows, as two states mixed (`a`, `b` and `b`'s share of 256), while it fades or pulses (for
+/// the part's master above size 1, `luna_masters::blend_last_seven`; a fade begun mid-fade is told
+/// as from the state before: close, not exact); None: the one state.
+pub(crate) fn fade(fb: &mut Framebuffer, part: &'static str, state: i32, r: Rect, pulse: Option<i32>, paint: impl Fn(&mut Framebuffer, i32)) -> Option<(i32, i32, u32)> {
     let on = MOTION.with_borrow(|m| m.as_ref().map(|m| (m.now, m.pulse)));
     let Some((now, pulsing)) = on else {
         paint(fb, state);
-        return;
+        return None;
     };
+    let mut blend = None;
     // Only the canvas's pixels (a part may stand partly outside it).
     let (x0, y0) = (r.x.max(0), r.y.max(0));
     let clip = Rect::new(x0, y0, (r.right().min(fb.width) - x0).max(0), (r.bottom().min(fb.height) - y0).max(0));
@@ -163,8 +169,10 @@ pub(crate) fn fade(fb: &mut Framebuffer, part: &'static str, state: i32, r: Rect
         let phase = now % (2 * PULSE_MS);
         let t = if phase < PULSE_MS { phase } else { 2 * PULSE_MS - phase };
         let mut px = grab(fb, clip);
-        mix_all(&rest, &mut px, (t * 256 / PULSE_MS) as u32);
+        let share = (t * 256 / PULSE_MS) as u32;
+        mix_all(&rest, &mut px, share);
         put(fb, clip, &px);
+        blend = Some((state, to, share));
     }
     let mut target = grab(fb, clip);
     MOTION.with_borrow_mut(|m| {
@@ -173,25 +181,28 @@ pub(crate) fn fade(fb: &mut Framebuffer, part: &'static str, state: i32, r: Rect
             m.pulse_at = Some(clip);
         }
         let Some(s) = m.shown.iter_mut().find(|s| s.part == part && s.r == clip) else {
-            m.shown.push(Shown { part, r: clip, state, from: None, start: now, ms: 0, last: target });
+            m.shown.push(Shown { part, r: clip, state, from: None, was: state, start: now, ms: 0, last: target });
             return;
         };
         if s.state != state {
             s.ms = duration(part, s.state, state);
             s.from = Some(std::mem::take(&mut s.last));
-            (s.state, s.start) = (state, now);
+            (s.was, s.state, s.start) = (s.state, state, now);
         }
         let gone = now.saturating_sub(s.start);
         match &s.from {
             Some(from) if gone < u64::from(s.ms) => {
-                mix_all(from, &mut target, (gone * 256 / u64::from(s.ms)) as u32);
+                let share = (gone * 256 / u64::from(s.ms)) as u32;
+                mix_all(from, &mut target, share);
                 put(fb, clip, &target);
                 m.busy = true;
+                blend = Some((s.was, state, share));
             }
             _ => s.from = None,
         }
         s.last = target;
     });
+    blend
 }
 
 #[cfg(test)]

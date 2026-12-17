@@ -1,10 +1,10 @@
 //! Windows 7's Aero frame round its flyouts (the box of hidden icons): what the Desktop Window
 //! Manager drew round an active window with a sizing border and no caption, the frame and its
-//! shadow. Measured on Windows 7 Ultimate SP1 in a virtual machine (2026-12-09) at 96, 120, 144,
-//! 168 and 192 DPI, each window over a black and a white screen and over glass sheets of known
-//! pixels:
+//! shadow. Measured on Windows 7 Ultimate SP1 in a virtual machine (2026-12-09) at 96 DPI (and at
+//! 120 to 192, whose frames went with Windows 7's per-size layouts on 2026-12-15), each window over
+//! a black and a white screen and over glass sheets of known pixels:
 //!
-//! - **The frame**: `border` pixels each side (8, 9, 11, 12, 13 at the five DPIs): from outside a
+//! - **The frame**: `border` pixels each side (8): from outside a
 //!   dark line, a light one, the glass, a light line and a dark line, and round it the shadow
 //!   (`SHADOW`, the same at every DPI). Each pixel is `bg * beta + glass * gamma + add`, `bg` the
 //!   screen under it, `glass` the window's glass there (`glass::glass`); the three numbers come
@@ -35,16 +35,10 @@ pub const SHADOW: [i32; 4] = [13, 12, 17, 19];
 const CORNER: i32 = 24;
 const GRID_W: i32 = 79;
 
-/// DWM's frame at 96, 120, 144, 168 and 192 DPI (the nine-grid: per pixel the background's share,
-/// the glass's, in 255ths, the colour added, and the flag byte: 128 under the reflection, plus its
-/// share of the white in 127ths).
-const FRAMES: [Pic; 5] = [
-    crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-96", Look::Win7),
-    crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-120", Look::Win7),
-    crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-144", Look::Win7),
-    crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-168", Look::Win7),
-    crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-192", Look::Win7),
-];
+/// DWM's frame at 96 DPI (the nine-grid: per pixel the background's share, the glass's, in
+/// 255ths, the colour added, and the flag byte: 128 under the reflection, plus its share of the
+/// white in 127ths).
+const FRAME: Pic = crate::art::pic_exactly::<{ 79 * 80 * 4 }>("seven/dwm-frame-96", Look::Win7);
 
 /// The top corners' glow (DWMWindow part 34's first picture: 228 x 175 alphas).
 const GLOW: Pic = crate::art::pic_exactly::<{ 228 * 175 }>("seven/dwm-glow-34", Look::Win7);
@@ -59,9 +53,9 @@ const BAND: [u8; 118] = [
     149, 153, 155, 158, 162, 165, 167, 170, 173, 175, 178, 179, 183, 184, 186, 188, 189, 190, 192, 185, 159, 75, 3, 3,
 ];
 
-/// The frame's thickness each side (measured at the five DPIs, carried on past 200%).
-pub const fn border(dpi: Dpi) -> i32 {
-    dpi.measured([8, 9, 11, 12, 13])
+/// The frame's thickness each side (measured at 96 DPI).
+pub const fn border(_dpi: Dpi) -> i32 {
+    8
 }
 
 /// The band's white at row `r` of a window `h` rows high with a frame of `b`.
@@ -103,8 +97,8 @@ pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, gla
 /// The window's own pixels that DWM's frame leaves wholly to what is behind it (its round corners,
 /// no glass under them), as (row, first column shown, last column shown + 1) for each row that has
 /// any, in a window `w` x `h` at `dpi`.
-pub fn cut_rows(dpi: Dpi, w: i32, h: i32) -> Vec<(i32, i32, i32)> {
-    let frame = FRAMES[(dpi.quarters() - 4).clamp(0, 4) as usize].bytes();
+pub fn cut_rows(_dpi: Dpi, w: i32, h: i32) -> Vec<(i32, i32, i32)> {
+    let frame = FRAME.bytes();
     let [left, top, ..] = SHADOW;
     let glassless = |u: i32, v: i32| frame[4 * (grid(v, top, h) * GRID_W + grid(u, left, w)) as usize + 1] == 0;
     (0..h)
@@ -121,7 +115,7 @@ pub fn cut_rows(dpi: Dpi, w: i32, h: i32) -> Vec<(i32, i32, i32)> {
 #[allow(clippy::too_many_arguments)]
 pub fn paint_around(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, client: Rect, glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) {
     let b = border(dpi);
-    let frame = FRAMES[(dpi.quarters() - 4).clamp(0, 4) as usize].bytes();
+    let frame = FRAME.bytes();
     let glow = GLOW.bytes();
     let reflection = super::glass::window_reflection(at.0 as f32 + w as f32 / 2.0, 0.9, screen.0, screen.1);
     let glow_at = |c: i32, r: i32| {
@@ -172,14 +166,14 @@ pub fn paint_around(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i
 mod tests {
     use super::*;
 
-    /// The box of hidden icons at 96 and 192 DPI on a 1920x1080 screen, Twilight's glass over a
-    /// black and a white screen (0, 39, 97 and 84, 131, 200): Windows 7's pixels (2026-12-09),
-    /// within 2, in the shadow, on the lines, in the glass under the glow and the band.
+    /// The box of hidden icons at 96 DPI on a 1920x1080 screen, Twilight's glass over a black and a
+    /// white screen (0, 39, 97 and 84, 131, 200): Windows 7's pixels (2026-12-09), within 2, in the
+    /// shadow, on the lines, in the glass under the glow and the band.
     #[test]
     fn the_frame_is_windows_own() {
         type Seen = ((i32, i32), u32, u32);
         type Window = (i32, i32, i32, i32);
-        let boxes: [(Dpi, Window, &[Seen]); 2] = [
+        let boxes: [(Dpi, Window, &[Seen]); 1] = [
             (Dpi::P100, (1705, 927, 113, 105), &[
                 ((117, 30), 0x000000, 0x9F9F9F),
                 ((-3, 40), 0x000000, 0xB4B4B4),
@@ -194,17 +188,6 @@ mod tests {
                 ((6, 101), 0x45618B, 0x82A5D7),
                 ((7, 40), 0x0E1F37, 0x324664),
                 ((56, 103), 0xCFD7E1, 0xDFE8F5),
-            ]),
-            (Dpi::P200, (1499, 764, 236, 228), &[
-                ((240, 30), 0x000000, 0x9F9F9F),
-                ((4, 2), 0xC1CAD8, 0xD5E0F1),
-                ((118, 4), 0x536D94, 0x8BABDA),
-                ((118, 11), 0xB0BCCE, 0xCAD8ED),
-                ((2, 114), 0x314F7E, 0x7398CF),
-                ((233, 30), 0x6A80A0, 0x99B3DA),
-                ((11, 224), 0x00265F, 0x5280C3),
-                ((12, 40), 0x0E1F37, 0x324664),
-                ((118, 226), 0xCCD4DF, 0xDCE5F3),
             ]),
         ];
         for (dpi, (x, y, w, h), seen) in boxes {

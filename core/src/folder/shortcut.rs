@@ -89,5 +89,7 @@ mod tests {
         assert!(own_folder_windows(BarStyle::Xp, true), "XP with xp_folders = own");
         assert!(!own_folder_windows(BarStyle::Xp, false), "XP with xp_folders = windows");
         assert!(!own_folder_windows(BarStyle::Seven, true), "7: Windows' own Explorer");
+        assert!(!own_folder_windows(BarStyle::Vista, true), "Vista: Windows' own Explorer (2026-12-16)");
+        assert!(own_folder_windows(BarStyle::Win31, false), "3.1: its File Manager is Bevel95's");
     }
 }

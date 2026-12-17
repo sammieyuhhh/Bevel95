@@ -309,13 +309,18 @@ fn ask(t: Target) {
         s.seen = seen;
     });
     let (bar, began, what) = (bar() as usize, Instant::now(), if shown.is_none() { "the desktop" } else { "a window" });
+    // Above size 1 drawn sharp (2026-12-15, stage 5): the sheets from the new material at the size.
+    let sharp = crate::bar::with_app(|app| app.seven_upscaled_now().then(|| app.bar_scale())).flatten();
     crate::glass::later(move || {
         // Asked again since: this read is not wanted.
         if ASKS.load(Ordering::SeqCst) != n {
             return;
         }
         let read = crate::glass::screen(area, &[]).zip(crate::glass::screen(area, &out)).map(|(before, mut cover)| {
-            let (over_black, coverage) = look::paint(area, area, &sheets);
+            let (over_black, coverage) = match sharp {
+                Some(scale) => bevel_core::seven4::peek::paint(area, area, &sheets, scale),
+                None => look::paint(area, area, &sheets),
+            };
             for ((d, &p), &a) in cover.pixels.iter_mut().zip(&over_black.pixels).zip(&coverage) {
                 let ch = |k: u32| (p >> k & 255) + ((*d >> k & 255) * (255 - u32::from(a)) + 127) / 255;
                 *d = 0xFF00_0000 | ch(16).min(255) << 16 | ch(8).min(255) << 8 | ch(0).min(255);

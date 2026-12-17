@@ -59,8 +59,8 @@ pub const TASK_LABEL_X: i32 = 30;
 /// (found on the captures' cut labels: in a 94-wide button "Untitle..." and "Calcula..." fit, 50
 /// wide at most, "Untitled..." only in the 95-wide one; in a 117-wide one "Untitled - P..."), less
 /// a group's arrow's room (PROVISIONAL).
-const TASK_LABEL_RIGHT: i32 = 14;
-const GROUP_ARROW_ROOM: i32 = 12;
+pub(crate) const TASK_LABEL_RIGHT: i32 = 14;
+pub(crate) const GROUP_ARROW_ROOM: i32 = 12;
 /// The labels' capital letters and digits stand on rows 10 to 18 (the captures: "Untitled -
 /// Notepad", the clock).
 pub const CAPS_TOP: i32 = 10;
@@ -80,9 +80,9 @@ pub const SYSTEM_GAP: i32 = 10;
 pub const CLOCK_RIGHT: i32 = 13;
 /// A group's arrow: 7, 5, 3 and 1 white columns on rows 13 to 16, its right column 5 before the
 /// picture's right edge (the captures' "10 Notepad": a pushed-in button's a pixel right and down).
-const GROUP_ARROW_Y: i32 = 13;
-const GROUP_ARROW_RIGHT: i32 = 4;
-const WHITE: u32 = 0xFFFF_FFFF;
+pub(crate) const GROUP_ARROW_Y: i32 = 13;
+pub(crate) const GROUP_ARROW_RIGHT: i32 = 4;
+pub(crate) const WHITE: u32 = 0xFFFF_FFFF;
 
 const BAR_PIC: ArtPic = crate::art::pic_exactly::<{ 30 * 4 }>("vista/bar", Look::Vista);
 const ORB_PIC: ArtPic = crate::art::pic_exactly::<{ 60 * 90 * 4 }>("vista/orb", Look::Vista);
@@ -149,7 +149,7 @@ pub fn letters() -> &'static Font {
 }
 
 /// The row a line of `font` is drawn from so that its capitals stand on `CAPS_TOP`.
-fn text_y(font: &Font) -> i32 {
+pub(crate) fn text_y(font: &Font) -> i32 {
     let g = font.glyph('N');
     let ink_top = (0..font.height).find(|&row| (0..g.ink_w).any(|c| g.ink[(row * g.ink_w + c) as usize])).unwrap_or(0);
     CAPS_TOP - ink_top
@@ -286,7 +286,7 @@ pub fn task_state(front: bool, hot: bool, pressed: bool) -> i32 {
 }
 
 /// What a task button shows: `None` the flashing picture, else its state (`task_state`).
-fn task_look(task: &crate::paint::Task, hot: bool, pressed: bool) -> Option<i32> {
+pub(crate) fn task_look(task: &crate::paint::Task, hot: bool, pressed: bool) -> Option<i32> {
     if task.state == TaskState::Flashing && !hot && !pressed {
         None
     } else {
@@ -297,13 +297,15 @@ fn task_look(task: &crate::paint::Task, hot: bool, pressed: bool) -> Option<i32>
 /// How far a button's icon and label move right and down in its look: one pixel held down and in
 /// front, under the pointer or not (the captures of Calculator's button pressed and Paint's in front),
 /// none otherwise.
-fn content_shift(look: Option<i32>) -> i32 {
+pub(crate) fn content_shift(look: Option<i32>) -> i32 {
     i32::from(matches!(look, Some(2 | 4 | 5)))
 }
 
 /// Paints the Vista bar (the framebuffer `H` tall) and returns where everything went.
 pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let layout = bar_layout(fonts, fb.width, bar);
+    // (kept only while a recording runs: the bar drawn from its masters above size 1, `vista4`)
+    crate::vista4::bar::note(bar, &layout, fb.width);
     // The bar: its one column repeated.
     let column = icon_of(BAR_PIC.bytes(), 1);
     for y in 0..H.min(fb.height) {
@@ -451,7 +453,12 @@ fn paint_tray(fb: &mut Framebuffer, layout: &BarLayout, bar: &Bar) {
     }
     for (icon, r) in bar.tray.iter().zip(&layout.tray) {
         if let Some(icon) = icon {
-            fb.draw_icon(icon, r.x, r.y);
+            // (drawn sharp above size 1 the platform gives the pictures whole: 16 here as ever)
+            if icon.width > 16 {
+                fb.draw_icon(&icon.downscaled(16), r.x, r.y);
+            } else {
+                fb.draw_icon(icon, r.x, r.y);
+            }
         }
     }
     if !bar.clock.is_empty() {
@@ -461,10 +468,37 @@ fn paint_tray(fb: &mut Framebuffer, layout: &BarLayout, bar: &Bar) {
     }
 }
 
-/// The bar above size 1 is its 1x picture enlarged whole (2026-12-09, version 1): no picture is
-/// drawn at the final size.
-pub fn live_icon_boxes(_fonts: &Fonts, _width: i32, _bar: &Bar) -> Vec<(LiveIcon, Rect)> {
-    Vec::new()
+/// Whether `icon` is Quick Launch's Show desktop as this style draws it (`show_desktop_picture`):
+/// drawn from its master above size 1 (`vista4::bar`).
+pub fn is_show_desktop(icon: &Icon) -> bool {
+    icon.width == 16 && icon.height == 16 && *icon == show_desktop_picture()
+}
+
+/// The 1x boxes of the program pictures the bar shows (the task buttons' and Quick Launch's, each
+/// 16 square, a pushed-in button's a pixel right and down): drawn at their final size over the
+/// bar where it is drawn from its masters (the platform asks only then, 2026-12-15; until then the
+/// 1x picture enlarged whole drew none).
+pub fn live_icon_boxes(fonts: &Fonts, width: i32, bar: &Bar) -> Vec<(LiveIcon, Rect)> {
+    let layout = bar_layout(fonts, width, bar);
+    let mut out = Vec::new();
+    if let (Some(band), Some(q)) = (&layout.quick, &bar.quick_launch) {
+        for (i, r) in band.buttons.iter().enumerate() {
+            if q.icons.get(i).is_some_and(Option::is_some) {
+                out.push((LiveIcon::Quick(i), Rect::new(r.x + QUICK_ICON_X, QUICK_ICON_Y, 16, 16)));
+            }
+        }
+    }
+    for (i, (task, r)) in bar.tasks.iter().skip(layout.first_task).zip(&layout.tasks).enumerate() {
+        let index = layout.first_task + i;
+        if task.icon.is_none() {
+            continue;
+        }
+        let x = bar.task_x.get(i).copied().unwrap_or(r.x);
+        let hot = bar.pointer == Some(PointerPart::Task(index));
+        let d = content_shift(task_look(task, hot, hot && bar.pointer_down));
+        out.push((LiveIcon::Task(index), Rect::new(x + TASK_ICON_X + d, TASK_ICON_Y + d, 16, 16)));
+    }
+    out
 }
 
 #[cfg(test)]

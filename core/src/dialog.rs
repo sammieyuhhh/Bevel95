@@ -128,6 +128,10 @@ pub struct Dialog {
     /// controls, and XP's Turn off computer and Log Off Windows windows (`xp_choices`). `era` is
     /// then 2000's (XP's style runs over the 2000 look).
     pub xp: bool,
+    /// Windows 7's own Run under the 7 style (2026-12-16; `Dialog::new_seven_run`): its layout and
+    /// letters, measured on the Windows 7 Reference PC, painted in the 7 dialog look; the host lays
+    /// Windows 7's frame round it (`seven::framed`).
+    pub seven: bool,
 }
 
 /// What XP's Turn off computer and Log Off Windows offer, left to right, with their labels (XP's
@@ -153,6 +157,14 @@ const XP_PICTURE_Y: i32 = 81;
 const XP_CANCEL: Rect = Rect { x: 243, y: 168, w: 60, h: 20 };
 
 impl Dialog {
+    /// Windows 7's Run (under the 7 style): `seven` set over 2000's Run (the 7 style runs over the
+    /// 2000 look).
+    pub fn new_seven_run() -> Dialog {
+        let mut d = Dialog::new(DialogKind::Run, Era::Win2000);
+        d.seven = true;
+        d
+    }
+
     /// XP's own dialog of `kind` (under the XP style). Turn off computer has the focus on Turn Off,
     /// Log Off Windows on Log Off (PROVISIONAL: XP showed no focus until a key was used).
     pub fn new_xp(kind: DialogKind) -> Dialog {
@@ -214,6 +226,7 @@ impl Dialog {
             pressed: None,
             show_keys: era.always_shows_keys(),
             xp: false,
+            seven: false,
         }
     }
 
@@ -287,6 +300,9 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
         v
     };
     let button = |x: i32, y: i32, w: i32| Rect::new(x, y, w, 23);
+    if dialog.seven && dialog.kind == DialogKind::Run {
+        return seven_run_layout();
+    }
     if dialog.xp && dialog.kind != DialogKind::Run {
         // XP's Turn off computer and Log Off Windows: each button its picture with its label under
         // it, and Cancel; no title bar buttons.
@@ -352,6 +368,95 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
     DialogLayout { width, height, title, parts }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Windows 7's Run (2026-12-16), measured on the Windows 7 Reference PC (`win7-truecolor-dlg-run-clean`,
+// Basic, 1024 x 768: the window 413 x 212 at 8, 512; the same with Aero): a white panel under the
+// caption (the client's first row and column and its last column F0F0F0) down to a F0F0F0 band
+// 61 rows high, the Run picture, two lines of Segoe UI 9 pt, "Open:", the editable combo box (the
+// theme's Combobox part 4 border, 320 x 23) and OK, Cancel, Browse... 86 x 24, 8 apart. The places
+// below are in the classic window's pixels the host's `seven::framed` lays inside Windows 7's frame
+// (its client `aero_controls::OFFSET` further in): Windows 7's window less (5, 8).
+
+/// The classic window round Windows 7's Run's client (397 x 174).
+const SEVEN_RUN_SIZE: (i32, i32) = (403, 199);
+const SEVEN_RUN_PANEL: Rect = Rect::new(4, 23, 395, 112);
+const SEVEN_RUN_COMMAND: Rect = Rect::new(66, 91, 320, 23);
+const SEVEN_RUN_ICON: (i32, i32) = (15, 44);
+const SEVEN_RUN_TEXT: (i32, i32) = (66, 46);
+const SEVEN_RUN_OPEN: (i32, i32) = (15, 98);
+/// The typed text's pen, in from the box's left (its selection starts there: measured).
+const SEVEN_RUN_TEXT_IN: i32 = 4;
+const SEVEN_RUN_LINES: [&str; 2] = ["Type the name of a program, folder, document, or Internet", "resource, and Windows will open it for you."];
+/// The Run picture (32 x 32, opaque over the panel's white, cut from the capture).
+const SEVEN_RUN_PICTURE: crate::art::Pic = crate::art::pic_exactly::<{ 32 * 32 * 4 }>("seven/run-icon", Look::Win7);
+
+fn seven_run_layout() -> DialogLayout {
+    let b = |x: i32| Rect::new(x, 154, 86, 24);
+    let c = SEVEN_RUN_COMMAND;
+    let parts = vec![
+        // (the arrow first: it lies inside the box and takes clicks there)
+        (Part::DropDown, Rect::new(c.right() - 20, c.y + 1, 19, c.h - 2)),
+        (Part::Command, c),
+        (Part::Ok, b(113)),
+        (Part::Cancel, b(207)),
+        (Part::Browse, b(302)),
+        (Part::TitleClose, title_button_rects(SEVEN_RUN_SIZE.0).1),
+    ];
+    DialogLayout { width: SEVEN_RUN_SIZE.0, height: SEVEN_RUN_SIZE.1, title: "Run", parts }
+}
+
+/// The letters of Windows 7's Run (Segoe UI 9 pt with ClearType, as its dialogs).
+pub fn seven_run_font() -> &'static Font {
+    crate::text::segoe(12, false)
+}
+
+/// Windows 7's Run's client over the classic picture `fb` (`seven_run_layout`'s size): panel, band,
+/// picture, words, the box with its text, caret and selection, the arrow, the buttons.
+fn paint_seven_run(fb: &mut Framebuffer, theme: &Theme, dialog: &Dialog, layout: &DialogLayout) {
+    let c = &theme.colors;
+    let font = seven_run_font();
+    let keys = dialog.show_keys;
+    let (w, h) = (layout.width, layout.height);
+    fb.fill(Rect::new(crate::window::FRAME, crate::window::CLIENT_Y, w - 2 * crate::window::FRAME, h - crate::window::CLIENT_Y - crate::window::FRAME), rgb(0xF0F0F0));
+    fb.fill(SEVEN_RUN_PANEL, rgb(0xFFFFFF));
+    // (above size 1 from the art pack's 7-run-icon, which serves Vista's Run too: the same pixels)
+    crate::aero_controls::picture(fb, &crate::luna::icon_of(SEVEN_RUN_PICTURE, 32), crate::aero_controls::H_RUN_ICON, SEVEN_RUN_ICON);
+    let (cap_top, _) = crate::seven::menu::capitals(font);
+    for (i, line) in SEVEN_RUN_LINES.iter().enumerate() {
+        font.draw(fb, SEVEN_RUN_TEXT.0, SEVEN_RUN_TEXT.1 - cap_top + 15 * i as i32, line, c.text);
+    }
+    font.draw_label(fb, (SEVEN_RUN_OPEN.0, SEVEN_RUN_OPEN.1 - cap_top), "&Open:", i32::MAX, c.text, keys);
+    if let Some(r) = layout.rect(Part::Command) {
+        // The border in its state: focused while the box has the keyboard, hot under the pointer.
+        let state = if dialog.focus == Part::Command { 2 } else { i32::from(crate::luna_controls::is_hot(r)) };
+        // (Vista's box is the same picture over the same F0F0F0: the art pack's notes)
+        crate::aero_controls::edit_border(fb, r, state);
+        fb.fill(r.inset(2, 2, 2, 2), rgb(0xFFFFFF));
+        let x0 = r.x + SEVEN_RUN_TEXT_IN;
+        let mut edit = crate::edit::Edit::new(&dialog.text);
+        edit.caret = dialog.caret.min(edit.len());
+        edit.anchor = dialog.anchor.unwrap_or(dialog.caret).min(edit.len());
+        edit.scroll.set(dialog.scroll.get());
+        let focused = dialog.focus == Part::Command;
+        let top = r.y + (r.h - font.height) / 2;
+        crate::edit::paint_line(fb, font, &edit, x0, top, r.right() - 20 - x0, focused, dialog.caret_on, c);
+        dialog.scroll.set(edit.scroll.get());
+        // The arrow: black, 7 x 4, from 12 left of the box's right edge, 10 down (measured).
+        let (ax, ay) = (r.right() - 12, r.y + 10);
+        for row in 0..4 {
+            fb.hline(ax + row, ay + row, 7 - 2 * row, c.text);
+        }
+    }
+    let framed = dialog.default_button();
+    for (part, label) in [(Part::Ok, "OK"), (Part::Cancel, "Cancel"), (Part::Browse, "&Browse...")] {
+        if let Some(r) = layout.rect(part) {
+            let focused = dialog.focus == part && keys;
+            // (the skin's button keeps a clear ring: laid one pixel wider each side, as Shut Down Windows')
+            crate::aero_controls::push_button(fb, font, r.inset(-1, -1, -1, -1), label, framed == part, dialog.pressed == Some(part), focused, dialog.enabled(part), keys);
+        }
+    }
+}
+
 pub(crate) const OPTION_ON: &[&str] = crate::art::rows("dialog/option-on", Look::Win95).rows;
 pub(crate) const OPTION_OFF: &[&str] = crate::art::rows("dialog/option-off", Look::Win95).rows;
 /// Windows 2000's Shut Down banner, 411×77, raw RGB.
@@ -402,7 +507,7 @@ pub(crate) fn luna_label_x(c: &Colors, box_x: i32, option: bool, classic: i32) -
 /// `shadow`), Luna's A1A192 under the XP style (XP's themed buttons draw no etching).
 pub(crate) fn grayed_label(fb: &mut Framebuffer, font: &Font, c: &Colors, (x, y): (i32, i32), label: &str, keys: bool) {
     if c.luna || c.aero {
-        let grey = if c.aero { crate::aero_controls::DISABLED_TEXT } else { crate::luna_controls::DISABLED_TEXT };
+        let grey = if c.aero { crate::aero_controls::disabled_text() } else { crate::luna_controls::DISABLED_TEXT };
         font.draw_label(fb, (x, y), label, i32::MAX, grey, keys);
     } else {
         font.draw_label(fb, (x + 1, y + 1), label, i32::MAX, c.etch, keys);
@@ -526,6 +631,10 @@ pub(crate) fn well(fb: &mut Framebuffer, r: Rect, c: &Colors) -> Rect {
     if c.luna {
         return crate::luna_controls::field(fb, r, true);
     }
+    // Under 7 and Vista the editable box's border (2026-12-16: the classic well was 2000's dress).
+    if c.aero {
+        return crate::aero_controls::field(fb, r);
+    }
     fb.frame(r, c.shadow, c.highlight);
     fb.frame(r.inset(1, 1, 1, 1), c.dark_shadow, c.light);
     let inside = r.inset(2, 2, 2, 2);
@@ -612,6 +721,13 @@ pub(crate) fn window_frame(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, e
 
 /// Paints the whole dialog filling the framebuffer (`layout(dialog)`'s size).
 pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: &Dialog, layout: &DialogLayout) {
+    if dialog.seven && dialog.kind == DialogKind::Run {
+        // (the classic frame under Windows 7's, which the host lays over it)
+        let close = layout.rect(Part::TitleClose).map(|r| (r, dialog.pressed == Some(Part::TitleClose)));
+        window_frame(fb, theme, fonts, dialog.era, layout.title, &TitleButtons { help: None, close });
+        paint_seven_run(fb, theme, dialog, layout);
+        return;
+    }
     if dialog.xp && dialog.kind != DialogKind::Run {
         paint_xp_window(fb, theme, fonts, dialog, layout);
         return;
@@ -1132,9 +1248,10 @@ impl kit::Form for DialogWindow {
     }
     fn layout(&mut self, fonts: &Fonts) {
         self.layout = layout(&self.dialog);
-        let inset = if self.dialog.era == Era::Win2000 { 6 } else { 3 };
+        let inset = if self.dialog.seven { SEVEN_RUN_TEXT_IN } else if self.dialog.era == Era::Win2000 { 6 } else { 3 };
         self.field_x = self.layout.rect(Part::Command).map_or(0, |r| r.x + inset);
-        self.advances = fonts.regular.advances(&self.dialog.text);
+        let font = if self.dialog.seven { seven_run_font() } else { fonts.regular };
+        self.advances = font.advances(&self.dialog.text);
     }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         paint_dialog(fb, theme, fonts, &self.dialog, &self.layout);

@@ -430,9 +430,9 @@ fn show(hwnd: HWND, title: &str, text: &str) {
     let Some((era, look)) = super::the_look() else { return };
     let open = !hwnd.is_null() && kit::windows::<PropsHost>().contains(&hwnd);
     let place = if open {
-        confirm::Place { look, era, kind: Kind::Owned { owner: hwnd }, work: super::work_area(Some(hwnd)) }
+        confirm::Place::plain(look, era, Kind::Owned { owner: hwnd }, super::work_area(Some(hwnd)))
     } else {
-        confirm::Place { look, era, kind: Kind::Owned { owner: null_mut() }, work: super::work_area(None) }
+        confirm::Place::plain(look, era, Kind::Owned { owner: null_mut() }, super::work_area(None))
     };
     confirm::show_message(place, title, text);
 }

@@ -81,11 +81,6 @@ pub struct Config {
     pub scale_7: Option<Scale>,
     /// The Vista style's size (`scale_vista`, 2026-12-09): its 1x picture enlarged by whole sizes.
     pub scale_vista: Option<Scale>,
-    /// `seven_thick_lines = yes`: Bevel95's own "Thicker lines at larger sizes" under the 7 style
-    /// (brief 120, step 4; Bevel95 Settings, General page): from 1.5 the theme pictures' one-pixel
-    /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
-    /// written only when changed.
-    pub seven_thick_lines: bool,
     /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08);
     /// no, the default, Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
     /// by name) and `seven_transparency = no` (its Enable transparency box cleared) are Aero's.
@@ -102,6 +97,19 @@ pub struct Config {
     /// smoothly to the size (`upscaled`, the default since 2026-11-27: the owner, "Make upscaled
     /// default"). Written only when changed.
     pub xp_upscaled: bool,
+    /// `seven_drawn = upscaled | exact` (2026-12-15, the person's decision): how the 7 style is
+    /// drawn above size 1: sharp from Bevel95's own masters (`upscaled`, the default), or its 100%
+    /// picture enlarged as it was (`exact`). Written only when changed.
+    pub seven_upscaled: bool,
+    /// `seven_letters = smooth | original` (2026-12-15): the 7 style's letters where it is drawn
+    /// sharp: Windows 7's own font at the final pixel size (`smooth`, the default), or the 100%
+    /// letters enlarged (`original`). Written only when changed.
+    pub seven_smooth_letters: bool,
+    /// `vista_drawn = upscaled | exact` and `vista_letters = smooth | original` (2026-12-15): the same
+    /// two choices for the Vista style (its own masters, `vista4`), the same defaults. Each written
+    /// only when changed.
+    pub vista_upscaled: bool,
+    pub vista_smooth_letters: bool,
     /// `xp_folders = own | windows` (written by nobody; default own): under XP's bar style the
     /// desktop's and the XP Start menu's folders open Bevel95's own XP folder window, or Windows' own.
     pub xp_folders_own: bool,
@@ -340,12 +348,15 @@ impl Default for Config {
             scale_xp: None,
             scale_7: None,
             scale_vista: None,
-            seven_thick_lines: false,
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
             seven_peek: true,
             xp_upscaled: true,
+            seven_upscaled: true,
+            seven_smooth_letters: true,
+            vista_upscaled: true,
+            vista_smooth_letters: true,
             xp_folders_own: true,
             icon_style: crate::icon_style::IconStyle::Classic,
         }
@@ -382,12 +393,13 @@ era = win95
 # Each style keeps its own size: scale (the classic looks), scale_xp and scale_7.
 # Under XP: xp_drawn = upscaled (above size 1 drawn from Bevel95's larger pictures, the default)
 # or exact (the 1x pictures enlarged); xp_folders = own (Bevel95's XP folder windows, the default)
-# or windows (Windows' own Explorer; by hand only). Under 7: seven_thick_lines = yes draws the thin
-# lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did);
-# seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
+# or windows (Windows' own Explorer; by hand only). Under 7: seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
 # lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
-# seven_peek = no: resting on Show desktop no longer peeks at the desktop.
+# seven_peek = no: resting on Show desktop no longer peeks at the desktop. Above size 1:
+# seven_drawn = upscaled (sharp from Bevel95's larger pictures, the default) or exact (the 100%
+# picture enlarged); seven_letters = smooth (Windows 7's font at the size, the default) or original.
+# Under Vista the same two: vista_drawn = upscaled or exact, vista_letters = smooth or original.
 
 # Colors: true (True Color), 256 (256 Colors: each look as its Windows looked on a 256-color
 # screen) or 16 (16 Colors: as on a 16-color screen, a PC without its display driver).
@@ -631,6 +643,28 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "exact" => config.xp_upscaled = false,
                 _ => warn("xp_drawn must be exact or upscaled"),
             },
+            // Bevel95 Settings' Theme page writes these two by themselves, only when changed.
+            "seven_drawn" => match value.as_str() {
+                "upscaled" => config.seven_upscaled = true,
+                "exact" => config.seven_upscaled = false,
+                _ => warn("seven_drawn must be exact or upscaled"),
+            },
+            "seven_letters" => match value.as_str() {
+                "smooth" => config.seven_smooth_letters = true,
+                "original" => config.seven_smooth_letters = false,
+                _ => warn("seven_letters must be smooth or original"),
+            },
+            // The same two of the Vista style (2026-12-15).
+            "vista_drawn" => match value.as_str() {
+                "upscaled" => config.vista_upscaled = true,
+                "exact" => config.vista_upscaled = false,
+                _ => warn("vista_drawn must be exact or upscaled"),
+            },
+            "vista_letters" => match value.as_str() {
+                "smooth" => config.vista_smooth_letters = true,
+                "original" => config.vista_smooth_letters = false,
+                _ => warn("vista_letters must be smooth or original"),
+            },
             // Windows XP's "Hide inactive icons" (Taskbar Properties under the XP style): not among
             // the flags `flag_settings` writes; written only when it is changed.
             "hide_inactive" => match value.as_str() {
@@ -643,11 +677,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 Some(style) => config.icon_style = style,
                 None => warn("icon_style must be classic or modern"),
             },
-            "seven_thick_lines" => match value.as_str() {
-                "yes" | "true" | "on" | "1" => config.seven_thick_lines = true,
-                "no" | "false" | "off" | "0" => config.seven_thick_lines = false,
-                _ => warn("seven_thick_lines must be yes or no"),
-            },
+            // "Thicker lines at larger sizes" went with Windows 7's per-size layouts (2026-12-15): every
+            // size is the 100% layout times the size, its lines a pixel times the size. An old line
+            // is read and silently ignored.
+            "seven_thick_lines" => {}
             "seven_peek" => match value.as_str() {
                 "yes" | "true" | "on" | "1" => config.seven_peek = true,
                 "no" | "false" | "off" | "0" => config.seven_peek = false,
@@ -1146,6 +1179,20 @@ mod tests {
         let (c, w) = parse("xp_drawn = exact\n");
         assert!(!c.xp_upscaled && w.is_empty());
         assert!(parse("xp_drawn = blurry\n").0.xp_upscaled, "a wrong word: the default");
+        // The 7 style's two (2026-12-15): upscaled and smooth unless the file says otherwise.
+        let c = parse("").0;
+        assert!(c.seven_upscaled && c.seven_smooth_letters);
+        let (c, w) = parse("seven_drawn = exact\nseven_letters = original\n");
+        assert!(!c.seven_upscaled && !c.seven_smooth_letters && w.is_empty());
+        let (c, w) = parse("seven_drawn = sharp\nseven_letters = big\n");
+        assert!(c.seven_upscaled && c.seven_smooth_letters && w.len() == 2, "wrong words: the defaults, said");
+        // Vista's own two (2026-12-15), apart from 7's.
+        let c = parse("").0;
+        assert!(c.vista_upscaled && c.vista_smooth_letters);
+        let (c, w) = parse("vista_drawn = exact\nvista_letters = original\n");
+        assert!(!c.vista_upscaled && !c.vista_smooth_letters && c.seven_upscaled && c.seven_smooth_letters && w.is_empty());
+        let (c, w) = parse("vista_drawn = sharp\nvista_letters = big\n");
+        assert!(c.vista_upscaled && c.vista_smooth_letters && w.len() == 2);
         assert!(parse("").0.xp_folders_own && !parse("xp_folders = windows\n").0.xp_folders_own);
         assert!(parse("xp_folders = own\n").0.xp_folders_own && parse("xp_folders = maybe\n").0.xp_folders_own);
     }

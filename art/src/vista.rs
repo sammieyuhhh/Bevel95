@@ -102,9 +102,30 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // 61x9 (opaque, over the box's white): the hint "Start Search", Vista's Segoe UI italic in
     // 575757, which differs from the stored italic (Windows 7's).
     vista("vista/sm-search-hint", include_bytes!("../assets/vista/sm-search-hint.rgba")),
+    // The search view (2026-12-16, `core::vista_start::paint_search`): the result chosen by the keys,
+    // 7x74 premultiplied (Vista's aero.msstyles picture 565, Explorer::ListView part 1 state 3 and
+    // StartMenu::ListView part 1 state 5: Vista's own, not Windows 7's 601); cuts from the capture
+    // `vista-sm-search-typed` (opaque, over white): the box's clear cross 15x15 where the
+    // magnifier stood, and "See all results"' magnifier 16x16.
+    vista("vista/sm-search-selected-565-pm", include_bytes!("../assets/vista/sm-search-selected-565-pm.rgba")),
+    vista("vista/sm-search-clear", include_bytes!("../assets/vista/sm-search-clear.rgba")),
+    vista("vista/sm-search-more", include_bytes!("../assets/vista/sm-search-more.rgba")),
     // The bold words Vista drew in Segoe UI bold 9 pt with ClearType, which Bevel95 does not store as
     // letters: "All Programs" (71x12) and "Back" (28x9), each pixel's red, green and blue coverage
     // level (0..=6) as read off the captures' white, drawn over any background by the stored blend.
     vista("vista/sm-word-all-programs", include_bytes!("../assets/vista/sm-word-all-programs.bin")),
     vista("vista/sm-word-back", include_bytes!("../assets/vista/sm-word-back.bin")),
+    // Vista's dialogs (2026-12-16, `core::aero_controls` under the Vista dress; cut by
+    // `cut_vista_dialog_art`): Vista's own theme pictures where they differ from Windows 7's, as
+    // stored: the push button 22x138 (Button part 1, picture 515: 6 states of 23, margins 4) and the
+    // read-only drop-down 11x84 (Combobox part 5, 524: 4 states of 21, margins 5, 5, 4, 4), both
+    // premultiplied; the caption's close face 25x120 (Window part 18, 815: 8 states of 15, margins 2,
+    // 2, 7, 7; opaque). Everything else of Vista's dialogs is Windows 7's picture byte for byte
+    // (checked there).
+    vista("vista/dlg-push-515-pm", include_bytes!("../assets/vista/dlg-push-515-pm.rgba")),
+    vista("vista/dlg-combo-524-pm", include_bytes!("../assets/vista/dlg-combo-524-pm.rgba")),
+    vista("vista/dlg-close-815", include_bytes!("../assets/vista/dlg-close-815.rgba")),
+    // 411x77 (opaque): Shut Down Windows' banner ("Windows Vista Home Premium" on its blue band, the
+    // orange line under it), cut from the capture `vista-dlg-shutdown` at the client's top.
+    vista("vista/dlg-shutdown-banner", include_bytes!("../assets/vista/dlg-shutdown-banner.rgba")),
 ];

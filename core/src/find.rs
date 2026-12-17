@@ -415,6 +415,12 @@ pub struct FindWindow {
     shift: bool,
     /// Drawn in Windows 3.1's dress (the 3.1 style): `set_win31`.
     pub win31: bool,
+    /// Under the 7 and Vista styles (2026-12-16; the host sets it with their frame): the list as
+    /// Windows 7's own search results showed it, without column headers (no list header picture
+    /// exists in either theme's art; drawing 2000's raised header cells was another look's dress),
+    /// the list box's border and the light blue chosen row over its whole width; the status line
+    /// flat on the face.
+    pub plain_list: bool,
 }
 
 impl FindWindow {
@@ -466,9 +472,15 @@ impl FindWindow {
             copied: None,
             shift: false,
             win31: false,
+            plain_list: false,
         };
         w.refind();
         w
+    }
+
+    /// Rows start this far below the list's inside: under the header, or at once without it.
+    fn header_h(&self) -> i32 {
+        if self.plain_list { 0 } else { HEADER_H }
     }
 
     /// The field takes in text put into `text` from outside, the caret where it was put.
@@ -680,9 +692,9 @@ impl FindWindow {
         let edge = inside.x + self.name_width();
         let left = edge - crate::desktop_icons::DIVIDER_LEFT;
         let right = (edge + crate::desktop_icons::DIVIDER_RIGHT).min(inside.x + w - 1);
-        let mut parts = vec![(Part::Divider, Rect::new(left, inside.y, right - left + 1, HEADER_H))];
+        let mut parts = if self.plain_list { Vec::new() } else { vec![(Part::Divider, Rect::new(left, inside.y, right - left + 1, HEADER_H))] };
         for at in self.top..self.found.len().min(self.top + PAGE) {
-            let y = inside.y + HEADER_H + (at - self.top) as i32 * ROW_H;
+            let y = inside.y + self.header_h() + (at - self.top) as i32 * ROW_H;
             parts.push((Part::Row(at), Rect::new(inside.x, y, w, ROW_H)));
         }
         if let Some(scroll) = self.scroll() {
@@ -793,31 +805,45 @@ impl kit::Form for FindWindow {
         self.edit.scroll.set(edit.scroll.get());
         fb.blit(&field, inside.x, inside.y);
 
-        // The list: its sunken frame, the header's raised cells, the rows.
-        fb.frame(LIST, c.shadow, c.highlight);
-        fb.frame(LIST.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+        // The list: its sunken frame, the header's raised cells, the rows. Under 7 and Vista
+        // (`plain_list`): the list box's border, no header, the chosen row lit over its width.
+        let plain = self.plain_list && c.aero;
+        if plain {
+            crate::aero_controls::list_box(fb, LIST);
+        } else {
+            fb.frame(LIST, c.shadow, c.highlight);
+            fb.frame(LIST.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+        }
         let (inside, w) = (Self::inside(), self.rows_width());
         let name_w = self.name_width();
+        let head = self.header_h();
         let mut list = Framebuffer::new(w, inside.h, rgb(0xFFFFFF));
-        let cells = [Rect::new(0, 0, name_w, HEADER_H), Rect::new(name_w, 0, w - name_w, HEADER_H)];
-        for (cell, label) in cells.iter().zip(COLUMNS) {
-            list.fill(*cell, c.face);
-            dialog::raised(&mut list, *cell, c);
-            font.draw(&mut list, cell.x + CELL_PAD, (HEADER_H - font.height) / 2, &font.elide(label, cell.w - 2 * CELL_PAD), c.text);
+        if !self.plain_list {
+            let cells = [Rect::new(0, 0, name_w, HEADER_H), Rect::new(name_w, 0, w - name_w, HEADER_H)];
+            for (cell, label) in cells.iter().zip(COLUMNS) {
+                list.fill(*cell, c.face);
+                dialog::raised(&mut list, *cell, c);
+                font.draw(&mut list, cell.x + CELL_PAD, (HEADER_H - font.height) / 2, &font.elide(label, cell.w - 2 * CELL_PAD), c.text);
+            }
         }
         if !self.loaded && self.no_programs() {
-            font.draw(&mut list, 4, HEADER_H + 2, WAIT, c.shadow);
+            font.draw(&mut list, 4, head + 2, WAIT, c.shadow);
         }
         let text_y = (ROW_H - font.height) / 2;
         for (row, &i) in self.found.iter().enumerate().skip(self.top).take(PAGE) {
-            let (p, y) = (&self.programs[i], HEADER_H + (row - self.top) as i32 * ROW_H);
+            let (p, y) = (&self.programs[i], head + (row - self.top) as i32 * ROW_H);
+            let chosen = row == self.sel && !self.selection_lost;
+            if plain && chosen {
+                // (laid in the list's own picture: its master is noted at the list's place)
+                crate::luna_masters::within((inside.x, inside.y), None, || crate::aero_controls::selected_row(&mut list, Rect::new(0, y, w, ROW_H)));
+            }
             if let Some(Some(icon)) = &self.icons[i] {
                 crate::colors16::draw_picture(&mut list, theme, icon, ICON_X, y);
             }
             // The name, highlighted when selected (as a list's chosen label is).
             let name = font.elide(&p.name, name_w - NAME_X - CELL_PAD);
             let mut color = c.text;
-            if row == self.sel && !self.selection_lost {
+            if chosen && !plain {
                 list.fill(Rect::new(NAME_X - 2, y, font.measure(&name) + 4, ROW_H), c.menu_highlight);
                 color = c.menu_highlight_text;
             }
@@ -840,7 +866,10 @@ impl kit::Form for FindWindow {
 
         // The status bar: one sunken panel the whole width, below a row of the face.
         let panel = Rect::new(STATUS.x, STATUS.y + 2, STATUS.w, STATUS.h - 2);
-        fb.frame(panel, c.shadow, c.highlight);
+        // (under 7 and Vista flat on the face: no sunken panel, PROVISIONAL)
+        if !plain {
+            fb.frame(panel, c.shadow, c.highlight);
+        }
         let said = if self.loaded || !self.no_programs() { status(self.found.len()) } else { WAIT.to_string() };
         font.draw(fb, panel.x + 3, panel.y + (panel.h - font.height) / 2, &said, c.text);
     }

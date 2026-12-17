@@ -34,7 +34,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_BACK, VK_SHIFT, VK_UP,
+    VK_BACK, VK_DELETE, VK_END, VK_HOME, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, MA_NOACTIVATE,
@@ -61,6 +61,10 @@ const HOVER_TIMER: usize = 1;
 const SCROLL_TIMER: usize = 2;
 /// 7's Start menu cross-fades between the programs and All Programs (`Popup::fade`).
 const FADE_TIMER: usize = 3;
+/// 7's Start menu's search box: its caret blinks at Windows' rate (2026-12-16). The timer is the
+/// open 7 Start menu's window's only: set as it opens, gone with the window, and it stops itself
+/// at a tick that finds its window no longer the open 7 Start menu (`caret_tick`).
+const CARET_TIMER: usize = 4;
 /// A layered menu (XP's and 7's Start menus, brief 125) presents its picture again: posted to the
 /// menu's own window by `repaint` (Windows sends a layered window no WM_PAINT), so the picture
 /// shows the menu as it stands once the change being handled is complete. Private to the menu
@@ -107,8 +111,12 @@ pub enum Kind {
     /// Windows 7's Start menu (brief 114): entry i is `seven_start::item_at(menu, i)`; the
     /// often-used programs' targets, in the menu's order.
     SevenStart(Vec<String>),
-    /// Vista's power menu (its Start menu's arrow button): entry i is `seven_start::vista_power_at(i)`.
-    VistaPower,
+    /// Vista's power menu (its Start menu's arrow button): entry i is `seven_start::vista_power_at(i,
+    /// hibernate)`, `hibernate` as asked of Windows when the menu opened.
+    VistaPower(bool),
+    /// 7's Shut down options (the arrow beside Shut down): entry i is `seven_start::seven_power_at(i,
+    /// hibernate)`, `hibernate` as asked of Windows when the menu opened.
+    SevenPower(bool),
     /// A folder of the Programs or Favorites menus, by entry indices from that menu down.
     Folder(Tree, Vec<usize>),
     /// Your recently opened documents.
@@ -302,6 +310,20 @@ pub fn open(bar: HWND, x: i32, y: i32, clock: bool) {
     open_root(bar, Kind::BarMenu(clock, newer, seven), menu, MenuStyle::Popup, At::Point(x, y));
 }
 
+/// For live tests (`Bevel95.Bar.TestOpen` 10): the open bar menu's Bevel95 submenu opened as the
+/// pointer resting on its entry opens it. Nothing when no bar menu is open.
+pub fn test_open_own_submenu() {
+    let index = with_app(|app| {
+        let popup = app.menus.first()?;
+        let Kind::BarMenu(clock, newer, seven) = popup.kind else { return None };
+        (0..popup.menu.entries.len()).find(|&i| bar_menu::entry_in(app.era, clock, newer, seven, i) == Some(BarEntry::Bevel95))
+    })
+    .flatten();
+    if let Some(index) = index {
+        open_child(0, index, false);
+    }
+}
+
 /// Under the 7 style: opens the Start orb's (`orb`) or Show desktop's right-click menu for a click
 /// at screen point (x, y).
 pub fn open_seven_menu(bar: HWND, orb: bool, x: i32, y: i32) {
@@ -404,7 +426,7 @@ pub fn open_window_list(bar: HWND, index: usize) {
             .map(|w| MenuEntry::item(&escape_access_keys(&w.title), app.window_icon(w.id)))
             .collect();
         // Under the 7 style the list stands on the bar, centred over the slot (brief 120).
-        let at = match app.seven_menu_dpi().and(app.button_rect(index)) {
+        let at = match app.button_rect(index).filter(|_| app.seven_style()) {
             Some(slot) => At::SevenSlot(slot),
             None => {
                 let (x, y) = app.button_position(index)?;
@@ -604,11 +626,11 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
         open_root_from(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button), input);
         return;
     }
-    if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
-        // Windows 7's menu is laid out and drawn at the scale, in the screen's own pixels (brief
-        // 119): its room is the screen's rows above the button.
-        // Above 2 (2026-12-08) in the measured size's rows: the menu is enlarged by the factor.
-        let room = with_app(|app| app.seven_factor().old_fit(button.y - app.monitor.top)).unwrap_or(room);
+    if with_app(|app| app.seven_style()).unwrap_or(false) {
+        let dpi = bevel_core::seven::Dpi::P100;
+        // Windows 7's 100% menu, enlarged by the size: its room is the screen's rows above the
+        // button over the size.
+        let room = with_app(|app| app.scale.old_fit(button.y - app.monitor.top)).unwrap_or(room);
         let (kind, mut menu) = seven_start_menu(room, dpi);
         menu.show_keys = by_keyboard;
         open_root_from(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button), input);
@@ -678,10 +700,8 @@ fn seven_start_menu(room: i32, dpi: bevel_core::seven::Dpi) -> (Kind, Menu) {
         .collect();
     let mut menu = seven_start::menu(&start_menu::user_name(), &rows, room, dpi);
     menu.user_picture = crate::account_picture::get();
-    // Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
-    let (thick, aero) = with_app(|app| (app.seven_thick_lines, app.aero_glass())).unwrap_or_default();
+    let aero = with_app(|app| app.aero_glass()).unwrap_or_default();
     if let Some(shape) = &mut menu.seven {
-        shape.thick = thick;
         // Under Aero the tile stands above the menu, in its window: it goes when the room has no
         // rows for it.
         shape.aero = aero;
@@ -735,11 +755,10 @@ fn start_menu_shown(era: Era, opts: bevel_core::config::StartOptions, small: boo
 /// The scale a menu's window is enlarged by: none for Windows 7's Start menu (brief 119: laid out
 /// and drawn at the scale in the screen's own pixels), the size in force for every other menu (its
 /// cascades, the bar's menus: their look is enlarged as before).
-/// Under 7 above 2 (2026-12-08) Windows 7's menus are laid out at the measured size and enlarged by
-/// its factor (`App::seven_factor`; 1 up to 2).
-fn popup_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
+/// Under 7 Windows 7's menus are its 100% ones times the size (2026-12-15).
+fn popup_scale(app: &crate::bar::App, _style: MenuStyle) -> Scale {
     // (Vista's, 2026-12-09: their 100% picture enlarged whole, as its bar)
-    if is_seven(style) && !app.vista() { app.seven_factor() } else { app.scale }
+    app.scale
 }
 
 fn is_seven(style: MenuStyle) -> bool {
@@ -750,7 +769,17 @@ fn is_seven(style: MenuStyle) -> bool {
 /// Windows 7's menus above 2, whose pictures are drawn at the measured size and enlarged with the
 /// menu (2026-12-08), so 1.
 fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
+    // (7's Start menu drawn from its masters above size 1: its pictures at their final size)
+    if seven_sharp(app, style) {
+        return popup_scale(app, style);
+    }
     if is_seven(style) && !app.vista() { Scale::ONE } else { popup_scale(app, style) }
+}
+
+/// 7's Start menu above size 1 drawn sharp from its masters (2026-12-15, stage 3): the 7 style
+/// (never Vista), `seven_drawn = upscaled`, a size above 1.
+fn seven_sharp(app: &crate::bar::App, style: MenuStyle) -> bool {
+    style == MenuStyle::SevenStart && app.seven_upscaled_now() && popup_scale(app, style).quarters() > 4
 }
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
@@ -759,9 +788,10 @@ fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
 fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
     // Under the Vista style (2026-12-09) the same menus at 100% in Vista's pictures.
     let vista = with_app(|app| app.vista()).unwrap_or(false);
-    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten().or(vista.then_some(bevel_core::seven::Dpi::P100)) else {
+    if !(vista || with_app(|app| app.seven_style()).unwrap_or(false)) {
         return style;
-    };
+    }
+    let dpi = bevel_core::seven::Dpi::P100;
     menu.vista = vista;
     let seven = match (kind, style) {
         (Kind::Windows(_), _) => MenuStyle::SevenList,
@@ -888,12 +918,21 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, (layout, rect)
     };
     let start = matches!(kind, Kind::Start | Kind::XpStart(..) | Kind::SevenStart(..) | Kind::QuickList(_));
     let mut menu = menu;
+    // 7's Start menu (2026-12-16): its search box has the keyboard as it opens, the caret showing at
+    // its start and blinking while the menu is open (Windows 7).
+    let blinks = matches!(kind, Kind::SevenStart(..)) && bevel_core::seven_start::caret_blinks(&menu);
+    if blinks {
+        bevel_core::seven_start::set_caret(&mut menu, 0);
+    }
     let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
     let aero = menu_colors().and_then(|c| seven_glass(bar, hwnd, &menu, rect, c)).map(|(a, _)| a);
     let first_frame = FirstFrame { input, ..Default::default() };
     let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false, first_frame, aero, fade: None };
     with_app(|app| app.menus.push(popup));
+    if blinks {
+        arm_caret(hwnd);
+    }
     if layered {
         // A layered window shows nothing until it is given its picture.
         present(hwnd);
@@ -1048,8 +1087,16 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             // 7's All Programs: the classic Programs cascade beside it (PROVISIONAL).
             Kind::SevenStart(..) => match bevel_core::seven_start::item_at(&parent.menu, index)? {
                 bevel_core::seven_start::Item::AllPrograms => Want::Folder(Tree::Programs, Vec::new(), app.start_programs.clone()),
-                // Vista's arrow button: its power menu, in Vista's popup look (`seven_look`).
-                bevel_core::seven_start::Item::PowerMenu => Want::Ready(Kind::VistaPower, bevel_core::seven_start::vista_power_menu(), MenuStyle::Popup),
+                // The arrow button: Vista's power menu or 7's Shut down options, each in its own
+                // popup look (`seven_look`).
+                bevel_core::seven_start::Item::PowerMenu if parent.menu.seven.is_some_and(|s| s.vista) => {
+                    let hibernate = crate::dialogs::can_hibernate();
+                    Want::Ready(Kind::VistaPower(hibernate), bevel_core::seven_start::vista_power_menu(hibernate), MenuStyle::Popup)
+                }
+                bevel_core::seven_start::Item::PowerMenu => {
+                    let hibernate = crate::dialogs::can_hibernate();
+                    Want::Ready(Kind::SevenPower(hibernate), bevel_core::seven_start::seven_power_menu(hibernate), MenuStyle::Popup)
+                }
                 _ => return None,
             },
             Kind::Test(path) => {
@@ -1133,6 +1180,15 @@ fn seven_list_rows(tree: &Folder, open: &[Vec<usize>], era: Era, side: i32) -> V
     rows
 }
 
+/// The size the 7 and Vista Start menus' All Programs and search pictures are read at: 16, or where
+/// the menu is drawn sharp (7 or Vista above size 1, 2026-12-15) its 16 x 16 box times the size, the
+/// shell asked for the final size as for the program rows (`start_finals`); read off this thread by
+/// the store, the 16 x 16 shell picture standing in until then.
+fn list_side(app: &crate::bar::App) -> i32 {
+    let s = popup_scale(app, MenuStyle::SevenStart);
+    if (app.seven_upscaled_now() || app.vista_upscaled_now()) && s.quarters() > 4 { s.len(16) } else { 16 }
+}
+
 /// Changes Windows 7's Start menu at `level` by `change` (All Programs opened, a folder opened or
 /// closed, the rows scrolled, Back) and lays it out and paints it anew; its window keeps its size.
 fn seven_change(level: usize, change: impl FnOnce(&mut Menu)) {
@@ -1153,9 +1209,8 @@ fn seven_change(level: usize, change: impl FnOnce(&mut Menu)) {
 fn seven_open_all(level: usize, highlight_first: bool) {
     close_from(level + 1);
     let Some((tree, era, side)) = with_app(|app| {
-        let popup = app.menus.get(level)?;
-        let q = popup.menu.seven.map_or(4, |s| s.quarters);
-        Some((app.start_programs.clone(), app.era, 4 * q))
+        app.menus.get(level)?;
+        Some((app.start_programs.clone(), app.era, list_side(app)))
     })
     .flatten() else {
         return;
@@ -1193,25 +1248,108 @@ fn seven_back(level: usize) {
 
 /// The picture store read pictures (brief 125): an open XP or 7 Start menu shows those of its
 /// program rows that arrived, at their final size, painted again at once, without closing (before,
-/// it kept its enlarged stand-ins until it was opened again). Not while 7's All Programs is open in
-/// place (its rows have no final pictures).
+/// it kept its enlarged stand-ins until it was opened again). The program rows' pictures are asked
+/// at the scale the menu opened with (`finals_scale`); 7's All Programs open in place and its search
+/// results take theirs too, each row by what it stands for (its place in the Programs tree, a
+/// result's target), never by its row (an outside review of 2026-12-16: the refresh used another
+/// scale than the opening, so the 7 menu drawn exactly lost its 32-pixel pictures where no 64-pixel
+/// one existed, and All Programs and the search were never refreshed).
 pub fn pictures_arrived() {
-    let hwnd = with_app(|app| {
-        let scale = app.menus.first().map(|p| popup_scale(app, p.style))?;
-        let popup = app.menus.first_mut()?;
-        if !matches!(popup.kind, Kind::XpStart(..) | Kind::SevenStart(..)) || popup.menu.seven_list.is_some() {
+    enum Open {
+        Rows(Folder, Vec<Vec<usize>>, Era, i32),
+        Search(i32),
+        Finals,
+    }
+    let Some(open) = with_app(|app| {
+        let popup = app.menus.first()?;
+        if !matches!(popup.kind, Kind::XpStart(..) | Kind::SevenStart(..)) {
             return None;
         }
-        let Popup { kind, menu, layout, finals, hwnd, .. } = popup;
-        let now = start_finals(kind, menu, layout, scale);
-        let changed = *finals != now;
-        *finals = now;
-        changed.then_some(*hwnd)
+        Some(match (&popup.menu.seven_list, &popup.menu.seven_search) {
+            (Some(list), _) => Open::Rows(app.start_programs.clone(), list.open.clone(), app.era, list_side(app)),
+            (None, Some(_)) => Open::Search(list_side(app)),
+            (None, None) => Open::Finals,
+        })
     })
-    .flatten();
+    .flatten() else {
+        return;
+    };
+    let hwnd = match open {
+        Open::Finals => with_app(|app| {
+            let scale = app.menus.first().map(|p| finals_scale(app, p.style))?;
+            let Popup { kind, menu, layout, finals, hwnd, .. } = app.menus.first_mut()?;
+            if menu.seven_list.is_some() || menu.seven_search.is_some() {
+                return None;
+            }
+            let now = start_finals(kind, menu, layout, scale);
+            let changed = *finals != now;
+            *finals = now;
+            changed.then_some(*hwnd)
+        })
+        .flatten(),
+        Open::Rows(tree, open, era, side) => {
+            // (read off the menu: the store and the shell's stand-ins are asked outside `with_app`)
+            let rows = seven_list_rows(&tree, &open, era, side);
+            with_app(|app| {
+                let popup = app.menus.first_mut()?;
+                let list = popup.menu.seven_list.as_mut().filter(|l| l.open == open)?;
+                take_list_pictures(&mut list.rows, &rows).then_some(popup.hwnd)
+            })
+            .flatten()
+        }
+        Open::Search(side) => {
+            let targets: Vec<String> = with_app(|app| {
+                let search = app.menus.first()?.menu.seven_search.as_deref()?;
+                Some(search.groups.iter().flat_map(|g| g.hits.iter().map(|h| h.target.clone())).collect())
+            })
+            .flatten()
+            .unwrap_or_default();
+            let found: Vec<(String, bevel_core::fb::Icon)> = targets
+                .into_iter()
+                .filter(|t| !t.is_empty() && !is_media_player(t))
+                .filter_map(|t| crate::seven_store::picture_at(&t, side).map(|icon| (t, icon)))
+                .collect();
+            with_app(|app| {
+                let popup = app.menus.first_mut()?;
+                let search = popup.menu.seven_search.as_deref_mut()?;
+                take_search_pictures(search, &found).then_some(popup.hwnd)
+            })
+            .flatten()
+        }
+    };
     if let Some(hwnd) = hwnd {
         repaint(hwnd);
     }
+}
+
+/// All Programs' rows open now take the pictures of `new` (the same folders' rows read again), each
+/// only from the row that stands for the same thing (its place in the Programs tree and its name),
+/// and only a picture there is. Whether anything changed.
+fn take_list_pictures(rows: &mut [bevel_core::seven::menu::ListRow], new: &[bevel_core::seven::menu::ListRow]) -> bool {
+    let mut changed = false;
+    for row in rows.iter_mut() {
+        let same = new.iter().find(|n| n.path == row.path && n.item == row.item && n.name == row.name);
+        if let Some(icon) = same.and_then(|n| n.icon.as_ref()).filter(|&icon| row.icon.as_ref() != Some(icon)) {
+            row.icon = Some(icon.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The search's results take the pictures `found` (by target) that the store has read since; a
+/// result without its target's picture keeps what it shows. Whether anything changed.
+fn take_search_pictures(search: &mut bevel_core::seven::search::Search, found: &[(String, bevel_core::fb::Icon)]) -> bool {
+    let mut changed = false;
+    for hit in search.groups.iter_mut().flat_map(|g| g.hits.iter_mut()) {
+        if let Some((_, icon)) = found.iter().find(|(t, _)| *t == hit.target)
+            && hit.icon.as_ref() != Some(icon)
+        {
+            hit.icon = Some(icon.clone());
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// The large pictures the XP or 7 Start menu's program rows will want, asked for before the menu
@@ -1221,10 +1359,11 @@ pub fn pictures_arrived() {
 /// `seven_start_menu` take them.
 pub fn ask_start_pictures(pinned: &[String], often: &[String]) {
     use crate::seven_store::{self, Asker};
-    let Some((xp, scale, dpi)) = with_app(|app| (app.xp(), popup_scale(app, MenuStyle::XpStart), app.seven_menu_dpi())) else {
+    let Some((xp, scale, seven)) = with_app(|app| (app.xp(), popup_scale(app, MenuStyle::XpStart), app.seven_style())) else {
         return;
     };
-    let wanted: Vec<(String, i32)> = if let Some(dpi) = dpi {
+    let wanted: Vec<(String, i32)> = if seven {
+        let dpi = bevel_core::seven::Dpi::P100;
         // 7: the program rows' pictures at the menu's scale, and the default program's.
         let side = dpi.icon();
         std::iter::once(seven_store::DEFAULT_PROGRAM.to_string()).chain(often.iter().take(12).cloned()).map(|t| (t, side)).collect()
@@ -1244,8 +1383,7 @@ fn seven_toggle(level: usize, row: usize, open: Option<bool>) {
     let Some((tree, era, side, list, page)) = with_app(|app| {
         let popup = app.menus.get(level)?;
         let (list, page, _) = bevel_core::seven_start::list_scroll(&popup.menu)?;
-        let q = popup.menu.seven.map_or(4, |s| s.quarters);
-        Some((app.start_programs.clone(), app.era, 4 * q, list, page))
+        Some((app.start_programs.clone(), app.era, list_side(app), list, page))
     })
     .flatten() else {
         return;
@@ -1378,6 +1516,14 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         }
         let (layout, x, y) =
             start::place_cascade(app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen, parent_rect, entry_rect, in_columns);
+        // The Start menu's power menus (7's Shut down options, Vista's) open upward from the arrow:
+        // their foot one row below the arrow's (the Reference PCs: 7's menu 573..708 over its arrow
+        // 688..707, Vista's 394..563 over 541..562).
+        let y = if matches!(kind, Kind::SevenPower(_) | Kind::VistaPower(_)) {
+            (entry_rect.bottom() + scale.len(1) - scale.len(layout.height)).max(screen.y)
+        } else {
+            y
+        };
         (layout, x, y, scale)
     }) else {
         return;
@@ -1874,7 +2020,7 @@ fn choose(level: usize, index: usize) {
                 return;
             }
             // The search (2026-12-10): a result, a header or "See more results"; a click in the
-            // box only puts the caret there (Windows 7), so nothing happens.
+            // box keeps the menu open: its press put the caret there (`seven_box_press`).
             Some(bevel_core::seven_start::Item::Result(i)) => {
                 seven_search_choose(level, i);
                 return;
@@ -1890,14 +2036,25 @@ fn choose(level: usize, index: usize) {
             },
             None => return,
         },
-        // Vista's power menu: Lock, Switch User and Sleep at once; Restart, Shut Down and Log Off
-        // through their question (`dialogs::vista_power`).
-        Kind::VistaPower => {
-            let Some(choice) = bevel_core::seven_start::vista_power_at(index) else {
+        // Vista's power menu: Lock, Switch User, Sleep and Hibernate at once; Restart, Shut Down and
+        // Log Off through Windows Vista's Shut Down Windows with that choice chosen
+        // (`dialogs::vista_power`).
+        Kind::VistaPower(hibernate) => {
+            let Some(choice) = bevel_core::seven_start::vista_power_at(index, hibernate) else {
                 return;
             };
             close(false);
             crate::dialogs::vista_power(choice);
+            return;
+        }
+        // 7's Shut down options: Lock, Switch user, Sleep and Hibernate at once; Restart and Log off
+        // through Windows 7's Shut Down Windows with that choice chosen (`dialogs::seven_power`).
+        Kind::SevenPower(hibernate) => {
+            let Some(choice) = bevel_core::seven_start::seven_power_at(index, hibernate) else {
+                return;
+            };
+            close(false);
+            crate::dialogs::seven_power(choice);
             return;
         }
         Kind::Folder(tree, path) => {
@@ -2393,12 +2550,10 @@ fn vista_column_key(vk: u16, hover: Option<usize>) -> Option<usize> {
 
 // ---- Windows 7's Start menu search (`bevel_core::seven::search`, measured 2026-12-10) ----
 
-/// The longest text the 7 Start menu's box takes (PROVISIONAL: MAX_PATH's characters).
-const SEARCH_MOST_CHARS: usize = 259;
-
 /// Whether `level` is the open 7 Start menu (the root).
 fn seven_root(level: usize) -> bool {
-    level == 0 && with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::SevenStart(..)) && !p.menu.seven.is_some_and(|s| s.vista))).unwrap_or(false)
+    // (Vista's too since 2026-12-16: its box searches in the menu as 7's)
+    level == 0 && with_app(|app| app.menus.first().is_some_and(|p| matches!(p.kind, Kind::SevenStart(..)))).unwrap_or(false)
 }
 
 /// The text the 7 Start menu at `level` searches for (`None`: it is not searching).
@@ -2406,19 +2561,125 @@ fn seven_search_text(level: usize) -> Option<String> {
     with_app(|app| app.menus.get(level)?.menu.seven_search.as_ref().map(|s| s.text.clone())).flatten()
 }
 
-/// A character typed while the 7 Start menu is open goes into its search box (Windows 7: whatever
-/// has the keys in the menu). False when no 7 Start menu has the keys.
+/// A character typed while the 7 Start menu is open goes into its search box at the caret (Windows
+/// 7: the box has the keyboard however the menu is used; no character past
+/// `search::MOST_CHARS`). False when no 7 Start menu has the keys.
 fn seven_search_char(ch: char) -> bool {
     let Some(level) = deepest().filter(|&l| seven_root(l)) else {
         return false;
     };
-    let mut text = seven_search_text(level).unwrap_or_default();
-    // A search's text no longer than a path (the box shows its end).
-    if text.chars().count() < SEARCH_MOST_CHARS {
-        text.push(ch);
-        seven_search_set(level, text);
-    }
+    seven_search_edit(level, bevel_core::seven::search::Edit::Type(ch));
     true
+}
+
+/// A key's change to the 7 Start menu's search box at `level` (`search::edit`): the text changes (the
+/// search follows) or only the caret moves; either way the caret shows afresh where it now stands.
+fn seven_search_edit(level: usize, e: bevel_core::seven::search::Edit) {
+    let Some((text, at)) = with_app(|app| {
+        let menu = &app.menus.get(level)?.menu;
+        Some((bevel_core::seven_start::box_text(menu).to_string(), menu.seven_caret.at))
+    })
+    .flatten() else {
+        return;
+    };
+    let (new, at) = bevel_core::seven::search::edit(&text, at, e);
+    if new != text {
+        seven_search_set(level, new);
+    }
+    caret_to(level, at);
+}
+
+/// The caret of the 7 Start menu at `level` goes to character `at` and shows afresh (its blink
+/// starting over, as an edit box's does after a click or a key).
+fn caret_to(level: usize, at: usize) {
+    let hwnd = with_app(|app| {
+        let popup = app.menus.get_mut(level).filter(|p| matches!(p.kind, Kind::SevenStart(..)))?;
+        bevel_core::seven_start::set_caret(&mut popup.menu, at);
+        bevel_core::seven_start::caret_blinks(&popup.menu).then_some(popup.hwnd)
+    })
+    .flatten();
+    if let Some(hwnd) = hwnd {
+        arm_caret(hwnd);
+        repaint(hwnd);
+    }
+}
+
+/// The caret's blink starts (again) on the 7 Start menu's window `hwnd`: Windows' caret blink time,
+/// none when Windows' caret does not blink (the caret then stays shown).
+fn arm_caret(hwnd: HWND) {
+    // SAFETY: a plain query; a timer on our own window (set again: its count starts over).
+    unsafe {
+        let blink = windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime();
+        if blink != 0 && blink != u32::MAX {
+            SetTimer(hwnd, CARET_TIMER, blink, None);
+        } else {
+            KillTimer(hwnd, CARET_TIMER);
+        }
+    }
+}
+
+/// Whether the caret timer of window `hwnd` still has work: its window is the open root menu
+/// (`root`: the first open menu's window and menu) and that menu's caret blinks. Else the timer goes.
+fn caret_keeps_blinking(root: Option<(HWND, &Menu)>, hwnd: HWND) -> bool {
+    root.is_some_and(|(h, menu)| h == hwnd && bevel_core::seven_start::caret_blinks(menu))
+}
+
+/// The caret timer's tick: the caret shows or hides, or, its window no longer the open 7 Start menu
+/// (closed, vanished at a click, or never one), the timer stops.
+fn caret_tick(hwnd: HWND) {
+    let blinked = with_app(|app| {
+        let root = app.menus.first().map(|p| (p.hwnd, &p.menu));
+        if !caret_keeps_blinking(root, hwnd) {
+            return false;
+        }
+        bevel_core::seven_start::blink(&mut app.menus[0].menu);
+        true
+    })
+    .unwrap_or(false);
+    if blinked {
+        repaint(hwnd);
+    } else {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, CARET_TIMER) };
+    }
+}
+
+/// A press of the left button in the 7 Start menu's search box (Windows 7: the box keeps the
+/// keyboard and the menu stays open): the caret goes to the nearer edge of the character pressed on
+/// as the line is drawn in the window (an empty box: its start), and shows. True if it was there.
+fn seven_box_press(hwnd: HWND, x: i32, y: i32) -> bool {
+    let at = with_app(|app| {
+        let level = app.menus.iter().position(|p| p.hwnd == hwnd).filter(|&l| l == 0)?;
+        let popup = &app.menus[level];
+        if !matches!(popup.kind, Kind::SevenStart(..)) {
+            return None;
+        }
+        let (s, l) = (popup_scale(app, popup.style), &popup.layout);
+        if !bevel_core::seven_start::on_search_box(&popup.menu, s.old_in(x, l.width), s.old_in(y, l.height)) {
+            return None;
+        }
+        let sharp = seven_sharp(app, popup.style).then_some(if app.seven_smooth_letters { bevel_core::seven4::bar::Letters::Smooth } else { bevel_core::seven4::bar::Letters::Original });
+        Some((level, bevel_core::seven_start::caret_at(&popup.menu, x, s, sharp)))
+    })
+    .flatten();
+    let Some((level, at)) = at else {
+        return false;
+    };
+    close_from(level + 1);
+    caret_to(level, at);
+    true
+}
+
+/// Whether the pointer at (x, y) of the menu window `hwnd` is over the 7 Start menu's search box
+/// (its pointer is the text pointer, the I-beam, as over any edit box).
+fn on_seven_box(hwnd: HWND, x: i32, y: i32) -> bool {
+    with_app(|app| {
+        let popup = app.menus.iter().find(|p| p.hwnd == hwnd).filter(|p| matches!(p.kind, Kind::SevenStart(..)))?;
+        let (s, l) = (popup_scale(app, popup.style), &popup.layout);
+        Some(bevel_core::seven_start::on_search_box(&popup.menu, s.old_in(x, l.width), s.old_in(y, l.height)))
+    })
+    .flatten()
+    .unwrap_or(false)
 }
 
 /// The search's text becomes `text`. The first character makes the menu search (the whole menu
@@ -2453,8 +2714,7 @@ fn seven_search_set(level: usize, text: String) {
         let Kind::SevenStart(often) = &popup.kind else {
             return None;
         };
-        let q = popup.menu.seven.map_or(4, |s| s.quarters);
-        Some((app.start_programs.clone(), often.clone(), app.era, 4 * q, popup.hwnd))
+        Some((app.start_programs.clone(), often.clone(), app.era, list_side(app), popup.hwnd))
     })
     .flatten() else {
         return;
@@ -2503,31 +2763,42 @@ fn seven_search_files(hwnd: HWND, asked: u64) {
     });
 }
 
-/// The keys while the 7 Start menu searches (Windows 7 on the VM): Backspace takes a character
-/// back (the last one: the menu is itself again), Esc clears the text (a second Esc closes the
-/// menu, as ever), Up and Down go through the headers, results and "See more results" and back to
-/// the box, Enter opens the one chosen (else the first result), Left and Right stay in the box.
-/// True if the key was the search's.
+/// The keys while the 7 Start menu searches (Windows 7 on the VM): Backspace takes the character
+/// before the caret, Delete the one after it (the last one gone: the menu is itself again), Left,
+/// Right, Home and End move the caret in the box (2026-12-16), Esc clears the text (a second Esc,
+/// the box empty, closes the menu as ever: `search::escape`), Up and Down go through the headers,
+/// results and "See more results" and back to the box, Enter opens the one chosen (else the first
+/// result). At rest Backspace does nothing. True if the key was the search's.
 fn seven_search_key(level: usize, vk: u16) -> bool {
-    use bevel_core::seven::search;
+    use bevel_core::seven::search::{self, Edit, Escape};
     if !seven_root(level) {
         return false;
     }
     let Some(text) = seven_search_text(level) else {
         return vk == VK_BACK;
     };
+    // (the part chosen, if it is one of the results: the pointer over the box chooses the box's
+    // own entry, which is none of them)
+    let result = |menu: &Menu, l: &search::Layout| menu.hover.filter(|&h| h < l.spots.len());
     match vk {
-        VK_BACK => {
-            let mut text = text;
-            text.pop();
-            seven_search_set(level, text);
-        }
-        VK_ESCAPE => seven_search_set(level, String::new()),
+        VK_BACK => seven_search_edit(level, Edit::Back),
+        VK_DELETE => seven_search_edit(level, Edit::Delete),
+        VK_LEFT => seven_search_edit(level, Edit::Left),
+        VK_RIGHT => seven_search_edit(level, Edit::Right),
+        VK_HOME => seven_search_edit(level, Edit::Home),
+        VK_END => seven_search_edit(level, Edit::End),
+        VK_ESCAPE => match search::escape(&text) {
+            Escape::Clear => {
+                seven_search_set(level, String::new());
+                caret_to(level, 0);
+            }
+            Escape::Close => return false,
+        },
         VK_UP | VK_DOWN => {
             show_keys();
             seven_change(level, |menu| {
                 if let Some(l) = bevel_core::seven_start::search_layout(menu) {
-                    menu.hover = search::step(&l, menu.hover, vk == VK_DOWN);
+                    menu.hover = search::step(&l, result(menu, &l), vk == VK_DOWN);
                 }
                 if let Some(s) = menu.seven_search.as_mut() {
                     s.pointer = false;
@@ -2538,14 +2809,13 @@ fn seven_search_key(level: usize, vk: u16) -> bool {
             let at = with_app(|app| {
                 let menu = &app.menus.get(level)?.menu;
                 let l = bevel_core::seven_start::search_layout(menu)?;
-                menu.hover.or_else(|| search::first(&l)).or(l.spots.len().checked_sub(1))
+                result(menu, &l).or_else(|| search::first(&l)).or(l.spots.len().checked_sub(1))
             })
             .flatten();
             if let Some(i) = at {
                 seven_search_choose(level, i);
             }
         }
-        VK_LEFT | VK_RIGHT => {}
         _ => return false,
     }
     true
@@ -2595,6 +2865,9 @@ fn seven_search_choose(level: usize, i: usize) {
     crate::start_search::cancel();
     let target = match spot {
         Spot::More => crate::start_search::search_window(&search.text, None),
+        // Vista's "Search the Internet": the person's browser with the search Bevel95's Internet
+        // Explorer uses (`web::nav::search_address`).
+        Spot::Internet => bevel_core::web::nav::search_address(&search.text),
         Spot::Header(g) => crate::start_search::search_window(&search.text, Some(search.groups[g].kind)),
         Spot::Row(g, j) => {
             let (kind, hit) = (search.groups[g].kind, &search.groups[g].hits[j]);
@@ -2877,6 +3150,11 @@ fn seven_wheel(hwnd: HWND, delta: i16) {
 /// The menu's picture at its window's size, painted over `back` (what its see-through pixels show:
 /// none but XP's and 7's Start menus have any).
 fn render(app: &crate::bar::App, popup: &Popup, back: u32) -> Framebuffer {
+    if seven_popup_sharp(app, popup.style)
+        && let Some(big) = popup_from_masters(app, popup)
+    {
+        return big;
+    }
     let under = Framebuffer::new(popup.layout.width, popup.layout.height, back);
     let mut fb = under.clone();
     let scale = popup_scale(app, popup.style);
@@ -2899,6 +3177,61 @@ fn render(app: &crate::bar::App, popup: &Popup, back: u32) -> Framebuffer {
         }
     }
     big
+}
+
+/// Windows 7's popup menus and a stack's list above size 1 drawn sharp from their masters
+/// (2026-12-15, stage 4): the 7 style (never Vista), `seven_drawn = upscaled`, a size above 1.
+/// Vista's menus and group list since 2026-12-15 (`vista_drawn = upscaled`), from Vista's own masters.
+fn seven_popup_sharp(app: &crate::bar::App, style: MenuStyle) -> bool {
+    let sharp = if app.vista() { app.vista_upscaled_now() } else { app.seven_upscaled_now() };
+    matches!(style, MenuStyle::SevenPopup | MenuStyle::SevenList) && sharp && popup_scale(app, style).quarters() > 4
+}
+
+/// A popup menu or a stack's list drawn from the masters (`seven4::popup`): its 1x painting runs as
+/// always and what it was given is drawn anew at the size, the list's windows' pictures at their
+/// final size where the bar has them large. None: nothing was recorded (the exact way stands in).
+fn popup_from_masters(app: &crate::bar::App, popup: &Popup) -> Option<Framebuffer> {
+    use bevel_core::seven4::{bar::Letters, popup as hd};
+    let scale = popup_scale(app, popup.style);
+    let mut fb = Framebuffer::new(popup.layout.width, popup.layout.height, 0);
+    let ((), rec) = hd::record(|| paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout));
+    let rec = rec?;
+    let bigs: Vec<Option<bevel_core::fb::Icon>> = match (&popup.kind, &rec) {
+        (Kind::Windows(ids), hd::Recorded::List { dpi, .. }) => {
+            let side = scale.len(bevel_core::seven::popup::ListGeo::of(*dpi).icon);
+            // A window without a large picture of its own: its program's at the size, only where
+            // the program file's small picture is the window's own pixel for pixel
+            // (`bevel_core::larger`, 2026-12-15; the bar asks the store for those sizes).
+            let open = |id: u64| app.windows.iter().any(|w| w.id == id);
+            list_pictures(ids, popup.menu.entries.len(), open, |id, k| {
+                app.window_icon_at(id, side).or_else(|| {
+                    let small = popup.menu.entries[k].icon.as_ref()?;
+                    let key = &app.groups.iter().find(|g| g.windows.contains(&id))?.key;
+                    let at = |n: i32| crate::seven_store::picture_at(key, n);
+                    bevel_core::larger::proven_larger(small, at(small.width).as_ref(), at(side).as_ref(), side)
+                })
+            })
+        }
+        _ => Vec::new(),
+    };
+    let letters = if app.vista() {
+        app.vista_letters()
+    } else if app.seven_smooth_letters {
+        Letters::Smooth
+    } else {
+        Letters::Original
+    };
+    let (big, _) = hd::upscale(&rec, scale, letters, &bigs);
+    let (w, h) = (scale.len(popup.layout.width), scale.len(popup.layout.height));
+    ((big.width, big.height) == (w, h)).then_some(big)
+}
+
+/// A stack's list's larger pictures, one per entry, paired by the list's OWN ids (built with its
+/// entries when it opened, one id per entry, as a click goes by them): a window closed while the
+/// list is open keeps its row and simply has no larger picture (`picture` is not asked for it), so
+/// no other row's picture moves up into its place (the review of 2026-12-16).
+fn list_pictures<T>(ids: &[u64], entries: usize, open: impl Fn(u64) -> bool, mut picture: impl FnMut(u64, usize) -> Option<T>) -> Vec<Option<T>> {
+    ids.iter().take(entries).enumerate().map(|(k, &id)| if open(id) { picture(id, k) } else { None }).collect()
 }
 
 fn paint_menu(hwnd: HWND) {
@@ -3004,6 +3337,16 @@ fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuff
     let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
     app.menus[i].pending = false;
     let scale = popup_scale(app, app.menus[i].style);
+    if seven_sharp(app, app.menus[i].style)
+        && let Some(picture) = drawn_from_masters(app, i, scale)
+    {
+        return Some(picture);
+    }
+    if vista_sharp(app, app.menus[i].style)
+        && let Some(picture) = vista_drawn_from_masters(app, i, scale)
+    {
+        return Some(picture);
+    }
     if app.menus[i].aero.is_some() && scale.quarters() != 4 {
         return enlarged_on_glass(app, i, scale);
     }
@@ -3026,6 +3369,80 @@ fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuff
     let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);
     exact.blit(&black, 0, 0);
     Some((popup.rect, exact, Vec::new()))
+}
+
+/// 7's Start menu above size 1 drawn from its masters (2026-12-15, stage 3; Aero and Basic): its
+/// 1x painting runs as always and what it was given is drawn anew at the size
+/// (`seven4::menu::upscale`), on its glass under Aero (the glass read at the 1x pixels as for the
+/// enlarged menu, enlarged smoothly there), the program pictures at their final size, the letters
+/// by `seven_letters`. None: nothing was recorded (the exact way stands in).
+fn drawn_from_masters(app: &mut crate::bar::App, i: usize, scale: Scale) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    use bevel_core::seven4::{bar::Letters, menu};
+    let began = bevel_winkit::perf::enabled().then(std::time::Instant::now);
+    let letters = if app.seven_smooth_letters { Letters::Smooth } else { Letters::Original };
+    let popup = &app.menus[i];
+    let mut fb = Framebuffer::new(popup.layout.width, popup.layout.height, 0);
+    let ((), rec) = menu::record(|| paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout));
+    let rec = rec?;
+    let glass = popup.aero.as_ref().map(|(g, m)| menu::OnGlass { glass: g, at: (popup.rect.x - m.x, popup.rect.y - m.y), screen: (m.w, m.h) });
+    let (picture, shares) = menu::upscale(&rec, scale, letters, (popup.layout.width, popup.layout.height), &popup.finals, glass);
+    if let Some(began) = began {
+        let draw_ms = began.elapsed().as_millis();
+        let quarters = scale.quarters();
+        log(&format!("timings: 7's Start menu drawn from its masters in {draw_ms} ms (size {quarters} quarters)"));
+    }
+    let rect = popup.rect;
+    app.menus[i].coverage = shares.clone();
+    if (picture.width, picture.height) == (rect.w, rect.h) {
+        return Some((rect, picture, shares));
+    }
+    // (the window's own size, as `layered::present` takes nothing else)
+    let mut exact = Framebuffer::new(rect.w, rect.h, 0xFF00_0000);
+    exact.blit(&picture, 0, 0);
+    let fit = (0..rect.h).flat_map(|y| (0..rect.w).map(move |x| (x, y))).map(|(x, y)| {
+        if x < picture.width && y < picture.height { shares[(y * picture.width + x) as usize] } else { 0 }
+    });
+    let fit: Vec<u8> = fit.collect();
+    app.menus[i].coverage = fit.clone();
+    Some((rect, exact, fit))
+}
+
+/// Vista's Start menu above size 1 drawn sharp from its masters (2026-12-15): the Vista style,
+/// `vista_drawn = upscaled`, a size above 1.
+fn vista_sharp(app: &crate::bar::App, style: MenuStyle) -> bool {
+    style == MenuStyle::SevenStart && app.vista_upscaled_now() && popup_scale(app, style).quarters() > 4
+}
+
+/// Vista's Start menu drawn from its masters (`vista4::menu`): its 1x painting runs as always and
+/// what it was given is drawn anew at the size, the program pictures at their final size, the
+/// letters by `vista_letters`; its top corners' fractional coverage the window's shares. None:
+/// nothing was recorded (the exact way stands in).
+fn vista_drawn_from_masters(app: &mut crate::bar::App, i: usize, scale: Scale) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    use bevel_core::vista4::menu;
+    let popup = &app.menus[i];
+    // While it searches (2026-12-16) the exact way stands in: the search view has no masters of its
+    // own yet (the 100% picture enlarged, Vista's own pixels).
+    if popup.menu.seven_search.is_some() {
+        return None;
+    }
+    let mut fb = Framebuffer::new(popup.layout.width, popup.layout.height, 0);
+    let ((), rec) = menu::record(|| paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout));
+    let rec = rec?;
+    let (picture, shares) = menu::upscale(&rec, scale, app.vista_letters(), (popup.layout.width, popup.layout.height), &popup.finals);
+    let rect = popup.rect;
+    let (picture, shares) = if (picture.width, picture.height) == (rect.w, rect.h) {
+        (picture, shares)
+    } else {
+        // (the window's own size, as `layered::present` takes nothing else)
+        let mut exact = Framebuffer::new(rect.w, rect.h, 0xFF00_0000);
+        exact.blit(&picture, 0, 0);
+        let fit = (0..rect.h).flat_map(|y| (0..rect.w).map(move |x| (x, y))).map(|(x, y)| {
+            if x < picture.width && y < picture.height { shares[(y * picture.width + x) as usize] } else { 0 }
+        });
+        (exact, fit.collect())
+    };
+    app.menus[i].coverage = shares.clone();
+    Some((rect, picture, shares))
 }
 
 /// 7's Start menu on glass above size 2 (2026-12-12): drawn at its 1x pixels (its pictures at the
@@ -3117,8 +3534,12 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let on = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) != 0
                     && windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut at) != 0
-            } && on_account_picture(hwnd, at.x, at.y);
-            if on && bevel_winkit::pointer::show(bevel_core::kit::Pointer::Hand) {
+            };
+            if on && on_account_picture(hwnd, at.x, at.y) && bevel_winkit::pointer::show(bevel_core::kit::Pointer::Hand) {
+                return 1;
+            }
+            // 7's search box: the text pointer (the I-beam), as over any edit box (2026-12-16).
+            if on && on_seven_box(hwnd, at.x, at.y) && bevel_winkit::pointer::show(bevel_core::kit::Pointer::Text) {
                 return 1;
             }
         }
@@ -3132,10 +3553,13 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             mouse_move(hwnd, x, y);
             return 0;
         }
-        // Windows 7's All Programs (brief 120): its scroll bar and the wheel.
+        // Windows 7's search box (2026-12-16: a press places the caret); All Programs (brief 120):
+        // its scroll bar and the wheel.
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            seven_scroll_press(hwnd, x, y);
+            if !seven_box_press(hwnd, x, y) {
+                seven_scroll_press(hwnd, x, y);
+            }
             return 0;
         }
         WM_MOUSEWHEEL => {
@@ -3170,6 +3594,10 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_TIMER if wparam == SCROLL_TIMER => {
             scroll_step(hwnd);
+            return 0;
+        }
+        WM_TIMER if wparam == CARET_TIMER => {
+            caret_tick(hwnd);
             return 0;
         }
         WM_LBUTTONUP => {
@@ -3210,11 +3638,8 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control()) {
-                // Vista's Start menu: typing goes to its search box (Quick Search); 7's searches
-                // in the menu itself.
-                if vista_root_deepest() {
-                    crate::bar::open_find_typed(ch);
-                } else if !seven_search_char(ch) {
+                // 7's and (since 2026-12-16) Vista's Start menus search in the menu itself.
+                if !seven_search_char(ch) {
                     access_key(ch);
                 }
             }
@@ -3235,6 +3660,70 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The idle rule of the search box's caret (2026-12-16): its timer keeps going only on the open
+    /// 7 or Vista Start menu's own window. Closed (no menu open), another menu's window in front of it
+    /// at the root, or any other menu: the tick stops the timer (and a closed menu's window,
+    /// destroyed, takes its timer with it).
+    #[test]
+    fn the_caret_blinks_only_while_sevens_start_menu_is_open() {
+        let (mine, other) = (1usize as HWND, 2usize as HWND);
+        let seven = bevel_core::seven_start::menu("User", &[], 900, bevel_core::seven::Dpi::P100);
+        let vista = bevel_core::seven_start::vista_menu("User", &[], 900, false);
+        assert!(caret_keeps_blinking(Some((mine, &seven)), mine), "open: it blinks");
+        assert!(!caret_keeps_blinking(None, mine), "closed: the timer stops");
+        assert!(!caret_keeps_blinking(Some((other, &seven)), mine), "another Start menu opened since");
+        // (since 2026-12-16 Vista's box searches in the menu and has its caret)
+        assert!(caret_keeps_blinking(Some((mine, &vista)), mine), "Vista's box blinks too");
+        assert!(!caret_keeps_blinking(Some((mine, &Menu::default())), mine), "no Start menu of 7");
+    }
+
+    /// An outside review of 2026-12-16, point 13: pictures that arrive while 7's All Programs is
+    /// open go to the rows that stand for the same programs (by their place in the tree), even when
+    /// the rows read again come in another order, and a row read again without a picture takes none
+    /// away; the search's results take theirs by target. And the refresh asks the program rows'
+    /// pictures at the scale the menu opened with (`finals_scale`), never the window's.
+    #[test]
+    fn arriving_pictures_go_to_the_rows_that_stand_for_them() {
+        use bevel_core::fb::Icon;
+        use bevel_core::seven::menu::ListRow;
+        let pic = |c: u32| Icon { width: 2, height: 2, pixels: vec![c; 4] };
+        let row = |name: &str, path: Vec<usize>, item: Option<usize>, icon: Option<Icon>| ListRow { name: name.into(), icon, depth: 0, folder: item.is_none(), path, item };
+        let mut open = vec![row("Accessories", vec![0], None, Some(pic(1))), row("Notepad", vec![0], Some(0), Some(pic(2))), row("Paint", vec![0], Some(1), None)];
+        // Read again in another order: Paint's picture now there, Notepad's larger one, the folder without.
+        let again = vec![row("Paint", vec![0], Some(1), Some(pic(5))), row("Notepad", vec![0], Some(0), Some(pic(6))), row("Accessories", vec![0], None, None)];
+        assert!(take_list_pictures(&mut open, &again));
+        assert_eq!(open.iter().map(|r| r.icon.as_ref().map(|i| i.pixels[0])).collect::<Vec<_>>(), [Some(1), Some(6), Some(5)]);
+        assert!(!take_list_pictures(&mut open, &again), "nothing new: nothing changed");
+
+        use bevel_core::seven::search::{Group, Hit, Kind, Search};
+        let hit = |name: &str, target: &str| Hit { name: name.into(), icon: None, target: target.into() };
+        let mut search = Search { groups: vec![Group { kind: Kind::Programs, total: 2, hits: vec![hit("A", "a.exe"), hit("B", "b.exe")] }], ..Search::default() };
+        assert!(take_search_pictures(&mut search, &[("b.exe".into(), pic(9))]));
+        assert_eq!(search.groups[0].hits.iter().map(|h| h.icon.as_ref().map(|i| i.pixels[0])).collect::<Vec<_>>(), [None, Some(9)]);
+
+        let source = include_str!("popup.rs");
+        let body = source.split("pub fn pictures_arrived() {").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(body.contains("finals_scale(app, p.style)") && !body.contains("popup_scale("), "the opening's scale");
+    }
+
+    /// A stack's list of A, B, C with B closed while it is open: A's and C's rows keep their own
+    /// pictures (C's never shows on B's row), B's row has none, and B is never asked for one.
+    #[test]
+    fn a_closed_window_keeps_its_row_in_the_lists_pictures() {
+        let (a, b, c) = (11u64, 22u64, 33u64);
+        let mut asked = Vec::new();
+        let pictures = list_pictures(&[a, b, c], 3, |id| id != b, |id, k| {
+            asked.push((id, k));
+            Some(id)
+        });
+        assert_eq!(pictures, vec![Some(a), None, Some(c)]);
+        assert_eq!(asked, vec![(a, 0), (c, 2)]);
+        // Every window open: one picture per row, in the rows' order.
+        assert_eq!(list_pictures(&[a, b, c], 3, |_| true, |id, _| Some(id)), vec![Some(a), Some(b), Some(c)]);
+        // Never more pictures than rows.
+        assert_eq!(list_pictures(&[a, b, c], 2, |_| true, |id, _| Some(id)).len(), 2);
+    }
 
     #[test]
     fn start_open_needs_both_paint_and_show_in_either_order_and_counts_once() {

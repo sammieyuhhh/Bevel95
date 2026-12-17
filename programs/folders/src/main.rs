@@ -4599,7 +4599,7 @@ fn open_target_from(t: Target, here: Option<(usize, usize)>, asked: (bevel_core:
 /// Where the confirm questions go: the program's look, above the folder window.
 fn confirm_place(hwnd: HWND) -> Option<ConfirmPlace> {
     let (era, look) = the_look()?;
-    Some(ConfirmPlace { look, era, kind: Kind::Owned { owner: hwnd }, work: work_area(Some(hwnd)) })
+    Some(ConfirmPlace::plain(look, era, Kind::Owned { owner: hwnd }, work_area(Some(hwnd))))
 }
 
 /// Every Properties of the folder windows and their tree comes here (the one way in:

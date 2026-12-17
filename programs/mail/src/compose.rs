@@ -197,7 +197,7 @@ fn place_of(hwnd: HWND) -> Option<Place> {
         let mut r = RECT::default();
         // SAFETY: our own window and a local rectangle.
         unsafe { GetWindowRect(hwnd, &mut r) };
-        Some(Place { look, era, kind: Kind::Dialog { owner: hwnd }, work: crate::work_area(&r) })
+        Some(Place::plain(look, era, Kind::Dialog { owner: hwnd }, crate::work_area(&r)))
     })
 }
 
