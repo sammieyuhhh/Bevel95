@@ -177,12 +177,31 @@ fn tray(width: i32, icons: usize, system: usize, clock: &str, widest: &str, arro
     (layout::TrayWell { well: Rect::new(x, 0, w, H), tray, clock, number: None }, arrow)
 }
 
+/// The task buttons after the band's last button when the band is wider than Vista's own (four
+/// icons end at 154, the task buttons start at 160: PROVISIONAL, no capture of a wider band).
+pub const QUICK_AFTER: i32 = 6;
+
+/// What the task area keeps when Quick Launch grows: one task button at its full width and the
+/// page arrows (`quick_launch::max_width`'s rule, as on the classic and XP bars).
+pub fn task_room() -> i32 {
+    let t = &WINVISTA.task;
+    t.width + t.spacing + t.scroll_w
+}
+
 /// Quick Launch's band on Vista's bar: its buttons from `QUICK_X`, the task buttons from
-/// `TASKS_X` (Vista's locked band keeps its width); the icons that do not fit before the chevron go
-/// to its list ("»"), as on Windows 2000's and XP's bands.
+/// `TASKS_X` while its icons fit there (Vista's own band: room for three icons and the chevron,
+/// four without it). With more icons the band grows to show every one of them (decided on
+/// 2026-12-17, after a person found their pinned programs behind the chevron: Vista
+/// itself showed three by default and only an unlocked band could be dragged wider; Bevel95's bar
+/// is always locked, so there was no way to see more). It grows only up to where the task area
+/// keeps one task button at its full width and the page arrows (`task_room`); only past that do
+/// the icons that do not fit go to the chevron's list ("»"), as on Windows 2000's and XP's bands.
+/// A width kept in quick-launch.txt (the classic looks' drag) is not Vista's: never read here.
 pub fn quick_layout(tasks_right: i32, shape: &Shape) -> QuickLayout {
     let n = shape.icons;
-    let tasks_left = TASKS_X.min(tasks_right).max(START_W);
+    let all = QUICK_X + n as i32 * QUICK_W + QUICK_AFTER;
+    let limit = (tasks_right - task_room()).max(TASKS_X);
+    let tasks_left = all.max(TASKS_X).min(limit).min(tasks_right).max(START_W);
     let room = tasks_left - QUICK_X;
     let at = |i: usize| Rect::new(QUICK_X + i as i32 * QUICK_W, 0, QUICK_W, H);
     let (shown, chevron) = if n as i32 * QUICK_W <= room {
@@ -549,14 +568,86 @@ mod tests {
         });
     }
 
-    /// Thirteen icons on Quick Launch: three shown, the chevron 141..157, the rest in its list.
+    /// Thirteen icons on Quick Launch where the bar has room (the Reference PC's 800 wide bar, the
+    /// task area to 631): every icon shows, the band as wide as its icons, no chevron. On a bar
+    /// with no room to give (the task area to 300) Vista's own band: three shown, the chevron
+    /// 141..157, the rest in its list.
     #[test]
-    fn many_quick_launch_icons_get_the_chevron() {
+    fn many_quick_launch_icons_show_while_there_is_room() {
         let q = quick_layout(631, &Shape::all(13));
+        assert_eq!((q.buttons.len(), q.chevron, q.hidden.len()), (13, None, 0));
+        assert_eq!(q.rect.right(), QUICK_X + 13 * QUICK_W + QUICK_AFTER);
+        let q = quick_layout(300, &Shape::all(13));
         assert_eq!(q.buttons.len(), 3);
         assert_eq!(q.chevron, Some(Rect::new(141, 0, 17, 30)));
         assert_eq!(q.hidden, (3..13).collect::<Vec<_>>());
         assert_eq!(q.rect.right(), 160);
+    }
+
+    /// The band grows with its icons from Vista's own width (four fit before 160), never keeps a
+    /// narrower width while there is room (a width kept from a classic look's drag is not read),
+    /// and stops where the task area keeps one full button and the page arrows; past that the
+    /// chevron lists exactly the icons left out, and every icon is either shown or listed.
+    #[test]
+    fn the_band_grows_with_its_icons_up_to_the_task_areas_room() {
+        for n in 0..=4 {
+            let q = quick_layout(631, &Shape::all(n));
+            assert_eq!((q.rect.right(), q.buttons.len(), q.chevron), (TASKS_X, n, None), "{n}");
+        }
+        for n in 5..=17 {
+            let q = quick_layout(631, &Shape::all(n));
+            assert_eq!((q.buttons.len(), q.chevron), (n, None), "{n} icons on the 800 bar");
+            // A width kept in quick-launch.txt changes nothing under Vista.
+            assert_eq!(quick_layout(631, &Shape { icons: n, width: Some(40), ..Shape::default() }), q);
+        }
+        // The arrival of icons while the bar runs: each paint lays out the count it has.
+        let (few, more) = (quick_layout(631, &Shape::all(5)), quick_layout(631, &Shape::all(9)));
+        assert!(more.rect.right() > few.rect.right() && more.buttons.len() == 9);
+        for tasks_right in [140, 200, 330, 400, 500, 631, 900, 1700] {
+            for n in [0, 1, 3, 4, 5, 8, 12, 15, 40] {
+                let q = quick_layout(tasks_right, &Shape::all(n));
+                let shown = q.buttons.len();
+                // Locked, as Vista ships and as Bevel95's bar always is: no grip to drag.
+                assert_eq!((q.grip_zone().w, q.min_width, q.max_width), (0, q.width, q.width));
+                assert_eq!(shown + q.hidden.len(), n, "every icon shown or listed");
+                assert_eq!(q.hidden, (shown..n).collect::<Vec<_>>());
+                assert_eq!(q.chevron.is_some(), shown < n);
+                if let Some(c) = q.chevron {
+                    assert!(q.buttons.last().is_none_or(|b| b.right() <= c.x), "{tasks_right} {n}");
+                }
+                assert!(q.rect.right() <= tasks_right.max(START_W));
+                // Wider than Vista's own band only while the task area keeps its room.
+                if q.rect.right() > TASKS_X {
+                    assert!(tasks_right - q.rect.right() >= task_room(), "{tasks_right} {n}");
+                }
+                // Icons go behind the chevron only when the band could not grow further.
+                if q.chevron.is_some() && tasks_right - task_room() > TASKS_X {
+                    assert_eq!(q.rect.right(), tasks_right - task_room(), "{tasks_right} {n}");
+                }
+            }
+        }
+    }
+
+    /// The report of 2026-12-17 (a person copied their pinned programs into the Quick Launch folder
+    /// under the Vista look and found them behind the chevron): twelve shortcuts and the two
+    /// built-in icons on a bar with six notification icons behind the arrow, the clock and four
+    /// windows, on 1366 x 768 and 1920 x 1080 screens at sizes 1, 1.5 and 2 (the 1x bar the screen
+    /// over the size). Every icon shows wherever the task area keeps its room; only 1366 at 2
+    /// (683 1x columns) has too little, and there the chevron lists the rest.
+    #[test]
+    fn twelve_shortcuts_on_the_screens_people_have() {
+        fonts_and(|fonts| {
+            let icons = 2 + 12;
+            let state = Bar { xp_arrow: Some(false), system_icons: 2, ..with_quick(bar(4, 6), icons) };
+            for (screen, quarters, shown) in [(1366, 4, icons), (1366, 6, icons), (1366, 8, 9), (1920, 4, icons), (1920, 6, icons), (1920, 8, icons)] {
+                let width = screen * 4 / quarters;
+                let l = bar_layout(fonts, width, &state);
+                let q = l.quick.as_ref().unwrap();
+                assert_eq!((q.buttons.len(), q.chevron.is_some()), (shown, shown < icons), "{screen} at {quarters} quarters");
+                assert!(l.tasks.iter().all(|r| r.w >= WINVISTA.task.min_width), "the windows keep their buttons");
+                assert!(l.tasks[0].x >= q.rect.right());
+            }
+        });
     }
 
     /// The states: a held button shows pressed, in front or not.

@@ -14,9 +14,7 @@
 //! - live at the final size: the coloured light under the pointer, progress, flashing, the launch
 //!   feedback;
 //! - the notification icons at their final size from the program's own picture, and the letters
-//!   (`Letters`): Windows 7's own Segoe UI at the final pixel size where a sheet is stored (15, 18,
-//!   21, 24 px for sizes 1.25 to 2), above that the 24 px sheet enlarged smoothly by what is left, or
-//!   the 100% letters enlarged.
+//!   (`Letters`): Windows 7's own Segoe UI at every quarter (12..48 px) or the 100% letters enlarged.
 //!
 //! Windows 7 Basic (2026-12-15, its delivery's composition) is drawn the same way without glass: its
 //! opaque body A7C0DC under the same masters, Show desktop over the end zone, the hidden-icons arrow
@@ -500,10 +498,7 @@ pub fn letters_for(scale: Scale, letters: Letters) -> (&'static Font, f64) {
     let q = scale.quarters();
     match letters {
         Letters::Original => (crate::text::segoe(12, false), f64::from(q) / 4.0),
-        // Segoe UI 9 pt is 3 px a quarter: 15, 18, 21, 24 at 1.25..2 are stored; above 2 the 24 px
-        // sheet, enlarged by what is left (PROVISIONAL until those sizes are captured).
-        Letters::Smooth if 3 * q <= 24 => (crate::text::segoe(3 * q, false), 1.0),
-        Letters::Smooth => (crate::text::segoe(24, false), f64::from(3 * q) / 24.0),
+        Letters::Smooth => crate::text::segoe_at(scale, 12, |px| crate::text::segoe(px, false)),
     }
 }
 
@@ -1061,10 +1056,12 @@ mod tests {
 
     #[test]
     fn letters_follow_the_choice() {
-        let (f15, k) = letters_for(Scale::from_quarters(5), Letters::Smooth);
-        assert_eq!((f15.height, k), (crate::text::segoe(15, false).height, 1.0));
-        assert_eq!(letters_for(Scale::from_quarters(16), Letters::Smooth).1, 2.0, "48 px: the 24 px sheet doubled");
-        assert_eq!(letters_for(Scale::from_quarters(9), Letters::Smooth).1, 27.0 / 24.0);
-        assert_eq!(letters_for(Scale::from_quarters(8), Letters::Original).1, 2.0);
+        for q in 4..=16 {
+            let scale = Scale::from_quarters(q);
+            let (font, k) = letters_for(scale, Letters::Smooth);
+            assert_eq!((font.em_pixels(), k), (3 * q, 1.0));
+            let (font, k) = letters_for(scale, Letters::Original);
+            assert_eq!((font.em_pixels(), k), (12, f64::from(q) / 4.0));
+        }
     }
 }

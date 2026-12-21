@@ -60,6 +60,7 @@ use crate::log::{log, log_win32};
 use crate::perf::{self, Metric};
 use crate::util::{point, take_focus, wide};
 
+use crate::blink;
 mod paint;
 #[cfg(test)]
 mod paint_tests;
@@ -114,6 +115,12 @@ pub trait Hosted: Sized + 'static {
     fn timer(&mut self, _id: usize) -> bool {
         false
     }
+    /// Whether timer `id` brings nothing but a new glass for the window's frame (the screen behind it
+    /// read again: `frame_glass`'s read, the folder window's). While a layered window moves, such a
+    /// change remakes only the frame's glass (`kit_corners::Band`), never the whole picture.
+    fn glass_timer(_id: usize) -> bool {
+        false
+    }
     /// The window was made and is about to be shown for the first time (its picture can be had:
     /// `picture`).
     fn created(_hwnd: HWND) {}
@@ -133,6 +140,8 @@ pub trait Hosted: Sized + 'static {
     /// A move/resize finished or the available desktop changed. The host is released
     /// before this callback, so a window can fit its contents to its new work area.
     fn placement_changed(_hwnd: HWND) {}
+    /// A live move. Only queue cheap, coalesced work here. The final placement is separate.
+    fn moving(_hwnd: HWND) {}
     /// Smallest size Windows lets the user drag a resizable program to, in logical pixels.
     fn minimum_size(&self) -> (i32, i32) {
         (120, 60)
@@ -167,6 +176,10 @@ impl Look {
 pub enum Kind {
     /// One of the bar's own windows: above every window, no taskbar button.
     Tool,
+    /// As `Tool`, owned by `owner` (a full-screen window that belongs to it: the gray screen behind
+    /// a power window). Windows keeps an owned window above its owner whatever is clicked, so the
+    /// window can never be lost behind it; `owner` stays usable (not modal).
+    ToolOver { owner: HWND },
     /// A program's main window: it has a taskbar button, can be minimized, and shows these
     /// pictures there and in Alt+Tab (16×16 and 32×32).
     Program { small: Option<Icon>, big: Option<Icon> },
@@ -294,6 +307,11 @@ enum Later<P> {
     Repaint,
     /// Only this part of the window (screen pixels) is painted again (`Form::take_dirty`).
     RepaintPart(RECT),
+    /// A layered window's caret blinked and nothing else changed (`blink::Blinks`).
+    Blink,
+    /// A layered window that moves took a new glass and nothing else changed: only its frame's
+    /// glass is made again and given to Windows (`refill`).
+    Glass,
     RestartCaret,
     /// An open list came or went: the window grows or shrinks around it (`reshape`).
     Reshape,
@@ -648,6 +666,11 @@ impl<H: Hosted> Host<H> {
                 // Only what the blink changed, when the form knows it (Notepad names it as a
                 // changed part; most forms give the caret's rectangle); else the whole window.
                 let parts = form.take_dirty().or_else(|| form.caret_rect().map(|r| vec![r]));
+                // A layered window (7's and Vista's frame above size 1): only the pixels a blink
+                // changes are given to Windows, once they are known (`blink::Blinks`, 2026-12-20).
+                if is_layered(self.hwnd) {
+                    return (Some(0), vec![Later::Blink]);
+                }
                 return match parts {
                     Some(parts) => (Some(0), self.repaint_parts(&parts)),
                     None => (Some(0), vec![Later::Repaint]),
@@ -657,6 +680,11 @@ impl<H: Hosted> Host<H> {
                 let changed = self.hosted.timer(wparam);
                 if !changed {
                     return (Some(0), Vec::new());
+                }
+                // A new glass alone while a layered window moves: only its frame's glass, never the
+                // whole picture (the window must follow the pointer, 2026-12-20).
+                if glass_alone(H::glass_timer(wparam), is_layered(self.hwnd), is_moving(self.hwnd)) {
+                    return (Some(0), vec![Later::Glass]);
                 }
                 // A form that names the parts its timer changed (Paint's Airbrush, held still)
                 // gets only those painted again, as after an event; every other form as before.
@@ -744,7 +772,7 @@ impl<H: Hosted> Host<H> {
             WM_MOVE if self.resizable => {
                 let (x, y) = point(lparam);
                 form.set_screen(s.old(x) + ox, s.old(y) + oy);
-                (None, Vec::new(), true)
+                (None, Vec::new(), move_repaints(is_layered(self.hwnd)))
             }
             // Windows is ending (shutting down, signing out): a window holding a person's unsaved work
             // may say not yet and ask (Notepad); every other window lets it end, as Windows' default.
@@ -924,6 +952,9 @@ pub fn update<H: Hosted>(f: impl FnOnce(&mut H)) {
         reshape::<H>(hwnd);
         invalidate(hwnd, None);
         caret_follow::<H>(hwnd);
+        // (a change from outside the window's messages may make a resting timer needed again:
+        // Quick Search's rows read meanwhile, 2026-12-20)
+        rest_timers::<H>(hwnd);
     }
 }
 
@@ -1019,25 +1050,55 @@ fn is_layered(hwnd: HWND) -> bool {
 /// Has the window painted again: a layered one is posted a word to present its picture (once until
 /// it has), any other is invalidated (`r`, or the whole window) for a WM_PAINT.
 fn invalidate(hwnd: HWND, r: Option<&RECT>) {
+    if !post_present(hwnd, true) {
+        // SAFETY: our own window; the rectangle lives through the call.
+        unsafe { InvalidateRect(hwnd, r.map_or(null(), |r| r as *const RECT), 0) };
+    }
+}
+
+thread_local! {
+    /// Each layered kit window's caret blinks (`blink::Blinks`): what a blink changes, once known.
+    static BLINKS: RefCell<Vec<(usize, blink::Blinks)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The blink state of the layered window `hwnd` (made when first asked for).
+fn with_blinks<R>(hwnd: HWND, f: impl FnOnce(&mut blink::Blinks) -> R) -> R {
+    BLINKS.with(|b| {
+        let mut b = b.borrow_mut();
+        let i = match b.iter().position(|e| e.0 == hwnd as usize) {
+            Some(i) => i,
+            None => {
+                let mut fresh = blink::Blinks::default();
+                fresh.whole = true;
+                b.push((hwnd as usize, fresh));
+                b.len() - 1
+            }
+        };
+        f(&mut b[i].1)
+    })
+}
+
+/// A layered window `hwnd` is posted a word to present its picture again (once until it has; true),
+/// `whole`: something other than the caret's blink changed, so the presentation is whole. False for
+/// a window that is not layered (nothing done).
+fn post_present(hwnd: HWND, whole: bool) -> bool {
     let post = LAYERED.with(|l| {
         let mut l = l.borrow_mut();
         let entry = l.iter_mut().find(|e| e.0 == hwnd as usize)?;
         Some(!std::mem::replace(&mut entry.2, true))
     });
-    match post {
-        Some(true) => {
-            // SAFETY: our own window; a word without pointers.
-            if unsafe { PostMessageW(hwnd, present_message(), 0, 0) } == 0 {
-                log_win32("PostMessageW (present a layered window)");
-                LAYERED.with(|l| l.borrow_mut().iter_mut().filter(|e| e.0 == hwnd as usize).for_each(|e| e.2 = false));
-            }
-        }
-        Some(false) => {}
-        // SAFETY: our own window; the rectangle lives through the call.
-        None => unsafe {
-            InvalidateRect(hwnd, r.map_or(null(), |r| r as *const RECT), 0);
-        },
+    let Some(post) = post else { return false };
+    if whole {
+        with_blinks(hwnd, |b| b.whole = true);
     }
+    if post {
+        // SAFETY: our own window; a word without pointers.
+        if unsafe { PostMessageW(hwnd, present_message(), 0, 0) } == 0 {
+            log_win32("PostMessageW (present a layered window)");
+            LAYERED.with(|l| l.borrow_mut().iter_mut().filter(|e| e.0 == hwnd as usize).for_each(|e| e.2 = false));
+        }
+    }
+    true
 }
 
 /// Whether the window of kind `H` is to be shown as a layered window now: in Windows 7's or Vista's
@@ -1064,6 +1125,9 @@ fn set_layered(hwnd: HWND, on: bool) -> bool {
             l.push((hwnd as usize, false, false, false));
         }
     });
+    BLINKS.with(|b| b.borrow_mut().retain(|e| e.0 != hwnd as usize));
+    forget_moves(hwnd);
+    drop_surface(hwnd);
     // SAFETY: our own window; only its layered bit changes.
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1076,9 +1140,430 @@ fn set_layered(hwnd: HWND, on: bool) -> bool {
 /// Forgets a destroyed window.
 fn forget_layered(hwnd: HWND) {
     LAYERED.with(|l| l.borrow_mut().retain(|e| e.0 != hwnd as usize));
+    BLINKS.with(|b| b.borrow_mut().retain(|e| e.0 != hwnd as usize));
+    forget_moves(hwnd);
+    drop_surface(hwnd);
 }
 
-/// Presents the layered window of kind `H` (`hwnd`) with its whole picture now.
+// ---------------------------------------------------------------------------------------------
+// A layered window that moves (2026-12-20, the person moving Windows 7's Explorer under Aero at
+// size 2: "deadly slow ... the window moves with a low frame rate"). Windows itself moves a layered
+// window's picture: a move needs no painting at all, so none is done (`move_repaints`), and the
+// window follows the pointer at the screen's rate. A new glass read while it moves (`glass_timer`)
+// remakes only the frame's pixels nothing else lies over (`kit_corners::Band`, `refill`) and gives
+// Windows those rectangles alone; a caret's blink that is not known yet waits. When the move ends
+// (Windows' move loop ends, or 150 ms without a move when the window was moved otherwise), the
+// window reads its glass once more (`placement_changed`) and is painted whole: at the latest 250 ms
+// after the end (`SETTLE`), whatever came.
+
+/// The timer that ends a move made without Windows' move loop (no move for this long).
+const MOVE_END: usize = 0xB950;
+const MOVE_END_MS: u32 = 150;
+/// The timer that paints a window whole after its move if nothing did meanwhile.
+const SETTLE: usize = 0xB951;
+const SETTLE_MS: u32 = 250;
+
+/// One layered window's move: in Windows' move or size loop, moved since its last end, and whether
+/// what it shows is not exactly its form (glass remade alone, a blink held back) until a whole paint.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Move {
+    in_loop: bool,
+    moving: bool,
+    stale: bool,
+}
+
+thread_local! {
+    static MOVES: RefCell<Vec<(usize, Move)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_move<R>(hwnd: HWND, f: impl FnOnce(&mut Move) -> R) -> R {
+    MOVES.with(|m| {
+        let mut m = m.borrow_mut();
+        let i = m.iter().position(|e| e.0 == hwnd as usize).unwrap_or_else(|| {
+            m.push((hwnd as usize, Move::default()));
+            m.len() - 1
+        });
+        f(&mut m[i].1)
+    })
+}
+
+fn forget_moves(hwnd: HWND) {
+    MOVES.with(|m| m.borrow_mut().retain(|e| e.0 != hwnd as usize));
+}
+
+/// Whether a move of a window repaints it: never a layered one (Windows moves its picture).
+fn move_repaints(layered: bool) -> bool {
+    !layered
+}
+
+/// Whether a timer's change is presented as the frame's glass alone: a glass alone, of a layered
+/// window that moves.
+fn glass_alone(glass_timer: bool, layered: bool, moving: bool) -> bool {
+    glass_timer && layered && moving
+}
+
+/// Whether the layered window `hwnd` is moving (or held in Windows' move loop).
+fn is_moving(hwnd: HWND) -> bool {
+    MOVES.with(|m| m.borrow().iter().any(|e| e.0 == hwnd as usize && (e.1.moving || e.1.in_loop)))
+}
+
+/// What a move's end does: whether the window is painted whole once more (`SETTLE`): when it moved
+/// (what its painting takes from its place on the screen, a list's dotted focus lines, is made
+/// again: the review of 2026-12-20) or something it shows is not exact (glass remade alone, a blink
+/// held back).
+fn move_ended(m: &mut Move) -> bool {
+    let owed = m.moving || m.stale;
+    m.stale = owed;
+    m.moving = false;
+    m.in_loop = false;
+    owed
+}
+
+/// A message about the layered window `hwnd`'s move, before the window handles it: true when it was
+/// the kit's own (a timer of its own).
+fn move_message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_ENTERSIZEMOVE;
+    if msg == WM_TIMER && (wparam == MOVE_END || wparam == SETTLE) {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, wparam) };
+        if wparam == SETTLE {
+            if with_move(hwnd, |m| std::mem::take(&mut m.stale)) {
+                invalidate(hwnd, None);
+            }
+        } else if !with_move(hwnd, |m| m.in_loop) {
+            end_move(hwnd);
+            H::placement_changed(hwnd);
+        }
+        return true;
+    }
+    if !is_layered(hwnd) {
+        return false;
+    }
+    match msg {
+        WM_MOVE => {
+            with_move(hwnd, |m| m.moving = true);
+            // SAFETY: our own window's timer (set again: it runs out MOVE_END_MS after the last move).
+            unsafe { SetTimer(hwnd, MOVE_END, MOVE_END_MS, None) };
+        }
+        WM_ENTERSIZEMOVE => with_move(hwnd, |m| m.in_loop = true),
+        WM_EXITSIZEMOVE => end_move(hwnd),
+        _ => {}
+    }
+    false
+}
+
+/// The move of `hwnd` ended: painted whole soon (`SETTLE`) if what it shows is not exact.
+fn end_move(hwnd: HWND) {
+    // SAFETY: our own window's timer (none set: nothing happens).
+    unsafe { KillTimer(hwnd, MOVE_END) };
+    if with_move(hwnd, move_ended) {
+        // SAFETY: our own window's timer.
+        unsafe { SetTimer(hwnd, SETTLE, SETTLE_MS, None) };
+    }
+}
+
+/// The layered window `hwnd` was presented whole: it shows its form exactly again.
+fn presented_whole(hwnd: HWND) {
+    let was = MOVES.with(|m| m.borrow_mut().iter_mut().find(|e| e.0 == hwnd as usize).map(|e| std::mem::take(&mut e.1.stale)));
+    if was == Some(true) {
+        // SAFETY: our own window's timer.
+        unsafe { KillTimer(hwnd, SETTLE) };
+    }
+}
+
+/// What the last glass remade alone cost this process's windows' thread (microseconds).
+static GLASS_COST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Notes what a glass remade alone cost when it goes (`GLASS_COST_US`).
+struct Noted(std::time::Instant);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        GLASS_COST_US.store(self.0.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
+/// The least time between two reads of a moving window's glass: `least`, or the time the last read
+/// took (`read`, on its own thread, mostly waiting for the screen) and five times what its glass
+/// remade alone cost the window's thread, whichever is longer. So the glass catches up as often as
+/// it can while the window's own thread stays free four fifths of the time to follow the pointer
+/// (2026-12-20).
+pub fn glass_gap(least: std::time::Duration, read: std::time::Duration) -> std::time::Duration {
+    let ui = std::time::Duration::from_micros(GLASS_COST_US.load(Ordering::Relaxed));
+    paced_gap(least, read, ui)
+}
+
+/// `glass_gap`'s rule, for the tests.
+fn paced_gap(least: std::time::Duration, read: std::time::Duration, ui: std::time::Duration) -> std::time::Duration {
+    least.max(read + ui * 5).min(std::time::Duration::from_millis(500))
+}
+
+/// While the layered window `hwnd` of kind `H` moves, its frame's glass alone made again from the
+/// form's new glass (`kit_corners::refill`) and given to Windows (only those rectangles); painted
+/// whole instead when that cannot be (no band kept, another size, nothing kept to lay it into).
+fn refill<H: Hosted>(hwnd: HWND) {
+    let pending = LAYERED.with(|l| l.borrow().iter().find(|e| e.0 == hwnd as usize).map(|e| (e.1, e.2)));
+    match pending {
+        // (a presentation comes anyway: made whole, so it shows the new glass even if it was asked
+        // for a caret's blink alone; the review of 2026-12-20)
+        Some((_, true)) => {
+            with_blinks(hwnd, |b| b.whole = true);
+            return;
+        }
+        Some((false, false)) => {}
+        _ => {
+            invalidate(hwnd, None);
+            return;
+        }
+    }
+    let _timed = perf::timer(Metric::GlassBand);
+    let _cost = Noted(std::time::Instant::now());
+    let made = lift::<H, _>(|host| {
+        let band = host.buffers.band.as_ref()?;
+        let g = host.hosted.form().frame_glass()?;
+        (host.hosted.form().size() == (band.w, band.h)).then(|| (bevel_core::kit_corners::refill(band, g), band.rects.clone()))
+    })
+    .flatten();
+    let shown = made.filter(|(pixels, _)| !pixels.is_empty()).is_some_and(|(pixels, rects)| present_band(hwnd, &pixels, &rects));
+    if shown {
+        with_move(hwnd, |m| m.stale = true);
+    } else {
+        invalidate(hwnd, None);
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    /// 2026-12-20: a move of a layered window paints nothing (Windows moves its picture); an
+    /// ordinary window is painted again as before (its dotted focus lines follow the screen).
+    #[test]
+    fn a_move_never_repaints_a_layered_window() {
+        assert!(!move_repaints(true));
+        assert!(move_repaints(false));
+    }
+
+    /// Only a new glass alone, of a layered window that moves, is presented as its frame's glass
+    /// alone; any other change, and any change of a window at rest, paints the window whole.
+    #[test]
+    fn a_new_glass_while_moving_remakes_only_the_glass() {
+        for glass in [false, true] {
+            for layered in [false, true] {
+                for moving in [false, true] {
+                    assert_eq!(glass_alone(glass, layered, moving), glass && layered && moving, "{glass} {layered} {moving}");
+                }
+            }
+        }
+    }
+
+    /// The end of a move: no longer moving, out of Windows' loop; painted whole after it when it moved
+    /// or something shown was not the form's exact picture (glass remade alone, a blink held back).
+    #[test]
+    fn a_move_ends_with_one_whole_painting_only_when_needed() {
+        let mut m = Move { in_loop: true, moving: true, stale: true };
+        assert!(move_ended(&mut m));
+        assert!(!m.moving && !m.in_loop);
+        let mut m = Move { in_loop: false, moving: true, stale: false };
+        assert!(move_ended(&mut m), "it moved: painted whole once where it stands");
+        let mut m = Move { in_loop: true, moving: false, stale: false };
+        assert!(!move_ended(&mut m), "a size loop without a move and nothing remade: nothing more");
+        // The window's own state: a move noted, its end, one whole presentation clears what was owed.
+        let hwnd = 0x5EED as HWND;
+        with_move(hwnd, |m| *m = Move { in_loop: false, moving: true, stale: true });
+        assert!(is_moving(hwnd));
+        with_move(hwnd, |m| {
+            move_ended(m);
+        });
+        assert!(!is_moving(hwnd));
+        forget_moves(hwnd);
+        assert!(!is_moving(hwnd));
+    }
+
+    /// The glass's pace: never quicker than asked, never before the last read is done, and slow
+    /// enough that remaking it takes at most a fifth of the window's thread (free to follow the
+    /// pointer the rest).
+    #[test]
+    fn the_glass_catches_up_at_a_fifth_of_the_windows_thread_at_most() {
+        use std::time::Duration as D;
+        let ms = D::from_millis;
+        assert_eq!(paced_gap(ms(50), ms(2), ms(3)), ms(50), "cheap: the least gap");
+        assert_eq!(paced_gap(ms(50), ms(20), ms(12)), ms(80), "the Explorer: the read and five times its remaking");
+        assert_eq!(paced_gap(ms(50), ms(100), ms(100)), ms(500), "never slower than twice a second");
+    }
+
+    /// The timers the kit sets for a move never clash with a window's own (the caret's is 1; the
+    /// folder program's 0x751 and 0x752; the bar's windows' small numbers).
+    #[test]
+    fn the_moves_timers_are_the_kits_own() {
+        let ids = [MOVE_END, SETTLE];
+        for id in ids {
+            assert!(![CARET, 5, 6, 0x751, 0x752].contains(&id), "{id:#x}");
+        }
+        assert_ne!(ids[0], ids[1]);
+        let settle = [MOVE_END_MS, SETTLE_MS];
+        assert!(settle.iter().sum::<u32>() <= 400, "the window is exact again within 0.4 s of its last move");
+    }
+}
+
+/// A window's picture as last given to Windows, kept in a bitmap of its size (a layered window that
+/// holds no secret): a whole presentation is copied in, a refilled band laid over it, and Windows takes
+/// only the band's rectangles from it.
+struct Surface {
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    old: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
+    bits: *mut u32,
+    w: i32,
+    h: i32,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        // SAFETY: the DC and bitmap this surface made; the bitmap selected out before it is freed.
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            windows_sys::Win32::Graphics::Gdi::DeleteDC(self.dc);
+        }
+    }
+}
+
+thread_local! {
+    static SURFACES: RefCell<Vec<(usize, Surface)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Gives back `hwnd`'s kept picture (hidden, minimized, gone, or no longer layered).
+fn drop_surface(hwnd: HWND) {
+    let gone: Vec<_> = SURFACES.with(|s| {
+        let mut s = s.borrow_mut();
+        let (gone, kept): (Vec<_>, Vec<_>) = s.drain(..).partition(|e| e.0 == hwnd as usize);
+        *s = kept;
+        gone
+    });
+    drop(gone);
+}
+
+/// A new kept picture `w` x `h` (None, logged, if Windows refused).
+fn new_surface(w: i32, h: i32) -> Option<Surface> {
+    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, SelectObject};
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a memory DC and a DIB of w x h 32-bit pixels selected into it; both freed by `Surface`'s
+    // drop, or here on a failure.
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if dc.is_null() || bitmap.is_null() || bits.is_null() {
+            log_win32("CreateDIBSection (a layered kit window's kept picture)");
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !dc.is_null() {
+                DeleteDC(dc);
+            }
+            return None;
+        }
+        let old = SelectObject(dc, bitmap);
+        Some(Surface { dc, bitmap, old, bits: bits.cast(), w, h })
+    }
+}
+
+/// Runs `f` with `hwnd`'s kept picture of `w` x `h` (made, or made again for another size).
+fn with_surface<R>(hwnd: HWND, w: i32, h: i32, make: bool, f: impl FnOnce(&Surface, &mut [u32]) -> R) -> Option<R> {
+    SURFACES.with(|s| {
+        let mut s = s.borrow_mut();
+        let at = s.iter().position(|e| e.0 == hwnd as usize);
+        let at = match at {
+            Some(i) if (s[i].1.w, s[i].1.h) == (w, h) => i,
+            _ if !make => return None,
+            found => {
+                if let Some(i) = found {
+                    s.remove(i);
+                }
+                s.push((hwnd as usize, new_surface(w, h)?));
+                s.len() - 1
+            }
+        };
+        let surface = &s[at].1;
+        // SAFETY: the DIB's w x h pixels, alive while the surface is (borrowed here).
+        let pixels = unsafe { std::slice::from_raw_parts_mut(surface.bits, (w * h) as usize) };
+        Some(f(surface, pixels))
+    })
+}
+
+/// Lays `pixels` (x, y, premultiplied) into `hwnd`'s kept picture and gives Windows the rectangles
+/// `rects` alone. False when nothing is kept for the window's size or Windows refused.
+fn present_band(hwnd: HWND, pixels: &[(i32, i32, u32)], rects: &[bevel_core::fb::Rect]) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, SIZE};
+    use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetDC, ReleaseDC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{UPDATELAYEREDWINDOWINFO, ULW_ALPHA, UpdateLayeredWindowIndirect};
+    let mut r = RECT::default();
+    // SAFETY: our own window; a rectangle that lives through the call.
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+        return false;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    // (laid in first; nothing is borrowed while Windows is called, which may send the window a message)
+    let Some(dc) = with_surface(hwnd, w, h, false, |surface, dib| {
+        for &(x, y, p) in pixels {
+            if x >= 0 && y >= 0 && x < w && y < h {
+                dib[(y * w + x) as usize] = p;
+            }
+        }
+        surface.dc
+    }) else {
+        return false;
+    };
+    let psize = SIZE { cx: w, cy: h };
+    let src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    // SAFETY: the screen DC released after; the kept picture's DC (only this thread frees it, not
+    // during these calls); every rectangle inside the window's size.
+    unsafe {
+        let screen = GetDC(null_mut());
+        let mut ok = true;
+        for rect in rects {
+            let dirty = RECT { left: rect.x.max(0), top: rect.y.max(0), right: rect.right().min(w), bottom: rect.bottom().min(h) };
+            if dirty.right <= dirty.left || dirty.bottom <= dirty.top {
+                continue;
+            }
+            let ulw = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: screen,
+                pptDst: null(),
+                psize: &psize,
+                hdcSrc: dc,
+                pptSrc: &src,
+                crKey: 0,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &dirty,
+            };
+            if UpdateLayeredWindowIndirect(hwnd, &ulw) == 0 {
+                log_win32("UpdateLayeredWindowIndirect (a moving window's glass)");
+                ok = false;
+                break;
+            }
+        }
+        ReleaseDC(null_mut(), screen);
+        ok
+    }
+}
+
+/// Presents the layered window of kind `H` (`hwnd`): after a blink of its caret alone, only the
+/// pixels the blink changes once they are known (`blink::Blinks`); otherwise its whole picture.
 fn present<H: Hosted>(hwnd: HWND) {
     let unseen = LAYERED.with(|l| {
         let mut l = l.borrow_mut();
@@ -1088,19 +1573,186 @@ fn present<H: Hosted>(hwnd: HWND) {
         })
     });
     let Some(unseen) = unseen else { return };
+    let whole = with_blinks(hwnd, |b| std::mem::take(&mut b.whole));
+    let Some((caret, keep, quarters)) = lift::<H, _>(|host| {
+        let has = host.hosted.form().has_caret();
+        (host.caret_on && has, has && !H::holds_secret(), host.look.scale.quarters())
+    }) else {
+        return;
+    };
+    if !whole && !unseen && keep && present_blink(hwnd, caret) {
+        return;
+    }
+    // A blink not known yet while the window moves waits (a whole painting would hold up the move):
+    // the window is painted whole once the move ends.
+    if !whole && !unseen && is_moving(hwnd) {
+        with_move(hwnd, |m| m.stale = true);
+        return;
+    }
     let Some(Some((mut pixels, w, h))) = lift::<H, _>(|host| host.paint_layered()) else { return };
-    if update_layered(hwnd, &pixels, w, h, if unseen { 0 } else { 255 }) {
+    let shown = update_layered(hwnd, &pixels, w, h, if unseen { 0 } else { 255 }, !H::holds_secret());
+    if shown {
         LAYERED.with(|l| l.borrow_mut().iter_mut().filter(|e| e.0 == hwnd as usize).for_each(|e| e.3 = true));
+        presented_whole(hwnd);
     }
     if H::holds_secret() {
         pixels.fill(0);
         std::hint::black_box(&pixels);
+        return;
+    }
+    // (kept to learn what the next blink changes; a picture Windows refused teaches nothing)
+    let blink_only = !whole && !unseen;
+    with_blinks(hwnd, |b| {
+        if shown {
+            b.presented(pixels, (w, h), caret, blink_only, keep, quarters);
+        } else {
+            b.forget();
+        }
+    });
+}
+
+/// A blink of the layered window `hwnd`'s caret (now `caret`) given to Windows from what is known of
+/// it: only its rectangle (`UpdateLayeredWindowIndirect` with a dirty rectangle). False when it is
+/// not known for the window's size now, or Windows refused (then the picture is presented whole).
+fn present_blink(hwnd: HWND, caret: bool) -> bool {
+    let mut r = RECT::default();
+    // SAFETY: our own window; a rectangle that lives through the call.
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+        return false;
+    }
+    let size = (r.right - r.left, r.bottom - r.top);
+    let _present = perf::timer(Metric::Present);
+    // (copied out first: nothing is borrowed while Windows is called, which may send the window a message)
+    let known = BLINKS.with(|b| {
+        let b = b.borrow();
+        let blinks = &b.iter().find(|e| e.0 == hwnd as usize)?.1;
+        blinks.quick(size, caret).map(|(area, pixels)| (area, pixels.to_vec()))
+    });
+    let done = known.map(|(area, pixels)| area.w <= 0 || area.h <= 0 || update_layered_part(hwnd, size, area, &pixels));
+    match done {
+        Some(true) => true,
+        Some(false) => {
+            with_blinks(hwnd, blink::Blinks::forget);
+            false
+        }
+        None => false,
+    }
+}
+
+/// Gives the layered window `hwnd` (`size`, as it is now) the pixels of `area` alone (premultiplied,
+/// row by row); the rest of its picture stays as Windows holds it. False, logged, if Windows refused.
+/// (Also the bar's 7 and Vista Start menu's caret: `popup.rs`.)
+pub fn update_layered_part(hwnd: HWND, size: (i32, i32), area: blink::Area, pixels: &[u32]) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, SIZE};
+    use windows_sys::Win32::Graphics::Gdi::{
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+        GetDC, ReleaseDC, SelectObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{UPDATELAYEREDWINDOWINFO, ULW_ALPHA, UpdateLayeredWindowIndirect};
+    let (w, h) = size;
+    if w <= 0
+        || h <= 0
+        || area.x < 0
+        || area.y < 0
+        || area.x + area.w > w
+        || area.y + area.h > h
+        || pixels.len() != (area.w * area.h) as usize
+    {
+        return false;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // rows top to bottom
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a DIB of the window's size (w x h 32-bit pixels), of which only `area`'s rows are written
+    // (inside it: checked above), selected into a memory DC for the one call and freed after it; the
+    // screen DC released. Windows takes only the dirty rectangle from it.
+    unsafe {
+        let screen = GetDC(null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() || bits.is_null() {
+            log_win32("CreateDIBSection (a caret's blink)");
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+            return false;
+        }
+        let dib = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
+        for (row, line) in pixels.chunks_exact(area.w as usize).enumerate() {
+            let start = ((area.y + row as i32) * w + area.x) as usize;
+            dib[start..start + line.len()].copy_from_slice(line);
+        }
+        let old = SelectObject(dc, bitmap);
+        let psize = SIZE { cx: w, cy: h };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let dirty = RECT { left: area.x, top: area.y, right: area.x + area.w, bottom: area.y + area.h };
+        let ulw = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: screen,
+            pptDst: null(),
+            psize: &psize,
+            hdcSrc: dc,
+            pptSrc: &src,
+            crKey: 0,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: &dirty,
+        };
+        let ok = UpdateLayeredWindowIndirect(hwnd, &ulw) != 0;
+        if !ok {
+            log_win32("UpdateLayeredWindowIndirect (a caret's blink)");
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(null_mut(), screen);
+        ok
     }
 }
 
 /// Gives the layered window `hwnd` its picture (`pixels`, premultiplied, `w` x `h`: its size), where
-/// it is, seen at `alpha` of 255. False, logged, if Windows refused.
-fn update_layered(hwnd: HWND, pixels: &[u32], w: i32, h: i32, alpha: u8) -> bool {
+/// it is, seen at `alpha` of 255. False, logged, if Windows refused. `keep`: the picture is kept in
+/// the window's bitmap (`Surface`) for a moving window's glass to be laid over (never for a window
+/// that holds a secret: its bitmap is made for the call and wiped).
+fn update_layered(hwnd: HWND, pixels: &[u32], w: i32, h: i32, alpha: u8, keep: bool) -> bool {
+    if keep && w > 0 && h > 0 && pixels.len() == (w * h) as usize {
+        let dc = with_surface(hwnd, w, h, true, |surface, dib| {
+            dib.copy_from_slice(pixels);
+            surface.dc
+        });
+        if let Some(dc) = dc {
+            use windows_sys::Win32::Foundation::{POINT, SIZE};
+            use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetDC, ReleaseDC};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+            let size = SIZE { cx: w, cy: h };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+            // SAFETY: the kept picture's DC (w x h, only this thread frees it, not during the call); the
+            // screen DC released after. No place is given: the window stays where it is.
+            unsafe {
+                let screen = GetDC(null_mut());
+                let ok = UpdateLayeredWindow(hwnd, screen, null(), &size, dc, &src, 0, &blend, ULW_ALPHA) != 0;
+                if !ok {
+                    log_win32("UpdateLayeredWindow (a layered kit window, kept)");
+                }
+                ReleaseDC(null_mut(), screen);
+                return ok;
+            }
+        }
+    }
     use windows_sys::Win32::Foundation::SIZE;
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -1494,6 +2146,7 @@ pub fn open_another<H: Hosted>(
     let title = wide(hosted.form().title());
     let (ex_style, style, owner) = match &kind {
         Kind::Tool => (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP, null_mut()),
+        Kind::ToolOver { owner } => (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP, *owner),
         Kind::Program { .. } => (WS_EX_APPWINDOW, WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, null_mut()),
         Kind::ResizableProgram { .. } => (
             WS_EX_APPWINDOW, WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_SYSMENU, null_mut(),
@@ -1743,6 +2396,14 @@ pub fn tell_programs_look_changed() {
     }
 }
 
+/// Ask just one companion that survived a restart to reread its settings.
+pub fn tell_program_look_changed(window: HWND) {
+    // SAFETY: an opaque window handle and a registered message with no pointers.
+    if unsafe { PostMessageW(window, look_changed_message(), next_look_stamp(), 0) } == 0 {
+        log_win32("PostMessageW (refresh companion settings)");
+    }
+}
+
 /// Switches a running program's taskbar and Alt+Tab icons to the current look.
 pub fn set_program_icons<H: Hosted>(small: &Icon, big: &Icon) {
     lift::<H, _>(|host| install_icons(host.hwnd, &mut host.icons, [Some(small), Some(big)], host.look.theme.colors.luna));
@@ -1968,6 +2629,13 @@ fn carry_out<H: Hosted>(hwnd: HWND, later: Todo<H>) {
         match item {
             Later::Repaint => invalidate(hwnd, None),
             Later::RepaintPart(r) => invalidate(hwnd, Some(&r)),
+            Later::Blink => {
+                // (no longer layered meanwhile: painted whole, as before)
+                if !post_present(hwnd, false) {
+                    invalidate(hwnd, None);
+                }
+            }
+            Later::Glass => refill::<H>(hwnd),
             Later::Reshape => reshape::<H>(hwnd),
             Later::Shape => shape::<H>(hwnd),
             Later::RestartCaret => {
@@ -2111,6 +2779,10 @@ pub fn register<H: Hosted>() {
 fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     // This window is the one of its kind every call by kind acts on while it handles this.
     let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
+    // A layered window's move (`move_message`): noted before the window hears of it.
+    if move_message::<H>(hwnd, msg, wparam) {
+        return Some(0);
+    }
     if msg >= 0xC000 && msg == present_message() {
         present::<H>(hwnd);
         return Some(0);
@@ -2152,6 +2824,9 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
     rest_timers::<H>(hwnd);
     caret_follow::<H>(hwnd);
     tell_after_message();
+    if msg == WM_MOVE || (msg == WM_SIZE && wparam as u32 == SIZE_MAXIMIZED) {
+        H::moving(hwnd);
+    }
     if matches!(msg, WM_EXITSIZEMOVE | WM_DISPLAYCHANGE)
         || (msg == WM_SETTINGCHANGE && wparam as u32 == SPI_SETWORKAREA)
         || (msg == WM_SIZE && wparam as u32 == SIZE_RESTORED)
@@ -2253,6 +2928,11 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     }
     if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
         forget_layered(hwnd);
+    }
+    // The person's environment changed: taken in for what this program starts from now on, as
+    // Explorer takes it in (GitHub issue 82). Handled on as before.
+    if msg == WM_SETTINGCHANGE && crate::environment::is_notice(wparam, lparam) {
+        crate::environment::heard_change();
     }
     let kind = WINDOWS.with(|w| w.borrow().iter().find(|s| s.hwnd == hwnd).map(|s| s.kind));
     // A window of this thread hears of an activation (`activation_seen`).

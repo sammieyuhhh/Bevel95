@@ -307,6 +307,22 @@ pub fn style() -> BarStyle {
     }
 }
 
+/// `xp_folders = own` as the bar has it (the bar sets it before Quick Search opens; own until then).
+static XP_OWN_FOLDERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets whether XP's folders open Bevel95's own folder windows (`xp_folders`).
+pub fn set_xp_own_folders(own: bool) {
+    XP_OWN_FOLDERS.store(own, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Windows Explorer is Windows' own File Explorer under the bar's style now (7, Vista, XP
+/// with `xp_folders = windows`: `folder::shortcut::own_folder_windows`): Quick Search then lists
+/// only Windows' own row for it (`find::with_commands`; the person, 2026-12-20: "File Explorer" and
+/// two "Windows Explorer" rows all opened Windows' own).
+pub fn explorer_is_windows() -> bool {
+    !crate::folder::shortcut::own_folder_windows(style(), XP_OWN_FOLDERS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 static XP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the bar shows XP's style (the bar sets it before Quick Search opens): the folder
@@ -319,7 +335,20 @@ pub fn set_xp(xp: bool) {
 /// one (Run, Shut Down, the Taskbar, Windows Explorer, My Computer, Control Panel for Date/Time),
 /// Bevel95's own silver B for what is Bevel95's own.
 pub fn picture(era: Era, action: Action) -> Option<Icon> {
+    if style() == BarStyle::Seven && let Some(icon) = seven_place(action, 16) {
+        return Some(icon);
+    }
     picture_in(era, XP.load(std::sync::atomic::Ordering::Relaxed), action)
+}
+
+fn seven_place(action: Action, side: i32) -> Option<Icon> {
+    let kind = match action {
+        Action::Bar(BarCommand::Explorer) => ClassicWindow::Folder,
+        Action::Bar(BarCommand::MyComputer) => ClassicWindow::MyComputer,
+        Action::Bar(BarCommand::MyDocuments) => ClassicWindow::MyDocuments,
+        _ => return None,
+    };
+    Some(crate::seven4::icons::place_row(kind, side))
 }
 
 /// `picture` under XP's style (`xp`) or not.
@@ -373,9 +402,102 @@ pub fn picture_in(era: Era, xp: bool, action: Action) -> Option<Icon> {
     }
 }
 
+/// Windows' Settings app, by its place in the shell's list of apps: the picture of Windows' own
+/// Settings pages (none of them has a picture of its own).
+pub const SETTINGS_APP: &str = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+/// A command's row picture at its final size (2026-12-19, the person: "the app icons look low res
+/// there"): where it comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sharp {
+    /// The look's own picture (or Bevel95's own) drawn at that size.
+    Own(Icon),
+    /// Windows' own picture of this file or app (the shell's, read at that size off the window's
+    /// thread); meanwhile `Smooth`'s.
+    Windows(&'static str),
+    /// No picture of the look's own at that size: the classic one enlarged smoothly.
+    Smooth(Icon),
+}
+
+/// `action`'s row picture `n` pixels square under `style` drawn sharp above size 1: under 7 and
+/// Vista Windows 7's own pictures where `art` has one (Windows Explorer, Run, Shut Down Windows'
+/// computer, the property sheets' icon; 7's serve Vista, as its Run and Shut Down Windows show
+/// them), Windows' own where the command opens Windows' own window (the Settings pages, Date and
+/// Time, Programs and Features), Bevel95's own silver B for Bevel95's own commands, else the classic
+/// picture enlarged smoothly (the Recycle Bin, Switch back to Windows, Vista's My Computer and My Documents).
+/// Under XP: XP's own pictures where `xp_icons` has them, the B, else smoothly.
+pub fn sharp_picture(era: Era, style: BarStyle, action: Action, n: i32) -> Sharp {
+    use BarCommand::*;
+    if style == BarStyle::Seven && let Some(icon) = seven_place(action, n) {
+        return Sharp::Own(icon);
+    }
+    let smooth = || Sharp::Smooth(crate::xp4::resample(&picture_in(era, style == BarStyle::Xp, action).unwrap_or_else(|| crate::bevel_icon::icon(16)), n, n));
+    let bevel = || Sharp::Own(crate::xp4::resample(&crate::bevel_icon::icon(32), n, n));
+    if style == BarStyle::Xp {
+        use crate::xp_icons::{XpIcon, icon};
+        return match action {
+            Action::Bar(Explorer) => Sharp::Own(icon(XpIcon::WindowsExplorer, n)),
+            Action::Bar(MyComputer) => Sharp::Own(icon(XpIcon::MyComputer, n)),
+            Action::Bar(MyDocuments) => Sharp::Own(icon(XpIcon::MyDocuments, n)),
+            Action::Bar(AdjustDateTime | AddRemovePrograms) => Sharp::Own(icon(XpIcon::ControlPanel, n)),
+            Action::Windows(Place::RecycleBin) => Sharp::Own(icon(XpIcon::RecycleEmpty, n)),
+            Action::Windows(Place::WindowsUpdate) => smooth(),
+            Action::Windows(_) => Sharp::Own(icon(XpIcon::ControlPanel, n)),
+            Action::Bar(Run | ShutDown | Properties | SwitchToWindowsTaskbar) => smooth(),
+            _ => bevel(),
+        };
+    }
+    let master = |hd: u8| {
+        let m = crate::aero_controls::HD[usize::from(hd)];
+        let pm = crate::seven4::sample(m.pic.bytes(), m.w, crate::fb::Rect::new(0, 0, m.w, m.h), n, n);
+        Sharp::Own(crate::aero_controls::straight(Icon { width: pm.w, height: pm.h, pixels: pm.px }))
+    };
+    let vista = style == BarStyle::Vista;
+    match action {
+        Action::Bar(Explorer) => Sharp::Own(crate::style_pictures::seven_window(ClassicWindow::Folder, n)),
+        Action::Bar(Run) => master(crate::aero_controls::H_RUN_ICON),
+        Action::Bar(ShutDown) => master(crate::aero_controls::H_SHUTDOWN_ICON),
+        // Under 7 Windows 7's own Taskbar and Start Menu Properties (its caption's picture); under Vista
+        // Windows' own Settings page.
+        Action::Bar(Properties) if !vista => master(crate::aero_controls::H_SHEET_ICON),
+        Action::Bar(Properties) => Sharp::Windows(SETTINGS_APP),
+        // Under 7 Windows 7's Date and Time (timedate.cpl's own picture); under Vista Windows' own page.
+        Action::Bar(AdjustDateTime) if !vista => Sharp::Windows(TIMEDATE),
+        Action::Bar(AdjustDateTime) => Sharp::Windows(SETTINGS_APP),
+        Action::Bar(AddRemovePrograms) => Sharp::Windows(APPWIZ),
+        Action::Bar(MyComputer | MyDocuments | SwitchToWindowsTaskbar) => smooth(),
+        Action::Windows(Place::RecycleBin) => smooth(),
+        Action::Windows(_) => Sharp::Windows(SETTINGS_APP),
+        _ => bevel(),
+    }
+}
+
+/// Windows' Date and Time and Programs and Features, whose own pictures Windows shows for them (the
+/// files in Windows' system folder; the platform puts the folder in front: `windows_file`).
+pub const TIMEDATE: &str = "timedate.cpl";
+pub const APPWIZ: &str = "appwiz.cpl";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every command has a picture at the final size under 7, Vista and XP, `n` square; under 7 and
+    /// Vista none is another look's (XP's) picture.
+    #[test]
+    fn every_command_has_a_sharp_picture() {
+        for style in [BarStyle::Seven, BarStyle::Vista, BarStyle::Xp] {
+            for c in commands_under(style) {
+                for n in [20, 24, 28, 32, 48] {
+                    match sharp_picture(Era::Win2000, style, c.action, n) {
+                        Sharp::Own(i) | Sharp::Smooth(i) => assert_eq!((i.width, i.height), (n, n), "{} under {style:?}", c.name),
+                        Sharp::Windows(f) => assert!(style != BarStyle::Xp && !f.is_empty(), "{}", c.name),
+                    }
+                }
+            }
+        }
+        let xp_explorer = crate::xp_icons::icon(crate::xp_icons::XpIcon::WindowsExplorer, 32);
+        assert_ne!(sharp_picture(Era::Win2000, BarStyle::Seven, Action::Bar(BarCommand::Explorer), 32), Sharp::Own(xp_explorer));
+    }
 
     /// Quick Search lists only what does something under the bar's style (the product audit of
     /// 2026-12-02, finding 7): every command under the classic style; no colors under XP and 7, and

@@ -120,6 +120,48 @@ fn welcome() -> Framebuffer {
     xp(&mut WelcomeWindow::new(Welcome::new(answers, bevel_core::scale::Scale::whole(2)), &regular), None)
 }
 
+/// `form` as the window host paints it under the XP style at size `whole` (`kit/paint.rs`, as the host's
+/// own reference `paint_tests::full`): above 1 the controls and the frame laid from their masters.
+fn xp_at<F: Form>(form: &mut F, whole: i32) -> Framebuffer {
+    if whole == 1 {
+        return xp(form, None);
+    }
+    let (regular, bold) = fonts();
+    let f = Fonts { regular: &regular, bold: &bold };
+    form.layout(&f);
+    let scale = bevel_core::scale::Scale::whole(whole);
+    let (w, h) = form.size();
+    let mut client = Framebuffer::new(w, h, 0);
+    let ((((), records), icons), parts) = luna::parts(true, || luna::with_icons(whole, || luna::record(|| form.paint(&mut client, &WINXP_DIALOGS, &f))));
+    let rec = luna::window_frame(records, (w, h)).unwrap();
+    let dy = rec.taller();
+    let mut framed = Framebuffer::new(w, h + dy, 0);
+    framed.blit(&client, 0, dy);
+    let mut ops: Vec<_> = parts.into_iter().map(|op| op.moved(0, dy)).collect();
+    let (border, caption) = luna::with_icons(whole, || luna::paint(&mut framed, &rec, None, &regular));
+    ops.extend(border);
+    let mut out = scale.enlarge(&framed);
+    luna::lay_masters(&mut out, &framed, &ops, scale);
+    luna::lay_icons(&mut out, &icons, whole, (0, dy));
+    luna::lay_icons(&mut out, &caption, whole, (0, 0));
+    out
+}
+
+/// The welcome under XP's style with its Language list open (2026-12-18), at size `whole`; the
+/// other alphabets' letters drawn as the recorded measures' boxes (`with_metrics`).
+fn welcome_language(whole: i32) -> Framebuffer {
+    use bevel_core::welcome::{Answers, Part, Welcome, WelcomeWindow};
+    bevel_core::text::extra::fixtures::with_metrics(bevel_core::language::Language::En, || {
+        let (regular, _) = fonts();
+        let answers = Answers { style: bevel_core::theme::BarStyle::Xp, ..Answers::default() };
+        let mut w = WelcomeWindow::new(Welcome::new(answers, bevel_core::scale::Scale::whole(2)), &regular);
+        w.welcome.focus = Part::LanguageList;
+        w.welcome.keys = true;
+        w.welcome.drop = Some(6);
+        xp_at(&mut w, whole)
+    })
+}
+
 fn question() -> Framebuffer {
     use bevel_core::paint_app::question::SaveQuestion;
     xp(&mut SaveQuestion::new(Era::Win2000, "The text in the Untitled file has changed.\n\nDo you want to save the changes?", false).titled("Notepad"), None)
@@ -227,6 +269,8 @@ fn goldens() -> Vec<(String, Framebuffer)> {
         ("winxp-controls-about".into(), about()),
         ("winxp-controls-question".into(), question()),
         ("winxp-controls-welcome".into(), welcome()),
+        ("winxp-controls-welcome-language-1".into(), welcome_language(1)),
+        ("winxp-controls-welcome-language-2".into(), welcome_language(2)),
     ];
     {
         use bevel_core::delete_confirm::Question;

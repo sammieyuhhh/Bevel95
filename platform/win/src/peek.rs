@@ -81,7 +81,13 @@ struct State {
     /// When the read in `asked` was asked, and the windows in sight then (the peek's).
     asked_at: Option<Instant>,
     seen: Vec<usize>,
+    /// Since when a peek shows with the pointer over none of this process's windows (`guard`).
+    away: Option<Instant>,
 }
+
+/// How long a peek may show with the pointer away from the bar and the previews before `guard`
+/// ends it.
+const AWAY_MS: u128 = 1000;
 
 /// A peek read on the glass's thread: the screen before, the cover (the desktop and the sheets).
 struct Read {
@@ -118,6 +124,7 @@ thread_local! {
             fallback: 0,
             asked_at: None,
             seen: Vec::new(),
+            away: None,
         })
     };
 }
@@ -244,6 +251,53 @@ pub fn end() {
     }
     clear(picture);
     fade(cover);
+}
+
+/// The bar's tick (2026-12-18, the rule that no full-screen surface of Bevel95's outlives what it
+/// belongs to): a peek showing while the pointer has been over none of this process's windows (the
+/// bar, the previews) for `AWAY_MS` ends, should the pointer's leaving have been missed; the log says
+/// so.
+pub fn guard() {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    if STATE.with_borrow(|s| s.shown.is_none()) {
+        STATE.with_borrow_mut(|s| s.away = None);
+        return;
+    }
+    // Inside the place of a window kept in sight through every peek (the bar, the previews), by its
+    // rectangle: a preview's see-through pixels would let `WindowFromPoint` pass (the review of
+    // 2026-12-18). A pointer that cannot be read counts as there.
+    // SAFETY: plain queries.
+    let ours = unsafe {
+        let mut p = POINT::default();
+        let read = GetCursorPos(&mut p) != 0;
+        // (not the classic desktop, also kept: a window as large as the peek's screen is no bar)
+        let area = STATE.with_borrow(|s| s.area);
+        let inside = read
+            && kept().into_iter().any(|w| {
+                let mut r = RECT::default();
+                IsWindowVisible(w) != 0
+                    && GetWindowRect(w, &mut r) != 0
+                    && (r.right - r.left < area.w || r.bottom - r.top < area.h)
+                    && p.x >= r.left
+                    && p.x < r.right
+                    && p.y >= r.top
+                    && p.y < r.bottom
+            });
+        !read || inside
+    };
+    let over = STATE.with_borrow_mut(|s| {
+        if ours {
+            s.away = None;
+            return false;
+        }
+        s.away.get_or_insert_with(Instant::now).elapsed().as_millis() >= AWAY_MS
+    });
+    if over {
+        log("Aero Peek: the pointer was away from the bar and the previews; the peek ended (the guard)");
+        STATE.with_borrow_mut(|s| s.away = None);
+        end();
+    }
 }
 
 /// Every peek ends at once (the bar's exit).
@@ -400,7 +454,9 @@ fn window(picture: bool) -> HWND {
     // SAFETY: a window of a system class.
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            // (WS_EX_TRANSPARENT since 2026-12-18: a click never lands on the picture or the cover,
+            // which would take the front as a click took XP's gray screen; they never need one)
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             class.as_ptr(),
             null(),
             WS_POPUP,

@@ -2211,6 +2211,12 @@ impl Desktop {
         self.selected.get(i).copied().unwrap_or(false)
     }
 
+    /// Inspect a selection without copying its indices, for example when
+    /// the command bar only needs to know if there is a second item.
+    pub(crate) fn selected_items(&self) -> impl Iterator<Item = &Item> {
+        self.selected.iter().zip(&self.items).filter_map(|(&on, item)| on.then_some(item))
+    }
+
     /// The selected icons, in item order.
     pub fn selection(&self) -> Vec<usize> {
         (0..self.items.len()).filter(|&i| self.is_selected(i)).collect()
@@ -2256,10 +2262,15 @@ impl Desktop {
     /// selection goes (not with Ctrl) and a selection rectangle may follow. Right: an icon not
     /// selected yet becomes the only one selected; the empty desktop takes the selection away.
     pub fn press(&mut self, font: &Font, x: i32, y: i32, button: Button, mods: Mods) -> Option<usize> {
+        self.press_hit(font, (x, y), button, mods, self.hit(font, x, y))
+    }
+
+    /// A view with its own hit area (a whole Details row in Windows 7) still
+    /// uses the same selection, drag threshold and actual press coordinates.
+    pub(crate) fn press_hit(&mut self, font: &Font, (x, y): (i32, i32), button: Button, mods: Mods, hit: Option<usize>) -> Option<usize> {
         self.gesture = None;
         self.right_press = false;
         self.ctrl_off = false;
-        let hit = self.hit(font, x, y);
         match (hit, button) {
             (Some(i), Button::Right) => {
                 if !self.is_selected(i) {

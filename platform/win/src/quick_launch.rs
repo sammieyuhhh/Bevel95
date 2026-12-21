@@ -35,11 +35,17 @@ pub struct Shortcut {
     /// Its file name (the tooltip shows it without the extension).
     pub name: String,
     pub icon: Option<Icon>,
+    /// Its picture was asked for (`icon` None then: the shell gave none).
+    pub read: bool,
 }
 
 /// What the reading thread found last.
 pub struct Snapshot {
     pub shortcuts: Vec<Shortcut>,
+    /// Windows' own picture of a program with none of its own, 16 x 16 (read once, only when a
+    /// shortcut's picture could not be read): the Vista look shows it for such a shortcut, as the 7
+    /// look's slots do, never an empty button (2026-12-17).
+    pub default_icon: Option<Icon>,
     /// What starts Bevel95's own browser (`programs\explorer-web.exe`; `None`: missing).
     pub browser: Option<String>,
     pub mail: Option<String>,
@@ -112,9 +118,33 @@ fn want_pictures(n: usize) {
 }
 
 /// Windows' own Quick Launch folder (the known folder "Quick Launch"; still there in today's
-/// Windows, which keeps two shortcuts of its own taskbar in it).
+/// Windows, which keeps two shortcuts of its own taskbar in it). For a live test only, a bar started
+/// with `BEVEL95_TEST_OPEN=1` reads the folder `BEVEL95_TEST_QUICK_LAUNCH` names instead (a whole
+/// path to a folder that exists; anything else, or the switch off, and it is Windows' own), so a
+/// test never touches the person's own shortcuts (2026-12-17).
 pub fn folder() -> Option<PathBuf> {
+    if let Some(dir) = test_folder() {
+        return Some(dir);
+    }
     crate::start_menu::known_folder(&FOLDERID_QuickLaunch)
+}
+
+/// The live test's folder (`folder`), decided once and logged once.
+fn test_folder() -> Option<PathBuf> {
+    static TEST: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    TEST.get_or_init(|| {
+        let dir = test_folder_from(crate::bar::test_open_on(), std::env::var_os("BEVEL95_TEST_QUICK_LAUNCH").as_deref())?;
+        log("quick launch: a live test's own folder is read (BEVEL95_TEST_QUICK_LAUNCH with BEVEL95_TEST_OPEN=1)");
+        Some(dir)
+    })
+    .clone()
+}
+
+/// The test folder for `switch` (`BEVEL95_TEST_OPEN=1`) and `value`: only with the switch on, and
+/// only a whole path to a folder that exists.
+fn test_folder_from(switch: bool, value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let dir = PathBuf::from(value.filter(|_| switch)?);
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
 }
 
 /// One look at the folder: each entry and when it last changed (`None`: no folder, or it cannot
@@ -151,6 +181,7 @@ fn run() {
     let mut removed: Vec<Builtin> = Vec::new();
     let mut looks: u32 = 0;
     let mut logged_count: Option<usize> = None;
+    let mut default_icon: Option<Icon> = None;
     while !STOP.load(Ordering::SeqCst) {
         let again = AGAIN.swap(false, Ordering::SeqCst);
         // The browser and the mail program are asked for after the folder is read and given to
@@ -175,7 +206,7 @@ fn run() {
             shortcuts = match &dir {
                 Some(dir) => quick_launch::shown_files(&entries)
                     .into_iter()
-                    .map(|name| Shortcut { path: dir.join(&name), name, icon: None })
+                    .map(|name| Shortcut { path: dir.join(&name), name, icon: None, read: false })
                     .collect(),
                 None => Vec::new(),
             };
@@ -195,8 +226,12 @@ fn run() {
             let era = crate::start_menu::era_now();
             for s in &mut shortcuts[pictured..wanted] {
                 s.icon = crate::start_menu::file_icon(era, &s.path.to_string_lossy());
+                s.read = true;
             }
             pictured = wanted;
+            if default_icon.is_none() && shortcuts.iter().any(|s| s.read && s.icon.is_none()) {
+                default_icon = crate::window_list::read_default_program_icon(16);
+            }
         }
         let took = started.elapsed().as_millis();
         if took > 500 {
@@ -206,6 +241,7 @@ fn run() {
             if let Ok(mut latest) = LATEST.lock() {
                 *latest = Some(Snapshot {
                     shortcuts: shortcuts.clone(),
+                    default_icon: default_icon.clone(),
                     browser: programs.0.clone(),
                     mail: programs.1.clone(),
                     removed: removed.clone(),
@@ -369,6 +405,8 @@ pub struct State {
     /// The built-in icons taken off the band (quick-launch.txt).
     pub removed: Vec<Builtin>,
     pub shortcuts: Vec<Shortcut>,
+    /// The picture the Vista look shows for a shortcut the shell gave none (`Snapshot::default_icon`).
+    pub default_icon: Option<Icon>,
     pub browser: Option<String>,
     pub mail: Option<String>,
     /// The icons shown at the last paint, the one under the pointer, and the one held down by what
@@ -413,6 +451,7 @@ impl State {
     pub fn refresh(&mut self, look: BandLook) {
         if let Some(s) = take() {
             self.shortcuts = s.shortcuts;
+            self.default_icon = s.default_icon;
             self.browser = s.browser;
             self.mail = s.mail;
             self.removed = s.removed;
@@ -495,7 +534,7 @@ impl State {
             .iter()
             .map(|item| match *item {
                 Item::Builtin(b) => look.picture(b),
-                Item::Shortcut(i) => self.shortcuts.get(i).and_then(|s| s.icon.clone()),
+                Item::Shortcut(i) => self.shortcuts.get(i).and_then(|s| shortcut_picture(look, s, self.default_icon.as_ref())),
             })
             .collect();
         let pressed = self.held.as_ref().and_then(|h| h.sunk(|i| self.target(i)));
@@ -530,6 +569,17 @@ impl State {
             Item::Builtin(b) => Some(look.tooltip(b).to_string()),
             Item::Shortcut(i) => self.shortcuts.get(i).map(|s| quick_launch::shortcut_tooltip(&s.name).to_string()),
         }
+    }
+}
+
+/// The picture shortcut `s` shows on a band of `look`: its own; under the Vista look, once the shell
+/// gave it none, Windows' default program picture (`default`), as the 7 look's slots never show an
+/// empty one. The classic looks and XP keep the empty button as before.
+fn shortcut_picture(look: BandLook, s: &Shortcut, default: Option<&Icon>) -> Option<Icon> {
+    match (&s.icon, look) {
+        (Some(icon), _) => Some(icon.clone()),
+        (None, BandLook::Vista) if s.read => default.cloned(),
+        (None, _) => None,
     }
 }
 
@@ -798,12 +848,68 @@ pub fn shortcut_properties(path: &Path) {
 mod tests {
     use super::*;
 
-    /// A scratch folder of this test's own (never the person's Quick Launch folder).
-    fn scratch(name: &str) -> PathBuf {
+    /// A scratch folder of this test's own (never the person's Quick Launch folder), taken away with
+    /// everything in it when the test ends, also by a failed check (2026-12-19: the live test's folder
+    /// was left behind at every run, 27 empty folders in the temp folder).
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("bevel95-ql-identity-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        Scratch(dir)
+    }
+
+    /// The live test's own folder (2026-12-17): only with `BEVEL95_TEST_OPEN=1`, only a whole path
+    /// to a folder that exists; anything else reads Windows' own folder.
+    #[test]
+    fn a_live_tests_folder_is_read_only_when_the_test_switch_is_on() {
+        use std::ffi::OsStr;
+        let dir = scratch("test-folder");
+        let given = dir.as_os_str();
+        assert_eq!(test_folder_from(true, Some(given)), Some(dir.clone()));
+        assert_eq!(test_folder_from(false, Some(given)), None, "the switch off");
+        assert_eq!(test_folder_from(true, None), None);
+        assert_eq!(test_folder_from(true, Some(OsStr::new("relative\\folder"))), None);
+        assert_eq!(test_folder_from(true, Some(dir.join("missing").as_os_str())), None);
+        let file = dir.join("a file.lnk");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(test_folder_from(true, Some(file.as_os_str())), None, "a file is no folder");
+        // A test build started without the switch reads Windows' own folder.
+        if std::env::var_os("BEVEL95_TEST_OPEN").is_none() {
+            assert_eq!(test_folder(), None);
+        }
+    }
+
+    /// A shortcut the shell gives no picture: under Vista Windows' default program picture once it
+    /// was asked for (never before: its own may still come), the classic looks and XP an empty
+    /// button as before; a shortcut with its own picture keeps it everywhere.
+    #[test]
+    fn under_vista_a_shortcut_without_a_picture_shows_the_default_one() {
+        let default = Icon { width: 16, height: 16, pixels: vec![0xFF11_2233; 256] };
+        let own = Icon { width: 16, height: 16, pixels: vec![0xFF44_5566; 256] };
+        let s = |icon: Option<Icon>, read: bool| Shortcut { path: PathBuf::from("C:\\x.lnk"), name: "x.lnk".into(), icon, read };
+        let classic = BandLook::Classic(bevel_core::theme::Era::Win2000);
+        assert_eq!(shortcut_picture(BandLook::Vista, &s(None, true), Some(&default)), Some(default.clone()));
+        assert_eq!(shortcut_picture(BandLook::Vista, &s(None, false), Some(&default)), None, "not asked yet");
+        assert_eq!(shortcut_picture(BandLook::Vista, &s(Some(own.clone()), true), Some(&default)), Some(own.clone()));
+        for look in [classic, BandLook::Xp] {
+            assert_eq!(shortcut_picture(look, &s(None, true), Some(&default)), None);
+            assert_eq!(shortcut_picture(look, &s(Some(own.clone()), true), Some(&default)), Some(own.clone()));
+        }
     }
 
     fn known(path: &Path) -> (u32, u64, u64, u64) {
@@ -866,7 +972,6 @@ mod tests {
         // A folder in its name is no shortcut.
         std::fs::create_dir(&file).unwrap();
         assert_eq!(file_identity(&file), Identity::Gone);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A link to a file is a file here (it was deleted like any file before the check existed): its
@@ -879,14 +984,12 @@ mod tests {
         let link = dir.join("Link.lnk");
         if std::os::windows::fs::symlink_file(&target, &link).is_err() {
             eprintln!("this account may not make symbolic links: the link case was not tried");
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         }
         let id = known(&link);
         assert_ne!(id, known(&target), "the link itself, not the file it points to");
         std::fs::remove_file(&target).unwrap();
         assert_eq!(file_identity(&link), Identity::Known(id), "a link whose target went is still there");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The band's width and the built-in icons taken off share quick-launch.txt (in the tests'

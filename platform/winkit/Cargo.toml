@@ -39,6 +39,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_DataExchange",
     # SetThreadErrorMode while a shortcut is read (no "no disk" box; the review of 2026-12-02, 8).
     "Win32_System_Diagnostics_Debug",
+    # CreateEnvironmentBlock, SetEnvironmentVariableW: a program's environment kept as Explorer keeps
+    # its own (`environment`; GitHub issue 82).
+    "Win32_System_Environment",
     # ReadDirectoryChangesW's OVERLAPPED, CancelIoEx: watching a folder (`change_watch`).
     "Win32_System_IO",
     # IOCTL_STORAGE_QUERY_PROPERTY: an external disk on USB is not watched (`change_watch`).
@@ -58,5 +61,6 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Magnification",
     "Win32_UI_WindowsAndMessaging",
 ] }

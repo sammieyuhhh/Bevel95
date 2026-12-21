@@ -567,6 +567,29 @@ pub fn paint_line(
     caret_on: bool,
     colors: &crate::theme::Colors,
 ) {
+    paint_line_in(fb, font, edit, x, y, width, crate::fb::Rect::new(x, y, width, font.height), focused, caret_on, colors);
+}
+
+/// `paint_line` in a field whose inside is `room` (in `fb`; the text's `width` pixels lie in it). The
+/// room matters only above size 1 under the 7 and Vista dress (2026-12-19, the person's photograph of
+/// Quick Search at 2: "the first letter gets barely cut off"): there the line is noted
+/// (`kit_letters::note_field`) and drawn again at the final size, Segoe UI unshrunk from the pen at
+/// the text's start times the size, the selection and the caret where the final-size letters put
+/// them, everything clipped to the room times the size (a letter's ink left of its pen, "b"'s
+/// ClearType edge, "j"'s hook, is in the field's own margin, never cut at the pen).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_line_in(
+    fb: &mut crate::fb::Framebuffer,
+    font: &crate::text::Font,
+    edit: &Edit,
+    x: i32,
+    y: i32,
+    width: i32,
+    room: crate::fb::Rect,
+    focused: bool,
+    caret_on: bool,
+    colors: &crate::theme::Colors,
+) {
     use crate::fb::{Framebuffer, Rect};
     if width <= 0 {
         return;
@@ -579,6 +602,22 @@ pub fn paint_line(
         edit.scroll.set(0);
         0
     };
+    if crate::kit_letters::notes(font) {
+        let before: String = edit.text.chars().take(edit.caret).collect();
+        let (s, e) = edit.selection();
+        let line = crate::kit_letters::FieldLine {
+            width,
+            height: font.height,
+            scroll,
+            caret: (focused && caret_on).then_some(edit.caret),
+            caret_x: font.measure(&before),
+            caret_at: edit.caret,
+            selection: (focused && s != e).then_some((s, e)),
+            selection_colors: (colors.menu_highlight, colors.menu_highlight_text),
+        };
+        crate::kit_letters::note_field(fb, font, x, y, &edit.text, colors.text, room, line);
+        return;
+    }
     let mut line = Framebuffer::new(width, font.height, 0);
     line.blit_part(fb, Rect::new(x, y, width, font.height), 0, 0);
     font.draw(&mut line, -scroll, 0, &edit.text, colors.text);

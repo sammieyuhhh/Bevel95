@@ -15,6 +15,9 @@
 #![windows_subsystem = "windows"]
 
 mod props;
+mod seven_commands;
+mod seven_context;
+mod seven_window;
 mod tab_tip;
 mod xp_links;
 
@@ -64,11 +67,10 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, SetWindowTextW, GetWindowPlacement, GetWindowRect, HWND_MESSAGE,
     IsIconic, IsZoomed, KillTimer, PostMessageW, RegisterClassExW, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow,
+    SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow,
     SMTO_ABORTIFHUNG, WINDOWPLACEMENT, WM_CLIPBOARDUPDATE, WM_COPYDATA, WM_TIMER, WNDCLASSEXW,
 };
 
@@ -146,6 +148,10 @@ const TEST_MOVE: usize = 256;
 const TEST_NEW_TAB: usize = 257;
 const TEST_TAB_NEXT: usize = 258;
 const TEST_TAB_CLOSE: usize = 259;
+/// Windows 7's command bar (2026-12-20): Organize's menu, the view button's slider menu, the menu
+/// bar shown with File's menu open (as Alt and Down open it), New folder. Only in a test folder's
+/// window (`test_allowed`); the menus are closed by the keys the test posts.
+const TEST_SEVEN: usize = 260;
 const TEST_MOVE_BY: (i32, i32) = (171, 173);
 const SLOW_READING_MS: u64 = 1500;
 static SLOW_READING: AtomicBool = AtomicBool::new(false);
@@ -1550,12 +1556,13 @@ fn show_new_place(h: &mut FolderHost, era: Era) {
     let (title, small) = title_from(era, &h.shows, &h.facts);
     // XP: a folder's whole path (its Folder Options' "Display the full path in the address bar",
     // on in SP3: the survey, section 4).
-    let address = match (h.form.is_xp(), h.shows.place()) {
+    let address = match (h.form.is_xp() || h.form.is_seven(), h.shows.place()) {
         (true, bevel_core::folder::history::Place::Folder(p)) => p,
         (_, place) => bevel_core::folder::address::wording(era, &place, &title),
     };
     let files = matches!(h.shows, Shows::Folder(_) | Shows::RecycleBin) || h.shows == Shows::Desktop;
     h.form.show_place(&title, small_art(era, small), files, &address, listed_art(era, small));
+    h.form.seven_place(h.shows.place());
     h.form.set_bin(h.shows == Shows::RecycleBin);
     place_known(h, era, &title);
     apply_web(h, era);
@@ -1571,7 +1578,7 @@ fn show_what_is_known(h: &mut FolderHost, era: Era) {
     let (title, small) = title_from(era, &h.shows, &h.facts);
     // XP: a folder's whole path (its Folder Options' "Display the full path in the address bar",
     // on in SP3: the survey, section 4).
-    let address = match (h.form.is_xp(), h.shows.place()) {
+    let address = match (h.form.is_xp() || h.form.is_seven(), h.shows.place()) {
         (true, bevel_core::folder::history::Place::Folder(p)) => p,
         (_, place) => bevel_core::folder::address::wording(era, &place, &title),
     };
@@ -1695,7 +1702,7 @@ fn web_on(era: Era, key: &str) -> bool {
 /// Gives the window's web view its place and switches it as the look keeps it (98: View > as Web
 /// Page, per folder; 2000: Folder Options, for every folder).
 fn apply_web(h: &mut FolderHost, era: Era) {
-    if era == Era::Win95 {
+    if h.form.is_seven() || era == Era::Win95 {
         h.form.set_web(false);
         return;
     }
@@ -1724,12 +1731,10 @@ fn apply_web(h: &mut FolderHost, era: Era) {
 /// its own.
 fn shell_open(target: String) {
     let spawned = bevel_winkit::worker::spawn("folder open", move || {
-        bevel_winkit::com::init();
-        let file = wide(&target);
-        // SAFETY: a null-terminated name; a null verb is its default command.
-        let r = unsafe { ShellExecuteW(null_mut(), null(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
-        if r as usize <= 32 {
-            log(&format!("folders: could not open an item (ShellExecute error {})", r as usize));
+        // A null verb is its default command (the one way every start goes).
+        let start = bevel_winkit::open::Open { verb: None, wait: true, ..bevel_winkit::open::Open::new(&target) };
+        if let Err(e) = bevel_winkit::open::open(&start) {
+            log(&format!("folders: could not open an item (ShellExecuteEx error {e})"));
         }
     });
     if let Err(e) = spawned {
@@ -2477,13 +2482,17 @@ fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
     let key = window_key(&shows, exploring);
     let (era, look) = the_look()?;
     let scale = look.scale;
+    let seven = look.theme.bar_style == bevel_core::theme::BarStyle::Seven;
     let (title, small) = title_from(era, &shows, &facts);
     // How many items, for the first size (only counted; the reader reads them).
     let count = facts.count(era);
-    let remembered = SAVED.with(|s| if exploring { s.borrow().explorer.clone() } else { s.borrow().windows.get(&key).cloned() });
+    let remembered = if seven { None } else {
+        SAVED.with(|s| if exploring { s.borrow().explorer.clone() } else { s.borrow().windows.get(&key).cloned() })
+    };
     let work = work_area(None);
     let (ww, wh) = (scale.old_fit(rect_w(&work)).max(1), scale.old_fit(rect_h(&work)).max(1));
     let size = match &remembered {
+        _ if seven => (ww.clamp(400, 800), wh.clamp(220, 600)),
         Some(w) => (scale.old_fit(w.w).max(120), scale.old_fit(w.h).max(60)),
         None if exploring => status::explorer_size(era, (ww, wh)),
         // 98 opened a folder with its web view at its largest first size (web-v1-none: 512 x 461).
@@ -2494,10 +2503,11 @@ fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
     let mut form = FolderWindow::new(era, &title, small_art(era, small), files, size);
     form.set_bin(shows == Shows::RecycleBin);
     form.set_xp(look.theme.bar_style == bevel_core::theme::BarStyle::Xp);
+    seven_window::dress(&mut form, shows.place());
     // XP's window has its own, off by default (XP folder windows).
-    form.status_bar = SAVED.with(|s| if form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
+    form.status_bar = !seven && SAVED.with(|s| if form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
     // The tree: in an Explorer window; in 98's and 2000's own windows of folders closed with it.
-    let with_tree = exploring || (era != Era::Win95 && SAVED.with(|s| s.borrow().tree_folders.contains(&key)));
+    let with_tree = !seven && (exploring || (era != Era::Win95 && SAVED.with(|s| s.borrow().tree_folders.contains(&key))));
     if with_tree {
         form.exploring = exploring;
         if let Some(w) = SAVED.with(|s| s.borrow().tree_width) {
@@ -2572,6 +2582,10 @@ fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
     WINDOWS.with(|w| w.borrow_mut().push((id, hwnd, key)));
     // It takes dragged files (from its own icons, the desktop, Windows' Explorer, any program).
     bevel_winkit::dragdrop::register(hwnd, folder_drop);
+    // The worker skips hidden windows. Queue the first read only after ShowWindow.
+    if seven {
+        kit::scope::<FolderHost, _>(hwnd, || seven_window::refresh(hwnd));
+    }
     if remembered.as_ref().is_some_and(|r| r.maximized) {
         // SAFETY: our own window.
         unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
@@ -2938,6 +2952,8 @@ fn tree_rows(era: Era, id: &str) -> Option<Vec<NodeSpec>> {
 enum OpenedBy {
     Person,
     Drag,
+    Breadcrumb,
+    Navigation(u64),
 }
 
 /// Rows read for a window's tree: (the window, the row, its rows or `None`, whether the row is a
@@ -2976,7 +2992,10 @@ fn read_tree_rows(hwnd: HWND, era: Era, ids: Vec<String>, by: OpenedBy) {
     let spawned = bevel_winkit::worker::spawn("tree reader", move || {
         bevel_winkit::com::init();
         for id in ids {
-            let rows = tree_rows(era, &id);
+            let rows = match by {
+                OpenedBy::Navigation(_) => seven_window::pane_rows(era, &id),
+                _ => tree_rows(era, &id),
+            };
             // A drive whose rows were read is not locked (any more): its menu loses Unlock
             // Drive... and Open opens it (the review before 0.1.3, B2).
             if rows.is_some()
@@ -3014,6 +3033,14 @@ fn tree_rows_ready() {
         }
         kit::scope::<FolderHost, _>(hwnd, || {
             kit::update::<FolderHost>(|h| {
+                if by == OpenedBy::Breadcrumb {
+                    seven_window::children(h, &id, rows);
+                    return;
+                }
+                if let OpenedBy::Navigation(instance) = by {
+                    h.form.seven_tree_rows(instance, &id, rows);
+                    return;
+                }
                 match rows {
                     Some(rows) => h.form.tree.set_rows(&id, rows),
                     None => {
@@ -3773,24 +3800,30 @@ fn tree_tick() {
     let Some((era, _)) = the_look() else { return };
     let now = std::time::Instant::now();
     for hwnd in kit::windows::<FolderHost>() {
-        let (wanted, settled) = kit::scope::<FolderHost, _>(hwnd, || {
+        let (wanted, settled, navigation) = kit::scope::<FolderHost, _>(hwnd, || {
             kit::with::<FolderHost, _>(|h| {
-                if !h.form.tree_shown {
-                    return (Vec::new(), false);
+                if !h.form.tree_shown && !h.form.seven_pane_visible() {
+                    return (Vec::new(), false, None);
                 }
-                let mut wanted = h.form.tree.wanted();
                 let due: Vec<String> = h.reread.iter().filter(|(at, _)| *at <= now).map(|(_, id)| id.clone()).collect();
                 h.reread.retain(|(at, _)| *at > now);
+                if h.form.is_seven() {
+                    return (Vec::new(), false, h.form.seven_tree_reads_due(due));
+                }
+                let mut wanted = h.form.tree.wanted();
                 wanted.extend(due);
                 let settled = h.settle.is_some_and(|at| at <= now);
                 if settled {
                     h.settle = None;
                 }
-                (wanted, settled)
+                (wanted, settled, None)
             })
             .unwrap_or_default()
         });
         read_tree_rows(hwnd, era, wanted, OpenedBy::Person);
+        if let Some((instance, ids)) = navigation {
+            read_tree_rows(hwnd, era, ids, OpenedBy::Navigation(instance));
+        }
         if settled {
             kit::scope::<FolderHost, _>(hwnd, || tree_go(hwnd, false));
         }
@@ -3875,18 +3908,24 @@ fn tree_command(hwnd: HWND, c: D, by_keyboard: bool) {
         }
         return;
     };
+    let parent = kit::with::<FolderHost, _>(|h| h.form.tree.find(&node.id).and_then(|i| h.form.tree.parent(i)).map(|p| h.form.tree.nodes[p].id.clone())).flatten();
+    run_tree_command(hwnd, node, parent, c, by_keyboard);
+}
+
+fn reread_soon(id: Option<String>) {
+    if let Some(id) = id {
+        let now = std::time::Instant::now();
+        kit::with::<FolderHost, _>(|h| {
+            h.reread.push((now + Duration::from_millis(1500), id.clone()));
+            h.reread.push((now + Duration::from_millis(4000), id));
+        });
+    }
+}
+
+/// Both trees have resolved their own row by id before reaching this point.
+fn run_tree_command(hwnd: HWND, node: pane::Node, parent: Option<String>, c: D, by_keyboard: bool) {
     let Some(target) = node_target(&node) else { return };
     let folder = node_folder(&node);
-    let parent = kit::with::<FolderHost, _>(|h| h.form.tree.find(&node.id).and_then(|i| h.form.tree.parent(i)).map(|p| h.form.tree.nodes[p].id.clone())).flatten();
-    let reread_soon = |id: Option<String>| {
-        if let Some(id) = id {
-            let now = std::time::Instant::now();
-            kit::with::<FolderHost, _>(|h| {
-                h.reread.push((now + Duration::from_millis(1500), id.clone()));
-                h.reread.push((now + Duration::from_millis(4000), id));
-            });
-        }
-    };
     match c {
         // A drive shown locked: Windows' unlock window at once (`unlock_shown_locked`).
         D::Explore | D::Open if unlock_shown_locked(&target) => {}
@@ -4105,12 +4144,24 @@ impl Hosted for FolderHost {
     }
     fn activate(part: Part) {
         let Some(hwnd) = kit::hwnd::<FolderHost>() else { return };
+        if kit::with::<FolderHost, _>(|h| h.form.is_seven()).unwrap_or(false) {
+            match part {
+                Part::AddressButton => return seven_window::click(hwnd, bevel_core::folder::seven::Hit::Typed),
+                Part::ItemMenu | Part::BackgroundMenu | Part::TreeMenu => return seven_context::show(hwnd),
+                // Keep earlier looks' menus and windows out of this dress.
+                Part::Menu(_)
+                | Part::ToolArrow(_) | Part::TitleMenu | Part::KeyMenu | Part::Icon => return,
+                _ => {}
+            }
+        }
         // The menus show what Undo would take back (the list the desktop shares).
         if matches!(part, Part::Menu(_) | Part::BackgroundMenu) {
             let undo = bevel_winkit::undo::last();
             kit::with::<FolderHost, _>(|h| h.form.undo = undo);
         }
         match part {
+            Part::Seven(bevel_core::folder::seven::Hit::Button(b)) => seven_commands::activate(hwnd, b),
+            Part::Seven(hit) => seven_window::click(hwnd, hit),
             // SAFETY (each): our own window.
             Part::Minimize => unsafe {
                 ShowWindow(hwnd, SW_MINIMIZE);
@@ -4242,10 +4293,37 @@ impl Hosted for FolderHost {
         }
     }
     /// The place, the size and the arrangement are remembered; the reader stops.
+    fn moving(hwnd: HWND) {
+        seven_window::refresh(hwnd);
+    }
+    fn placement_changed(hwnd: HWND) {
+        seven_window::refresh(hwnd);
+    }
+    fn timers() -> &'static [(usize, u32)] {
+        &[(seven_window::ARROWS, 32)]
+    }
+    fn timer_needed(&self, id: usize) -> bool {
+        id == seven_window::ARROWS && self.form.seven_arrows_moving()
+    }
+    fn glass_timer(id: usize) -> bool {
+        id == seven_window::READY
+    }
+    fn timer(&mut self, id: usize) -> bool {
+        match id {
+            seven_window::READY => seven_window::take(self),
+            seven_window::ARROWS => self.form.seven_fade_arrows(),
+            _ => false,
+        }
+    }
     fn closing(&mut self, hwnd: HWND) {
+        seven_window::forget(hwnd);
         bevel_winkit::dragdrop::revoke(hwnd);
         tab_tip::owner_closing(hwnd);
         stop_reader(&self.stop);
+        if self.form.is_seven() {
+            // Do not overwrite an older look's saved views, window placement or tree.
+            return;
+        }
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // SAFETY: our own window; a valid out-pointer.
         let (ok, maximized) = unsafe { (GetWindowPlacement(hwnd, &mut placement) != 0, IsZoomed(hwnd) != 0) };
@@ -4298,7 +4376,7 @@ impl Hosted for FolderHost {
         self.form.resize(size, maximized);
     }
     fn minimum_size(&self) -> (i32, i32) {
-        (112, 100)
+        if self.form.is_seven() { bevel_core::folder::seven::MIN } else { (112, 100) }
     }
     /// The bar's look or size changed: the windows follow it (another look's frame, menus,
     /// toolbar and pictures; Windows 95's windows have no history, so Back starts afresh there).
@@ -4306,7 +4384,7 @@ impl Hosted for FolderHost {
         // The look and the tabs from one read of settings.txt; a file that cannot be read just
         // now says nothing of the tabs, and they stay as they are (the second review's N1:
         // taken for "off", every tab behind in every window went).
-        let (era, look, tabs_now) = look::load_with_tabs();
+        let (era, look, tabs_now) = seven_window::settings();
         let (era, xp) = xp_look(era, &look);
         ERA_LOOK.with(|l| *l.borrow_mut() = Some((era, look.clone())));
         if let Some(tabs_now) = tabs_now {
@@ -4321,9 +4399,12 @@ impl Hosted for FolderHost {
                 kit::update::<FolderHost>(|h| {
                     // XP's style or not first: the place is then shown in the new style's words
                     // and pictures (the review of 2026-11-30, finding 7).
-                    let xp_changed = h.form.is_xp() != xp;
+                    let seven = look.theme.bar_style == bevel_core::theme::BarStyle::Seven;
+                    let dress_changed = h.form.is_xp() != xp || h.form.is_seven() != seven;
+                    seven_window::forget(hwnd);
+                    seven_window::dress(&mut h.form, h.shows.place());
                     h.form.set_xp(xp);
-                    if h.form.era == era && xp_changed {
+                    if h.form.era == era && dress_changed {
                         // The same era (2000's look and XP's style): the caption, the task
                         // button's picture and the address follow at once.
                         show_what_is_known(h, era);
@@ -4345,7 +4426,10 @@ impl Hosted for FolderHost {
                     // Tabs (brief 110): switched off, the tabs behind go (the one in front stays
                     // the window); the tabs behind take the new look too, the old look's
                     // arrangement forgotten (each look stays pure); the row as now set.
-                    if TAB_SETTINGS.with(Cell::get).0 == tabs::Place::Off {
+                    // Under the 7 look the row is only hidden (Windows 7's Explorer had no tabs):
+                    // the person's tabs behind wait, unseen and untouched, and come back with the
+                    // row when the look changes again (taking them away lost every open tab).
+                    if TAB_SETTINGS.with(Cell::get).0 == tabs::Place::Off && !seven {
                         h.back.clear();
                         h.order = vec![h.tab];
                     }
@@ -4367,7 +4451,7 @@ impl Hosted for FolderHost {
                         s.form.set_xp(xp);
                     }
                     h.form.set_xp(xp);
-                    h.form.status_bar = SAVED.with(|s| if h.form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
+                    h.form.status_bar = !seven && SAVED.with(|s| if h.form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
                     show_row(h);
                     if relooked {
                         dropped_record |= load_places(h, Relaid::Reopened);
@@ -4381,6 +4465,7 @@ impl Hosted for FolderHost {
                     }
                 }
                 kit::retheme_with::<FolderHost>(look.clone(), |w, h, now| on_screen((now.left, now.top), w, h));
+                seven_window::refresh(hwnd);
             });
         }
         if dropped_record {
@@ -4470,6 +4555,7 @@ fn open_selected(hwnd: HWND) {
     // 2000's Folder Options: "Open each folder in its own window" (95's way; not with the tree).
     let own = the_look().is_some_and(|(e, _)| e == Era::Win2000)
         && SAVED.with(|s| s.borrow().own_window)
+        && !kit::with::<FolderHost, _>(|h| h.form.is_seven()).unwrap_or(false)
         && !kit::with::<FolderHost, _>(|h| h.form.tree_shown || h.form.exploring).unwrap_or(false);
     // A drive shown locked and found so just now: Windows' unlock window at once. Shown locked
     // by an older reading: it opens as any drive (`unlock_shown_locked`).
@@ -4574,19 +4660,20 @@ fn open_target_from(t: Target, here: Option<(usize, usize)>, asked: (bevel_core:
                 if bevel_winkit::elevate::try_start(&target, asked.0, asked.1 as HWND).is_some() {
                     return;
                 }
-                bevel_winkit::com::init();
-                let file = wide(&target);
-                // One of a portable copy's own programs is told where its data is (`log::flag_for`).
-                let flag = bevel_winkit::log::flag_for(Path::new(&target)).map(wide);
-                let params = flag.as_ref().map_or(null(), |f| f.as_ptr());
-                // In its own folder, as Explorer starts it (the audit of 2026-12-02, finding 3).
-                let dir = bevel_winkit::shell::own_folder_of(&target).map(|d| wide(&d.to_string_lossy()));
-                let dir = dir.as_ref().map_or(null(), |d| d.as_ptr());
-                // SAFETY: null-terminated strings that live through the call; a null verb is its
-                // default command.
-                let r = unsafe { ShellExecuteW(null_mut(), null(), file.as_ptr(), params, dir, SW_SHOWNORMAL) };
-                if r as usize <= 32 {
-                    log(&format!("folders: could not open an item (ShellExecute error {})", r as usize));
+                // In the folder shown, as Explorer's folder view starts it (the audit of 2026-12-02,
+                // finding 3; measured again 2026-12-19), through the one way every start goes. One of
+                // a portable copy's own programs is told where its data is (`log::flag_for`). A null
+                // verb is its default command.
+                let shown = Path::new(&target).parent();
+                let start = bevel_winkit::open::Open {
+                    args: bevel_winkit::log::flag_for(Path::new(&target)),
+                    verb: None,
+                    folder: shown.map_or(bevel_winkit::open::Folder::Keep, bevel_winkit::open::Folder::ShownIn),
+                    wait: true,
+                    ..bevel_winkit::open::Open::new(&target)
+                };
+                if let Err(e) = bevel_winkit::open::open(&start) {
+                    log(&format!("folders: could not open an item (ShellExecuteEx error {e})"));
                 }
             });
             if let Err(e) = spawned {
@@ -5317,6 +5404,7 @@ fn remember_places_in(
     shows: &Shows,
     session: &mut HashMap<String, bevel_core::folder::saved::MovedRecord>,
 ) -> bool {
+    if form.is_seven() { return false; }
     let era = form.era;
     let key = shows.key();
     if form.view.items.is_empty() {
@@ -5368,6 +5456,7 @@ fn remember_places_in(
 /// as the view's own step moves an icon (95, 98); 2000's own step puts the icons back in order,
 /// so there the record goes (brief 105, 1). True if folders.txt's record changed.
 fn load_places(h: &mut FolderHost, when: Relaid) -> bool {
+    if h.form.is_seven() { return false; }
     let era = h.form.era;
     let key = h.shows.key();
     let (places, last) = SAVED.with(|s| {
@@ -5457,6 +5546,7 @@ fn refresh_places(h: &mut FolderHost) -> bool {
 
 /// Remembers how a window's folder is shown (95's and 98's Explorer: its own view).
 fn remember_view(h: &FolderHost) {
+    if h.form.is_seven() { return; }
     let era = h.form.era;
     let state = h.form.view_state();
     let key = h.shows.key();
@@ -5727,6 +5817,9 @@ fn go_typed(hwnd: HWND) {
     let opening = shows.is_none() && !text.trim().is_empty();
     kit::update::<FolderHost>(|h| {
         h.form.set_list(None);
+        if let Some(p) = shows.as_ref() {
+            h.form.seven_typed(p.place());
+        }
         // Something handed to Windows: the typed text stays until it is known whether it opened.
         if !opening {
             let back = h.form.field.place_text.clone();
@@ -5750,15 +5843,18 @@ fn go_typed(hwnd: HWND) {
             let tab = kit::with::<FolderHost, _>(|h| h.tab).unwrap_or(0);
             let hub = HUB.with(Cell::get) as isize;
             let spawned = bevel_winkit::worker::spawn("folder address", move || {
-                bevel_winkit::com::init();
-                let (file, folder) = (wide(&target), wide(&start_in));
                 // One of a portable copy's own programs is told where its data is (`log::flag_for`).
-                let flag = bevel_winkit::log::flag_for(Path::new(&target)).map(wide);
-                let params = flag.as_ref().map_or(null(), |f| f.as_ptr());
-                // SAFETY: null-terminated strings; a null verb is the default command.
-                let r = unsafe { ShellExecuteW(null_mut(), null(), file.as_ptr(), params, folder.as_ptr(), SW_SHOWNORMAL) };
-                if r as usize <= 32 {
-                    log(&format!("folders: what was typed into the address bar could not be opened (ShellExecute error {})", r as usize));
+                // A null verb is the default command; it starts in the folder shown (else the person's).
+                let start = bevel_winkit::open::Open {
+                    args: bevel_winkit::log::flag_for(Path::new(&target)),
+                    verb: None,
+                    folder: bevel_winkit::open::Folder::Given(Path::new(&start_in)),
+                    wait: true,
+                    ..bevel_winkit::open::Open::new(&target)
+                };
+                let r = bevel_winkit::open::open(&start);
+                if let Err(e) = r {
+                    log(&format!("folders: what was typed into the address bar could not be opened (ShellExecuteEx error {e})"));
                     ADDRESS_FAILED.lock().map(|mut f| f.push((owner, tab, target))).ok();
                     // SAFETY: posting to the program's own hidden window.
                     unsafe { PostMessageW(hub as HWND, WM_ITEMS.id(), 0, 4) };
@@ -5778,6 +5874,13 @@ fn go_typed(hwnd: HWND) {
 /// New > Folder or New > Text Document: made in the folder under Windows' own default name and
 /// selected once it shows.
 fn new_item(dir: &Path, folder: bool) {
+    if let Some(id) = make_item(dir, folder) {
+        kit::with::<FolderHost, _>(|h| h.select = Some(id));
+    }
+}
+
+/// A navigation pane command can create an item outside the current list.
+fn make_item(dir: &Path, folder: bool) -> Option<String> {
     let (base, extension) = if folder { ("New folder", "") } else { ("New Text Document", ".txt") };
     let name = bevel_core::desktop::new_name(base, extension, |n| dir.join(n).exists());
     let path = dir.join(&name);
@@ -5785,10 +5888,12 @@ fn new_item(dir: &Path, folder: bool) {
     match made {
         Ok(()) => {
             log("folders: New made an item");
-            let id = path.to_string_lossy().into_owned();
-            kit::with::<FolderHost, _>(|h| h.select = Some(id));
+            Some(path.to_string_lossy().into_owned())
         }
-        Err(e) => log(&format!("folders: New could not make an item: {e}")),
+        Err(e) => {
+            log(&format!("folders: New could not make an item: {e}"));
+            None
+        }
     }
 }
 
@@ -6682,6 +6787,18 @@ fn test_command(window: HWND, l: u64) {
             }
             TEST_TAB_NEXT => step_tab(window, true),
             TEST_TAB_CLOSE => FolderHost::activate(Part::TabClose),
+            c if (TEST_SEVEN..TEST_SEVEN + 4).contains(&c) => {
+                use bevel_core::folder::seven::{Hit, commands::Button as B};
+                let b = [B::Organize, B::View, B::Title(0), B::NewFolder][c - TEST_SEVEN];
+                if kit::with::<FolderHost, _>(|h| h.form.is_seven()).unwrap_or(false) {
+                    if b == B::Title(0) {
+                        kit::update::<FolderHost>(|h| h.form.seven_menu_focus(Some(0)));
+                    }
+                    FolderHost::activate(Part::Seven(Hit::Button(b)));
+                } else {
+                    log("folders: a test's Windows 7 command outside the 7 look");
+                }
+            }
             TEST_MOVE => {
                 let before = saved_text();
                 kit::update::<FolderHost>(|h| {
@@ -6907,7 +7024,9 @@ fn tick_needed() -> bool {
     kit::windows::<FolderHost>().into_iter().any(|hwnd| {
         kit::scope::<FolderHost, _>(hwnd, || {
             kit::with::<FolderHost, _>(|h| {
-                h.form.slow_rename_waiting() || (h.form.tree_shown && (h.form.tree.has_wanted() || !h.reread.is_empty() || h.settle.is_some()))
+                h.form.slow_rename_waiting() || h.form.seven_tree_pending()
+                    || (h.form.seven_pane_visible() && !h.reread.is_empty())
+                    || (h.form.tree_shown && (h.form.tree.has_wanted() || !h.reread.is_empty() || h.settle.is_some()))
             })
         })
         .unwrap_or(true)
@@ -7023,7 +7142,7 @@ fn main() {
     // safety review of 2026-11-18, C5: two programs each saved their own picture of it).
     let holder = take_hub_place();
     HUB_HOLDER.store(holder, Ordering::SeqCst);
-    let (era, look, tabs_now) = look::load_with_tabs();
+    let (era, look, tabs_now) = seven_window::settings();
     let (era, _) = xp_look(era, &look);
     bevel_winkit::com::init();
     // Windows' drag and drop for files between the windows and other programs.
@@ -7352,6 +7471,8 @@ mod tests {
             TEST_FOLDER_OPTIONS,
             TEST_SLOW_READING,
             TEST_MOVE,
+            TEST_SEVEN,
+            TEST_SEVEN + 3,
         ];
         let ordinary = Shows::Folder(std::path::PathBuf::from(r"C:\Some folder"));
         for code in 0..=300usize {

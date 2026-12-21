@@ -46,7 +46,7 @@ static PICTURE: AtomicUsize = AtomicUsize::new(0);
 /// The icon's description for Shell_NotifyIcon (`picture`: with NIF_ICON).
 fn data(bar: HWND, picture: HICON) -> NOTIFYICONDATAW {
     let mut tip = [0u16; 128];
-    for (slot, unit) in tip.iter_mut().zip(TOOLTIP.encode_utf16().take(127)) {
+    for (slot, unit) in tip.iter_mut().zip(bevel_core::language::tr(TOOLTIP).encode_utf16().take(127)) {
         *slot = unit;
     }
     let mut d = NOTIFYICONDATAW {
@@ -63,6 +63,18 @@ fn data(bar: HWND, picture: HICON) -> NOTIFYICONDATAW {
         d.hIcon = picture;
     }
     d
+}
+
+/// Settings can change the language while Windows is showing our icon.
+pub fn refresh_tip(bar: HWND) {
+    if wanted() {
+        let mut info = data(bar, std::ptr::null_mut());
+        info.uFlags = NIF_TIP | NIF_SHOWTIP;
+        // SAFETY: the same initialized structure and window identifier as in show().
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &info) } == 0 {
+            log("own icon: Windows did not accept the new tooltip");
+        }
+    }
 }
 
 /// Bevel95's program icon at Windows' small icon size for `dpi` (loaded once per showing).

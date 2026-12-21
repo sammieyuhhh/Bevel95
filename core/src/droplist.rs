@@ -128,6 +128,8 @@ impl DropList {
         dots: Option<(i32, i32)>,
         held: impl Fn(i32) -> bool,
     ) {
+        // (above size 1 drawn sharp, nothing noted before the list is laid again over it: `kit_letters`)
+        crate::kit_letters::cover(fb, self.frame, false);
         fb.frame(self.frame, rgb(0x000000), rgb(0x000000));
         let rows = self.rows_rect();
         fb.fill(rows, rgb(0xFFFFFF));

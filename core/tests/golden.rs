@@ -29,6 +29,8 @@ use bevel_core::properties;
 use bevel_core::window_icons::{self, ClassicWindow};
 use bevel_core::{icons, start};
 
+mod translated;
+
 const WIDTH: i32 = 640;
 const SCREEN_H: i32 = 480;
 const CLOCK: &str = "3:45 PM";
@@ -1789,6 +1791,35 @@ fn welcome_scene_listing(theme: &Theme, era: Era, fonts: &Fonts, style: bevel_co
     fb
 }
 
+/// The welcome's Language list open (2026-12-18), its seventh row (日本語) under the pointer, the
+/// focus on the list: the welcome of a first start over a bar in `era`'s look, at `scale` (whole sizes
+/// are the 1x picture enlarged in the classic looks). The names in other alphabets are drawn from the
+/// recorded measures (`with_metrics`): their places and widths are Windows' letters', their ink a box.
+fn welcome_language_scene(theme: &Theme, era: Era, _fixture_fonts: &Fonts, scale: Scale) -> Framebuffer {
+    use bevel_core::kit::Form;
+    use bevel_core::welcome::{Answers, Welcome, WelcomeWindow};
+    // The look's stored sheets, as the program draws with (the recorded measures are theirs).
+    let (regular, bold) = (bevel_core::text::stored(theme.font_face, theme.font_px, false).unwrap(), bevel_core::text::stored(theme.font_face, theme.font_px, true).unwrap());
+    let fonts = &Fonts { regular: &regular, bold: &bold };
+    bevel_core::text::extra::fixtures::with_metrics(bevel_core::language::Language::En, || {
+        let answers = Answers { era, ..Answers::default() };
+        let mut w = WelcomeWindow::new(Welcome::new(answers, Scale::whole(2)).with_exit_shortcut(true), fonts.regular);
+        w.layout(fonts);
+        open_language_list(&mut w);
+        let (width, height) = w.size();
+        let mut fb = Framebuffer::new(width, height, 0);
+        w.paint(&mut fb, theme, fonts);
+        scale.enlarge(&fb)
+    })
+}
+
+/// The welcome's Language list opened from the keyboard (Alt+L, F4), the pointer on 日本語's row.
+fn open_language_list(w: &mut bevel_core::welcome::WelcomeWindow) {
+    w.welcome.focus = bevel_core::welcome::Part::LanguageList;
+    w.welcome.keys = true;
+    w.welcome.drop = Some(6);
+}
+
 /// "Before you start" (2026-12-11), as a fresh portable copy shows it before anything else.
 fn before_note_scene(theme: &Theme, fonts: &Fonts) -> Framebuffer {
     use bevel_core::kit::Form;
@@ -2615,6 +2646,10 @@ fn scenes() -> Vec<Scene> {
         add("setup-first-run", "Bevel95 Setup on a PC without Bevel95 (the one file started): install it (a portable copy is the portable zip since 2026-12-03)", setup_scene(theme, era, &fonts, "first-run"));
         add("welcome", "The first-launch welcome over the bar in this look (2026-12-04: the first-run questions left the installer): the look, the size, the classic desktop, the Windows key, Start with Windows, the check for a new version; the owner's defaults (words and layout provisional)", welcome_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Classic));
         add("run-not-found", "Run, when what was typed cannot be started: the look's own message, titled with what was typed (the Run box stays open, its text selected)", run_message_scene(theme, era, &fonts));
+        add("welcome-language-1", "The welcome's Language list open (2026-12-18), on OK's row, upward over the boxes: Automatic (Windows' language) first and chosen, then every language in its own name (the other alphabets' letters drawn here as the recorded measures' boxes)", welcome_language_scene(theme, era, &fonts, Scale::ONE));
+        if era == Era::Win98 {
+            add("welcome-language-2", "The same at size 2: the 1x picture enlarged", welcome_language_scene(theme, era, &fonts, Scale::whole(2)));
+        }
         if era == Era::Win2000 {
             add("welcome-7", "The first-launch welcome over a bar in Windows 7's style (its windows in the 2000 look): 7 chosen, the classic desktop grayed with its tick kept", welcome_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven));
         }
@@ -3663,7 +3698,7 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
         scenes.push(Scene {
             section,
             name: format!("win7-hd-aero-{label}"),
-            caption: "7 bar with Aero drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, the glass the 100% glass enlarged smoothly, the parts sampled at the size, the letters Windows 7's own at the size (above 2 the 24 px ones enlarged); a stack of three, a pinned program, two notification icons behind the arrow",
+            caption: "7 bar with Aero drawn from Bevel95's own masters (2026-12-15): the 100% layout times the size, the glass the 100% glass enlarged smoothly, the parts sampled at the size, the letters Windows 7's own at the size; a stack of three, a pinned program, two notification icons behind the arrow",
             image: seven_hd_scene(q, true, true, Letters::Smooth, None, false, false, 640),
         });
     }
@@ -3786,6 +3821,27 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
         scenes.push(Scene { section: vsection, name: format!("vista-hd-start-menu-{label}"), caption: "Vista's Start menu drawn from its masters: the body with its top corners' fractional coverage, the tile, the rows, the search box with its magnifier and hint, the power, lock and arrow buttons, the bold words Vista's own; Documents under the pointer", image: vista_menu_scene(q) });
         scenes.push(Scene { section: vsection, name: format!("vista-hd-popup-{label}"), caption: "Vista's popup menu drawn from its masters (Vista's own entry under the pointer, check background; the border, face, gutter, check, arrow and separator 7's, byte for byte Vista's at 100%)", image: vista_popup_scene(q) });
         scenes.push(Scene { section: vsection, name: format!("vista-hd-tooltip-{label}"), caption: "Vista's tooltip from its master (771's), its rounded corners' coverage over what is behind", image: vista_tooltip_scene(q) });
+    }
+    // 2026-12-17: Quick Launch with many icons under Vista shows them all while the bar has room.
+    for (q, label) in [(4, "1"), (8, "2")] {
+        scenes.push(Scene {
+            section: vsection,
+            name: format!("vista-quick-launch-14-{label}"),
+            caption: "Vista bar 1024 columns wide (1x) with Show desktop, Windows Explorer's stand-in and twelve made-up shortcuts on Quick Launch (2026-12-17): the band grows to show all fourteen, no chevron, the task buttons after it; at 2 drawn from the masters",
+            image: vista_quick_scene(q, 1024, 12, false),
+        });
+        scenes.push(Scene {
+            section: vsection,
+            name: format!("vista-quick-launch-full-{label}"),
+            caption: "The same fourteen icons on a bar of 683 columns (a 1366 wide screen at size 2): the band grows only until the task area keeps one full button and the page arrows; the rest behind the chevron, drawn pushed in while its list is open",
+            image: vista_quick_scene(q, 683, 12, true),
+        });
+        scenes.push(Scene {
+            section: vsection,
+            name: format!("vista-quick-list-{label}"),
+            caption: "Quick Launch's \u{bb} list under Vista in Vista's own popup menu (2026-12-17; before, 2000's classic cascade): each icon in the gutter, its name, the second under the pointer; at 2 from the masters, the pictures resampled smoothly (the bar lays ones read at the size over them)",
+            image: vista_quick_list_scene(q),
+        });
     }
     scenes.push(Scene { section: vsection, name: "vista-hd-orb-2".into(), caption: "The Vista orb at 2: resting, under the pointer, held, the menu open; each the cap above the bar and the bar's part from one sample", image: vista_orb_scene(8) });
     scenes.push(Scene { section: vsection, name: "vista-hd-list-2".into(), caption: "Vista's group list at 2 from its masters: the dark face, the second entry under the pointer, the windows' pictures (the first given large), white names", image: vista_list_scene(8) });
@@ -3925,6 +3981,7 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
                 ("run", "Windows 7's own Run under the 7 style (measured on the Reference PC: its picture, words, editable box and buttons) in Windows 7's frame (Aero's or Basic's)"),
                 ("about", "About Bevel95 under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
                 ("welcome", "The welcome under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
+                ("welcome-language", "The welcome under the 7 style with its Language list open (2026-12-18): Windows 7's list, its rows at the final size above 1 (the other alphabets' letters drawn here as the recorded measures' boxes)"),
                 ("quick-search", "Quick Search with \"p\" typed under the 7 style: Windows 7's frame (Aero's or Basic's), colours and controls"),
                 ("datetime", "Date/Time Properties under the 7 style: 2000's pages in Windows 7's frame (Aero's or Basic's), colours and controls"),
             ] {
@@ -3957,6 +4014,7 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             ("run", "Windows Vista's Run under the Vista style: the same client as Windows 7's (Vista's capture: two rows higher in Vista Basic's two-row-shorter caption), Vista's push buttons, Vista Basic's frame and close face"),
             ("about", "About Bevel95 under the Vista style: Vista Basic's frame, Vista's colours and controls"),
             ("welcome", "The welcome under the Vista style: Vista Basic's frame, Vista's colours and controls"),
+            ("welcome-language", "The welcome under the Vista style with its Language list open (2026-12-18; the other alphabets' letters drawn here as the recorded measures' boxes)"),
             ("quick-search", "Quick Search with \"p\" typed under the Vista style: Vista Basic's frame, Vista's colours and controls; the field Vista's editable box, the list Vista's list box without column headers, the chosen row Vista's light blue"),
             ("notify-icons", "Bevel95's Notification Icons (Bevel95 Settings > Taskbar > Customize...) under the Vista style: Vista Basic's frame and Vista's controls (until 2026-12-16 XP's Customize Notifications)"),
             ("size-question", "The bar's Size question (a size between whole numbers drawn exactly) under the Vista style: Vista Basic's frame and Vista's push buttons"),
@@ -3988,6 +4046,46 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
         caption: "Vista's Shut Down Windows with its list open on a PC that can hibernate: Switch User, Log off, Restart, Sleep, Hibernate, Shut Down (Vista's words and capitals)",
         image: shut_down_scene(4, true, true, true, true),
     });
+    // 2026-12-19, the person's photograph of Quick Search at 2 under 7 ("the first letter gets barely
+    // cut off", "the app icons look low res there"): the typed line at the final size whole, the rows'
+    // pictures at the final size, at 1.5 and 2, under 7 Aero and Vista.
+    for (q, label) in [(6, "1-5"), (8, "2")] {
+        for (which, caption) in [
+            ("quick-search-b", "Quick Search with \"b\" typed drawn from the masters (2026-12-19): the typed letter in Segoe UI at the final size, its stem whole, the caret after it; the commands' pictures at the final size (Bevel95's own B, the Recycle Bin's classic picture enlarged smoothly, Windows' own Settings pages' picture until read: here the classic one enlarged smoothly)"),
+            ("quick-search-n", "Quick Search with \"n\" typed drawn from the masters (2026-12-19): the programs' pictures at the final size (Notepad as read; the others their small picture enlarged smoothly until read), Windows 7's own Windows Explorer, Run and Shut Down Windows' pictures"),
+        ] {
+            scenes.push(Scene { section, name: format!("win7-{which}-aero-{label}"), caption, image: seven_framed_scene(which, q, false) });
+            scenes.push(Scene { section, name: format!("vista-{which}-{label}"), caption, image: framed_scene(which, q, true, true) });
+        }
+    }
+    // 2026-12-17, an outside review: an open list at the final size shows only its own rows (the
+    // window's letters, parts and frame noted before it are kept out of it, `kit_letters::Cover`).
+    for (q, label) in [(6, "1-5"), (8, "2")] {
+        scenes.push(Scene {
+            section,
+            name: format!("win7-hd-settings-theme-open-{label}"),
+            caption: "Bevel95 Settings' Theme page under 7 Aero drawn from the masters with its Look list open, the second row highlighted: the list's rows in Segoe UI at the final size, nothing of the page under it showing through",
+            image: sheet_scene_with(q, properties::Sheet::Bevel95, 1, false, false, None, Some((properties::Part::LookList, 1))),
+        });
+        scenes.push(Scene {
+            section,
+            name: format!("vista-settings-theme-open-{label}"),
+            caption: "The same page under the Vista style with its Look list open",
+            image: sheet_scene_with(q, properties::Sheet::Bevel95, 1, true, true, None, Some((properties::Part::LookList, 1))),
+        });
+        scenes.push(Scene {
+            section,
+            name: format!("win7-shutdown-open-aero-{label}"),
+            caption: "Windows 7's Shut Down Windows under Aero drawn from the masters with its list open on a PC that can hibernate: the description and the buttons under the list kept out of it",
+            image: shut_down_scene(q, false, false, true, true),
+        });
+        scenes.push(Scene {
+            section,
+            name: format!("vista-shutdown-open-{label}"),
+            caption: "Windows Vista's Shut Down Windows drawn from the masters with its list open on a PC that can hibernate",
+            image: shut_down_scene(q, true, true, true, true),
+        });
+    }
     // 2026-12-16: Windows 7's own Taskbar and Start Menu Properties (its Taskbar tab) and Date and Time,
     // Aero and Basic, at 1 and at 2 the upscaled way.
     for (basic, look) in [(false, "aero"), (true, "basic")] {
@@ -4081,12 +4179,46 @@ fn framed_scene(which: &str, quarters: i32, basic: bool, vista: bool) -> Framebu
             let welcome = bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1));
             drawn(SevenFramed::new(bevel_core::welcome::WelcomeWindow::new(welcome, f.regular), glass()), quarters, &f, theme)
         }
-        "quick-search" => {
+        // 2026-12-18: its Language list open (`welcome_language_scene`).
+        "welcome-language" => bevel_core::text::extra::fixtures::with_metrics(bevel_core::language::Language::En, || {
+            let welcome = bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1));
+            let mut w = bevel_core::welcome::WelcomeWindow::new(welcome, f.regular);
+            open_language_list(&mut w);
+            drawn(SevenFramed::new(w, glass()), quarters, &f, theme)
+        }),
+        "quick-search" | "quick-search-b" | "quick-search-n" => {
             use bevel_core::find::{self, FindWindow};
             let mut window = FindWindow::new(Era::Win2000, find::programs(&sample_programs()), true);
-            // (the host's: under 7 and Vista the list as theirs)
+            // (the host's: under 7 and Vista the list as theirs; above size 1 the rows' pictures at the
+            // final size, 2026-12-19)
             window.plain_list = true;
-            window.typed('p');
+            let s = Scale::from_quarters(quarters);
+            if quarters > 4 {
+                let style = if vista { bevel_core::theme::BarStyle::Vista } else { bevel_core::theme::BarStyle::Seven };
+                window.set_sharp(Some((s.len(16), style)));
+            }
+            // (2026-12-19, the made-up rows with pictures: Notepad's, Minesweeper's and Solitaire's of
+            // the core; at the final size Windows 7's own Notepad as read, the others their 16 enlarged
+            // smoothly as while not read yet)
+            if which != "quick-search" {
+                for i in 0..window.programs.len() {
+                    let p = &window.programs[i];
+                    if p.command.is_some() {
+                        continue;
+                    }
+                    let notepad = p.name == "Notepad";
+                    let small = sample_program_icon(Era::Win2000, &Item { name: p.name.clone(), target: p.target.clone() });
+                    window.set_icon(i, small);
+                    if quarters > 4 && notepad {
+                        window.set_final(i, bevel_core::style_pictures::seven_window(ClassicWindow::Notepad, s.len(16)));
+                    }
+                }
+            }
+            window.typed(match which {
+                "quick-search" => 'p',
+                "quick-search-b" => 'b',
+                _ => 'n',
+            });
             drawn(SevenFramed::new(window, glass()), quarters, &f, theme)
         }
         "notify-icons" => {
@@ -4157,6 +4289,11 @@ fn seven_hd_sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, ba
 
 /// The same under the 7 style (`vista` false) or the Vista style (Vista Basic's frame and dress).
 fn sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool, vista: bool, hot: Option<(i32, i32)>) -> Framebuffer {
+    sheet_scene_with(quarters, sheet, page, basic, vista, hot, None)
+}
+
+/// The same with a drop-down list open (`open`: the list and its highlighted row).
+fn sheet_scene_with(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool, vista: bool, hot: Option<(i32, i32)>, open: Option<(properties::Part, usize)>) -> Framebuffer {
     use bevel_core::aero_controls::Glass;
     use bevel_core::kit::Form;
     use bevel_core::theme::BarStyle;
@@ -4166,6 +4303,7 @@ fn sheet_scene(quarters: i32, sheet: properties::Sheet, page: usize, basic: bool
     let values = properties::Values { bar_style: style, seven_aero: !basic, ..settings_values(&WIN2000, Era::Win2000) };
     let mut p = properties::Properties::new(sheet, Era::Win2000, values);
     p.show_page(page);
+    p.drop = open;
     let mut w = properties::PropertiesWindow::new(p, &f);
     w.layout(&f);
     let glass = |fb: Framebuffer| Glass { glass: fb, at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista };
@@ -4370,6 +4508,91 @@ fn every_master_lies_on_its_part() {
         }
     }
     assert!(faults.is_empty(), "masters beside their parts:\n{}", faults.join("\n"));
+}
+
+/// An open drop-down list above size 1 drawn from the masters (the outside review of 2026-12-17: the
+/// window's letters noted at 1x were drawn again over the open list at the final size, and its parts
+/// and frame laid over it): inside the list's rectangle every pixel is the list's 1x picture enlarged
+/// with its own rows' letters at the final size, nothing else; with the old order (no covers) the
+/// same windows differ there. Bevel95 Settings' Theme page (its Look list) and Shut Down Windows (on a
+/// PC that can hibernate), 7 Aero, 7 Basic and Vista, at 1.25, 1.5, 2 and 3.
+#[test]
+fn an_open_list_shows_nothing_of_what_lies_under_it() {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::kit::Form;
+    use bevel_core::kit_letters::{self, Cover};
+    use bevel_core::theme::BarStyle;
+    let f = Fonts { regular: bevel_core::text::tahoma_cleartype(false), bold: bevel_core::text::tahoma_cleartype(true) };
+    bevel_core::aero_controls::set_upscaled(true);
+    bevel_core::aero_controls::set_vista_upscaled(true);
+    let mut checked = 0;
+    let mut check = |name: &str, size: (i32, i32), glass: &Glass, paint: &mut dyn FnMut(&mut Framebuffer)| {
+        // The 1x painting as the host notes it: its lines, parts and covers.
+        let mut one = Framebuffer::new(size.0, size.1, 0xFF00_0000);
+        let ((((), _), lines), covers) = kit_letters::covered(true, || kit_letters::record(true, || bevel_core::luna::parts(true, || paint(&mut one))));
+        assert_eq!(covers.len(), 1, "{name}: the open list is one cover");
+        let cover: Cover = covers[0];
+        // (a line's cell, 13 rows from its top, meeting the list)
+        let under = lines[..cover.lines].iter().filter(|l| {
+            let c = cover.rect;
+            l.at.0 < c.right() && l.at.0 + l.width > c.x && l.at.1 < c.bottom() && l.at.1 + 13 > c.y
+        });
+        assert!(under.count() > 0, "{name}: lines of the window lie under the list (the fault can show)");
+        assert!(lines.len() - cover.lines >= 5, "{name}: the list's own rows are noted ({})", lines.len() - cover.lines);
+        for q in [5, 6, 8, 12] {
+            let s = Scale::from_quarters(q);
+            let (big, shares) = bevel_core::kit_corners::sharp(size, s, true, glass, &mut *paint);
+            // What the list must show: its 1x picture enlarged and its own rows' letters, nothing else.
+            let mut clean = s.enlarge(&one);
+            kit_letters::lay(&mut clean, &lines[cover.lines..], s);
+            let r = s.rect(cover.rect);
+            let mut differ = 0;
+            for y in r.y..r.bottom() {
+                for x in r.x..r.right() {
+                    if big.get(x, y) != clean.get(x, y) || shares[(y * big.width + x) as usize] != 255 {
+                        differ += 1;
+                    }
+                }
+            }
+            assert_eq!(differ, 0, "{name} at {q}/4: {differ} pixels of the open list are not the list's own");
+            // The list's rows have letters at the final size (not the bare list).
+            let bare = s.enlarge(&one);
+            assert!((r.y..r.bottom()).any(|y| (r.x..r.right()).any(|x| big.get(x, y) != bare.get(x, y))), "{name} at {q}/4: the rows' letters");
+            // With the old order (every line laid over the list) the same picture differs inside it.
+            let mut old = s.enlarge(&one);
+            kit_letters::lay(&mut old, &lines, s);
+            assert!((r.y..r.bottom()).any(|y| (r.x..r.right()).any(|x| old.get(x, y) != clean.get(x, y))), "{name} at {q}/4: the old order shows the lines under the list");
+            checked += 1;
+        }
+    };
+    for (basic, vista) in [(false, false), (true, false), (true, true)] {
+        let tag = if vista { "Vista" } else if basic { "7 Basic" } else { "7 Aero" };
+        let theme = if vista { &bevel_core::theme::VISTA_DIALOGS } else { &bevel_core::theme::WIN7_DIALOGS };
+        let glass = |w: i32, h: i32| Glass { glass: Framebuffer::new(w, h, rgb(0x6F8DB4)), at: (100, 100), screen: (1920, 1080), basic: basic || vista, active: true, vista };
+        // Bevel95 Settings' Theme page, its Look list open on the second row.
+        let style = if vista { BarStyle::Vista } else { BarStyle::Seven };
+        let values = properties::Values { bar_style: style, seven_aero: !basic, ..settings_values(&WIN2000, Era::Win2000) };
+        let mut p = properties::Properties::new(properties::Sheet::Bevel95, Era::Win2000, values);
+        p.show_page(1);
+        p.drop = Some((properties::Part::LookList, 1));
+        let mut w = properties::PropertiesWindow::new(p, &f);
+        w.layout(&f);
+        w.seven = Some(glass(1, 1));
+        let size = w.size();
+        w.seven = Some(glass(size.0, size.1));
+        let g = w.frame_glass().cloned().unwrap();
+        check(&format!("Theme page ({tag})"), size, &g, &mut |fb| bevel_core::aero_controls::dressed(vista, || w.paint(fb, theme, &f)));
+        // Shut Down Windows, its list open.
+        use bevel_core::seven::shut_down::{Choice, Part, ShutDownWindow};
+        let mut w = ShutDownWindow::new(Choice::ShutDown, glass(1, 1), true);
+        w.layout(&f);
+        w.show_keys();
+        w.press(Some(Part::List), 0, 0);
+        let size = w.size();
+        let g = w.frame_glass().cloned().unwrap();
+        check(&format!("Shut Down Windows ({tag})"), size, &g, &mut |fb| w.paint(fb, theme, &f));
+    }
+    assert_eq!(checked, 2 * 3 * 4);
 }
 
 /// A property sheet painted a second time (its frame kept from the first) still shows its title
@@ -4884,6 +5107,61 @@ fn vista_popup_scene(quarters: i32) -> Framebuffer {
     let mut menu = Menu::new(entries);
     menu.hover = Some(3);
     menu.show_keys = true;
+    menu.vista = true;
+    menu.seven_dpi = Some(dpi);
+    let layout = bevel_core::seven::popup::layout(&menu, dpi);
+    let mut fb = Framebuffer::new(layout.width, layout.height, rgb(0x000000));
+    if quarters == 4 {
+        bevel_core::seven::popup::paint(&mut fb, &menu, &layout, dpi);
+        return fb;
+    }
+    let ((), rec) = bevel_core::seven4::popup::record(|| bevel_core::seven::popup::paint(&mut fb, &menu, &layout, dpi));
+    bevel_core::seven4::popup::upscale(&rec.expect("the popup was recorded"), Scale::from_quarters(quarters), bevel_core::seven4::bar::Letters::Smooth, &[]).0
+}
+
+/// The made-up pictures of `n` shortcuts (the golden's four, in turn).
+fn made_up_shortcuts(n: usize) -> Vec<Option<Icon>> {
+    [&COMPUTER, &DOCUMENT, &MAIL, &FOLDER].iter().cycle().take(n).map(|a| Some(icon(a, 1))).collect()
+}
+
+/// The Vista bar `width` 1x columns wide at Bevel95's size `quarters` with Quick Launch's Show
+/// desktop, Windows Explorer's stand-in (a folder) and `shortcuts` made-up shortcuts, three windows,
+/// two notification icons and the clock (`open`: six notification icons, two of them the system's,
+/// and the chevron's list open).
+fn vista_quick_scene(quarters: i32, width: i32, shortcuts: usize, open: bool) -> Framebuffer {
+    let theme = &bevel_core::theme::WINVISTA;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let mut icons = vec![Some(bevel_core::vista::show_desktop_picture()), Some(icon(&FOLDER, 1))];
+    icons.extend(made_up_shortcuts(shortcuts));
+    let bar = Bar {
+        tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active), task("Notes", &DOCUMENT, TaskState::Normal), task("Pictures", &FOLDER, TaskState::Normal)],
+        tray: [&COMPUTER, &FOLDER, &MAIL, &DOCUMENT, &COMPUTER, &FOLDER].iter().take(if open { 6 } else { 2 }).map(|a| Some(icon(a, 1))).collect(),
+        system_icons: if open { 2 } else { 0 },
+        xp_arrow: Some(false),
+        clock: "3:45 PM".into(),
+        clock_widest: WIDEST.into(),
+        quick_launch: Some(bevel_core::quick_launch::Band { icons, hot: Some(3), list_open: open, ..Default::default() }),
+        ..Bar::default()
+    };
+    let mut fb = Framebuffer::new(width, bevel_core::vista::H, 0);
+    if quarters == 4 {
+        paint::paint_bar(&mut fb, theme, &fonts, &bar);
+        return fb;
+    }
+    let (_, rec) = bevel_core::vista4::bar::record(|| paint::paint_bar(&mut fb, theme, &fonts, &bar));
+    bevel_core::vista4::bar::upscale(&rec.expect("the Vista bar was recorded"), Scale::from_quarters(quarters), bevel_core::seven4::bar::Letters::Smooth)
+}
+
+/// Quick Launch's "»" list under Vista (`quick_launch::list_menu` in Vista's popup dress, as the bar
+/// opens it): five made-up shortcuts, the second under the pointer.
+fn vista_quick_list_scene(quarters: i32) -> Framebuffer {
+    let dpi = bevel_core::seven::Dpi::P100;
+    let names = ["Notes", "Mail", "Pictures", "Calculator", "My Documents"];
+    let rows: Vec<(String, Option<Icon>)> = names.iter().map(|n| n.to_string()).zip(made_up_shortcuts(names.len())).collect();
+    let all: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let mut menu = bevel_core::quick_launch::list_menu(rows, &all);
+    menu.hover = Some(1);
     menu.vista = true;
     menu.seven_dpi = Some(dpi);
     let layout = bevel_core::seven::popup::layout(&menu, dpi);
@@ -5915,15 +6193,19 @@ fn two_fifty_six_color_scenes_use_the_screens_colors() {
 
 #[test]
 fn golden_images_match() {
+    compare_golden_images(scenes().into_iter().map(|s| (s.name, s.image)), "cargo regen-golden");
+}
+
+fn compare_golden_images(images: impl IntoIterator<Item = (String, Framebuffer)>, writer: &str) {
     let mut failures = Vec::new();
-    for Scene { name, image, .. } in scenes() {
+    for (name, image) in images {
         let path = test_dir("golden").join(format!("{name}.png"));
         let actual_path = path.with_extension("actual.png");
         let diff_path = path.with_extension("diff.png");
         let expected = match read_png(&path) {
             Ok(e) => e,
             Err(e) => {
-                failures.push(format!("{name}: cannot read {} ({e}); `cargo regen-golden` creates it", path.display()));
+                failures.push(format!("{name}: cannot read {} ({e}); `{writer}` creates it", path.display()));
                 continue;
             }
         };

@@ -84,6 +84,20 @@ fn allowed(command: WindowCommand, s: WindowState) -> bool {
     }
 }
 
+/// A 3.1 desktop icon has Program Manager's system menu, with Switch To... at the end.
+/// Use the real window's permissions. Never move or size a window parked off screen.
+pub fn desktop_icon_31(state: WindowState) -> Menu {
+    let entries = crate::win31::menu::system_menu(state.maximized, state.minimized, false, state.has_maximize_box);
+    let mut menu = crate::progman::menus::to_menu(&entries);
+    for (i, entry) in menu.entries.iter_mut().enumerate() {
+        if let Some(command) = command_at(i) {
+            entry.disabled = matches!(command, WindowCommand::Move | WindowCommand::Size) || !allowed(command, state);
+        }
+    }
+    menu.hover = Some(0);
+    menu
+}
+
 /// The system menu opened from a program's caption. Windows 2000 gives rows
 /// containing its system bitmaps three more pixels than ordinary menu rows.
 pub fn program_menu(era: Era, state: WindowState) -> Menu {
@@ -152,6 +166,17 @@ mod tests {
 
     fn grayed(m: &Menu) -> Vec<bool> {
         m.entries.iter().filter(|e| e.kind != EntryKind::Separator).map(|e| e.disabled).collect()
+    }
+
+    #[test]
+    fn the_31_icon_uses_the_windows_permissions_and_program_managers_labels() {
+        let state = WindowState { minimized: true, has_maximize_box: false, closable: false, ..NORMAL };
+        let m = desktop_icon_31(state);
+        assert_eq!(grayed(&m), [false, true, true, true, true, true, false]);
+        assert!(m.entries.iter().all(|e| !e.bold));
+        assert_eq!(m.entries[6].parts(), ("&Close", Some("Alt+F4")));
+        assert_eq!(m.entries[8].parts(), ("S&witch To...", Some("Ctrl+Esc")));
+        assert_eq!(m.hover, Some(0));
     }
 
     #[test]

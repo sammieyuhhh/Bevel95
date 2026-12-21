@@ -86,6 +86,8 @@ pub struct BoxLayout {
     /// The Customize band (inside the frame) and its link's words (where a click opens the choice).
     pub band: Rect,
     pub customize: Rect,
+    /// Keep the link that the box was laid out for, including while drawing from the masters.
+    pub link: &'static str,
     /// Where the link's letters are drawn from (their cell's top-left corner), and their size.
     pub customize_at: (i32, i32),
     pub letters_px: i32,
@@ -110,18 +112,23 @@ pub fn layout(dpi: Dpi, n: usize, aero: bool) -> BoxLayout {
     let columns = columns(n);
     let rows = n.div_ceil(columns).max(1);
     let cells_w = columns as i32 * cell;
+    let link = crate::language::tr(CUSTOMIZE);
+    let translated = crate::language::current() != crate::language::Language::En;
+    let link_width = if translated { super::menu::label_width(link) } else { 66 };
     // The frame, the face's width, the cells' left, their margins above and below, the band's
     // rows, and the link's ink in the band.
     let (edge, face, left, (above, below), band_h, ink) = if aero {
         let edge = flyout::border(dpi);
-        let link = 66;
         let grid = GRID_LEFT + cells_w + GRID_RIGHT;
-        let face = grid.max(link + 31);
-        let ink = (edge + (face - link) / 2 + 1, 17);
+        let face = grid.max(link_width + 31);
+        let ink = (edge + (face - link_width) / 2 + 1, 17);
         (edge, face, edge + (face - grid) / 2 + GRID_LEFT, (GRID_TOP, GRID_BOTTOM), 43, ink)
     } else {
         let (l, r) = (15, 18);
-        (1, l + cells_w + r, 1 + l, (7, 7), BAND_H, (LINK_X, LINK_Y))
+        let grid = l + cells_w + r;
+        let face = if translated { grid.max(link_width + 31) } else { grid };
+        let ink_x = if translated { (face - link_width) / 2 + 2 } else { LINK_X };
+        (1, face, 1 + l + (face - grid) / 2, (7, 7), BAND_H, (ink_x, LINK_Y))
     };
     let width = 2 * edge + face;
     let top = edge + above;
@@ -134,10 +141,11 @@ pub fn layout(dpi: Dpi, n: usize, aero: bool) -> BoxLayout {
     // The link's ink; the letters' cell starts above and left of it by the font's own margins.
     let font = dpi.letters(false);
     let (ink_x, ink_y) = (ink.0, band.y + ink.1);
-    let (dx, dy) = ink_offset(font, CUSTOMIZE);
+    let (dx, dy) = ink_offset(font, link);
     let customize_at = (ink_x - dx, ink_y - dy);
-    let customize = Rect::new(customize_at.0, customize_at.1, font.measure(CUSTOMIZE), font.height);
-    BoxLayout { width, height, cells, icons, columns, rows, band, customize, customize_at, letters_px: dpi.segoe_px() }
+    let hit_width = if translated { link_width } else { font.measure(link) };
+    let customize = Rect::new(customize_at.0, customize_at.1, hit_width, font.height);
+    BoxLayout { width, height, cells, icons, columns, rows, band, customize, link, customize_at, letters_px: dpi.segoe_px() }
 }
 
 /// Where the first ink of `text` drawn at (0, 0) is: its leftmost column and its top row.
@@ -176,7 +184,7 @@ pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes:
     paint_band(fb, l.band);
     // The link's letters: Windows 7's Segoe UI at the box's scale.
     let font = crate::text::segoe(l.letters_px, false);
-    font.draw(fb, l.customize_at.0, l.customize_at.1, CUSTOMIZE, LINK);
+    font.draw(fb, l.customize_at.0, l.customize_at.1, l.link, LINK);
     fb.frame(Rect::new(0, 0, l.width, l.height), FRAME, FRAME);
     for (&(press, lit), &cell) in boxes.iter().zip(&l.cells) {
         super::lay_box(fb, super::TRAY_BOX_PIC, 31, press, lit, cell);

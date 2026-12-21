@@ -714,6 +714,47 @@ mod tests {
         assert!(start_due(Some(("a.lnk", t0)), "a.lnk", t0 + std::time::Duration::from_millis(900), wait));
     }
 
+    /// The report of 2026-12-17 under the 7 look: twelve shortcuts in the Quick Launch folder are
+    /// twelve pinned slots, with four windows running, six notification icons, the clock and date,
+    /// on 1366 and 1920 wide screens at sizes 1, 1.5 and 2 (the 1x bar the screen over the size).
+    /// No slot is ever hidden behind an arrow: they all show while they fit narrowed, and past that
+    /// the bar pages with 7's own arrows, every slot on some page in its order.
+    #[test]
+    fn twelve_pinned_shortcuts_on_the_screens_people_have() {
+        let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let bar = Bar {
+            tasks: (0..4).map(|_| task(TaskState::Normal)).collect(),
+            pinned: (0..12).map(|_| crate::paint::Pinned { icon: None, task: None }).collect(),
+            tray: vec![None; 6],
+            clock: "3:45 PM".into(),
+            date: "12/17/2026".into(),
+            ..Bar::default()
+        };
+        let mut seen = Vec::new();
+        for (screen, quarters) in [(1366, 4), (1366, 6), (1366, 8), (1920, 4), (1920, 6), (1920, 8)] {
+            let width = screen * 4 / quarters;
+            let l = bar_layout(&fonts, width, &bar);
+            let pinned_shown = l.pinned.iter().filter(|r| r.w > 0).count();
+            match l.scroll {
+                None => assert_eq!(pinned_shown, 12, "{screen} at {quarters}: every pinned slot"),
+                Some(s) => {
+                    // Every slot (pinned and running) on some page, in order.
+                    let mut all = 0;
+                    for page in 0..s.rows {
+                        let p = bar_layout(&fonts, width, &Bar { row: page, ..bar.clone() });
+                        all += p.pinned.iter().chain(&p.tasks).filter(|r| r.w > 0).count();
+                    }
+                    assert_eq!(all, 16, "{screen} at {quarters}");
+                }
+            }
+            seen.push((screen, quarters, pinned_shown, l.scroll.map(|s| s.rows)));
+        }
+        // Paging only where 16 slots of at least 48 do not fit: 1366 at 1.5 and at 2, 1920 at 2.
+        assert_eq!(seen.iter().filter(|s| s.3.is_some()).map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(1366, 6), (1366, 8), (1920, 8)], "{seen:?}");
+    }
+
     /// The owner, 2026-11-25 ("icons at 2x on 7"): a live picture's 1x box and the place and size
     /// of its true picture on the enlarged bar at 1, 1.5, 1.75, 2 and 3: 7's 32 and XP's 16 boxes.
     #[test]

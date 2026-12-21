@@ -880,7 +880,7 @@ their parts. The code is [`core/src/find.rs`](../core/src/find.rs).
 | Value | WIN95 / WIN98 | WIN2000 |
 |---|---|---|
 | Window | 330×264, the dialogs' frame and title bar with the look's small Find picture (as a program's window has its picture) and "X" only; title "Quick Search" (until 2026-11-16 "Find: Programs") | the same title (until 2026-11-16 "Search: Programs"), the small Search picture |
-| Where it opens | as Run: 12 right of the screen's left edge, its bottom 12 above the bar | same |
+| Where it opens | since 2026-12-19 in every look and at every size: in the middle of the bar's screen's work area (the screen less the bar), across and down, kept inside it (`find::centred`); it never moves while open (its size never changes). Until then as Run: 12 right of the screen's left edge, its bottom 12 above the bar | same |
 | "&Named:" | at (9, 33) (4 below the field's top; Run's "Open:" sits 3 below) | same |
 | Field | Run's: (58, 29, 263×21), sunken, white; text 1 in from its inside, caret as Run's | text 4 in, as Run's |
 | List | sunken frame (9, 57, 312×181), 7 below the field, as wide as the field reaches; inside white | same |
@@ -3363,7 +3363,7 @@ active caption 000080 with white text, inactive caption FFFFFF with black text, 
 | Group maximized | caption "Program Manager - [Main]"; the group's system box (child bar) 18 wide at the menu bar's left, a black column after it, the titles from 19; the group's restore button (19 x 18) at the menu bar's right; the group's inside the whole client |
 | Run (3.1) | 378 x 161; "Command Line:" (MS Sans Serif 8 bold) at 10,44; field 10,61 235 x 20, black 1 px border, text 3 in, its cell 3 down; Run Minimized's box 10,95, its letters 18 right of the box, a row under its top; OK 294,34, Cancel 294,61, Browse... 294,89, Help 294,123, each 70 x 23; OK shown as the default only once something is typed (captures 11, 30b); at 36,51 from Program Manager's corner |
 | Menu check | VGA.DRV's check 1 in from the menu's border, 2 below the item's top |
-| Quick Search (3.1 dress, Bevel95's own) | Run's dialog 378 x 211: "Search for:" at 10,44, Run's field, a list box 10,89 235 x 106 (rows 13, 8 shown, MS Sans Serif 8 bold, no pictures), Run (default) and Cancel where Run has OK and Cancel; centred on the screen |
+| Quick Search (3.1 dress, Bevel95's own) | Run's dialog 378 x 211: "Search for:" at 10,44, Run's field, a list box 10,89 235 x 106 (rows 13, 8 shown, MS Sans Serif 8 bold, no pictures), Run (default) and Cancel where Run has OK and Cancel; placed as in every look (since 2026-12-19 in the middle of the work area, across and down; until then in the middle of the screen) |
 
 ## Windows 7's task buttons: progress and flashing (measured 2026-12-09 on a clone of the contributor's VM, `core/src/seven/mod.rs`)
 
@@ -3565,10 +3565,28 @@ its fade between states blended (the default button's pulse included); under Win
 close button of Connect to a Network from Basic's masters (the property sheets keep the classic look under Basic, as
 before). A window that holds a secret (the Wi-Fi key box) keeps no picture and wipes its buffers.
 
-Letters (`seven_letters = smooth`): Segoe UI 9 pt at 3 px a quarter (15, 18, 21, 24 px stored for 1.25 to 2);
-above 2 the 24 px letters' ClearType levels enlarged bilinearly by 3 x quarters / 24 (PROVISIONAL until those
-sizes are captured); the clock's digits' tops on the 1x rows (8, 25) times the size, each line centred in the
-clock's space on the screen.
+With `seven_letters = smooth`, Segoe UI 9 pt uses a native sheet every quarter from 12 through 48 px.
+Windows 7 Basic on the Reference PC drew the additional sheets on 2026-12-20 with GDI ClearType,
+white on black and black on white. Each channel's coverage must agree in both captures. Regular has
+468 characters. Italic and bold have printable ASCII and use the normal fallback for other scripts.
+Start search group headings keep the existing 15 px layout, rounded to the nearest whole em pixel
+at each size through 60 px. The additional sheets cover the translated headings and counts.
+The clock's digits start on the 1x rows (8, 25) times the size, each line centred in its space.
+Original Pixels keeps the 100% letters. The Vista look draws from the same sheets of the final size
+(they are Windows 7's Segoe UI; Vista's own is an earlier version of it).
+
+### Windows 7 icon variants at high DPI
+
+Choose the design by its use at 100% before calculating the destination rectangle.
+The Windows 7 Basic Reference PC's All Programs view and taskbar show the flat 16 px
+Media Player in a row and the stacked 32 px player on the bar. The upright folder is
+the same small design used in Explorer. Compare imageres.dll group 1023, Notepad group 2
+and Media Player IDR_MAINFRAME at 16 and 32 px. The Explorer View menu and Organize
+icons use the Windows 7 Basic command-picker and Organize captures from 2026-12-19.
+The larger masters interpret the bevels, reflections, miniature photographs and curves.
+Keep the original design for each list, task button and title even at overlapping output
+sizes. The same rule applies to other Windows versions and to larger view settings.
+
 ## Windows 7's Shut Down Windows and Run, Vista's Start menu search (measured 2026-12-16 on the Windows 7 Reference PCs, Basic and Aero, 1024 x 768, and the Vista Reference PC, 800 x 600; `core::seven::shut_down`, `core::dialog` `seven_run_layout`, `core::vista_start` `search_layout`)
 
 **Shut Down Windows (Windows 7, Alt+F4 on the desktop)**: the window 474 x 261 at 275, 169 (across the screen's middle,

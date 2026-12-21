@@ -26,6 +26,7 @@ use bevel_core::quick::Action;
 use bevel_core::theme::Depth;
 
 use crate::bar::{BAR_HWND, WM_BAR_COLORS, WM_BAR_COMMAND, WM_BAR_SIZE, WM_BAR_THEME, with_app};
+use crate::frame_glass::{GLASS_PACE, GLASS_TIMER, Slot};
 use crate::kit::{self, Hosted};
 use crate::log::{data_dir, log};
 use bevel_winkit::state_file;
@@ -64,14 +65,48 @@ impl Hosted for FindHost {
     fn activate(part: Part) {
         activate(part);
     }
+    fn created(hwnd: HWND) {
+        Self::placement_changed(hwnd);
+    }
+    fn placement_changed(hwnd: HWND) {
+        if let Some(look) = kit::look_of::<Self>() {
+            kit::update::<Self>(|h| Slot::Search.refresh(hwnd, &mut h.form.seven, look.scale));
+        }
+    }
+    fn moving(hwnd: HWND) {
+        Slot::Search.moving(hwnd);
+    }
+    fn closing(&mut self, hwnd: HWND) {
+        Slot::Search.close(hwnd);
+    }
     fn timers() -> &'static [(usize, u32)] {
         &[(TIMER, TICK_MS)]
     }
+    /// Only while it has work (2026-12-20: it ran every 50 ms as long as the window was open).
+    fn timer_needed(&self, id: usize) -> bool {
+        if id != TIMER {
+            return true;
+        }
+        let n = self.form.sharp.map_or(0, |(n, _)| n);
+        self.form.tick_needed(self.held, |key| crate::seven_store::may_come(&windows_file(key), n))
+    }
+    fn glass_timer(id: usize) -> bool {
+        id == GLASS_TIMER
+    }
     fn timer(&mut self, id: usize) -> bool {
+        if id == GLASS_TIMER {
+            return kit::hwnd::<Self>().is_some_and(|hwnd| Slot::Search.take(hwnd, &mut self.form.seven));
+        }
+        if id == GLASS_PACE {
+            if let Some(hwnd) = kit::hwnd::<Self>() {
+                Slot::Search.pace(hwnd);
+            }
+            return false;
+        }
         if id != TIMER {
             return false;
         }
-        let pictures = fetch_icons(&mut self.form);
+        let pictures = fetch_icons(&mut self.form) | fetch_finals(&mut self.form);
         let scrolled = match self.form.pressed {
             Some(Part::ScrollUp | Part::ScrollDown) => {
                 self.held += 1;
@@ -95,6 +130,70 @@ fn fetch_icons(form: &mut FindWindow) -> bool {
         form.set_icon(i, icon);
     }
     !wanted.is_empty()
+}
+
+/// Drawn sharp above size 1 (`FindWindow::set_sharp`): takes up the pictures at the final size the
+/// Windows 7 store has read for the rows that show (never read here: the store reads them on its own
+/// thread, `seven_store::want_sized`), and tells the store what is still wanted. True if any arrived.
+fn fetch_finals(form: &mut FindWindow) -> bool {
+    let Some((n, _)) = form.sharp else {
+        return false;
+    };
+    let wanted = form.wanted_finals();
+    let mut arrived = false;
+    let mut asked = Vec::with_capacity(wanted.len());
+    for (i, key) in wanted {
+        let file = windows_file(&key);
+        if let Some(icon) = crate::seven_store::picture_at(&file, n) {
+            form.set_final(i, icon);
+            arrived = true;
+        } else {
+            asked.push((file, n));
+        }
+    }
+    crate::seven_store::want_sized(crate::seven_store::Asker::QuickSearch, &asked);
+    arrived
+}
+
+/// What the store reads for a row's key: a file of Windows' system folder by its whole path
+/// (`quick::TIMEDATE`, `APPWIZ`), anything else as it is (an entry's path, an app's place).
+fn windows_file(key: &str) -> String {
+    if key == bevel_core::quick::TIMEDATE || key == bevel_core::quick::APPWIZ {
+        bevel_winkit::shell::system_program(key)
+    } else {
+        key.to_string()
+    }
+}
+
+/// The side of Quick Search's row pictures at the final size when its look is drawn sharp above size
+/// 1, and the bar's style: under 7 and Vista with their dress drawn from the masters
+/// (`seven_drawn`, `vista_drawn` upscaled), under XP at a whole size with `xp_drawn = upscaled`.
+/// None otherwise (the classic looks keep exact pixel doubling; `exact` as before).
+fn sharp_side(framed: bool) -> Option<(i32, bevel_core::theme::BarStyle)> {
+    use bevel_core::theme::BarStyle;
+    let (style, scale) = with_app(|app| (app.bar_style, app.scale))?;
+    if scale.quarters() <= 4 {
+        return None;
+    }
+    let side = scale.len(16);
+    match style {
+        BarStyle::Seven if framed && bevel_core::aero_controls::upscaled() => Some((side, style)),
+        BarStyle::Vista if framed && bevel_core::aero_controls::vista_upscaled() => Some((side, style)),
+        BarStyle::Xp if scale.whole_number().is_some_and(|w| w > 1) && bevel_core::luna::upscaled() => Some((side, style)),
+        _ => None,
+    }
+}
+
+/// Where Quick Search opens (2026-12-19, the person: "I would also like to make quick search in the
+/// center of the screen"): in the middle of the bar's screen's work area (`bevel_core::find::centred`).
+fn work_area() -> Option<bevel_core::fb::Rect> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
+    let monitor = with_app(|app| app.monitor)?;
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain queries with a valid rectangle and an initialized MONITORINFO.
+    let ok = unsafe { GetMonitorInfoW(MonitorFromRect(&monitor, MONITOR_DEFAULTTONEAREST), &mut info) } != 0;
+    let r = if ok { info.rcWork } else { monitor };
+    Some(bevel_core::fb::Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
 }
 
 /// Reads every program the Programs menu could show (with "everything" chosen, whatever the
@@ -208,18 +307,20 @@ pub fn in_front() -> bool {
     kit::hwnd::<FindHost>().is_some_and(|hwnd| window_list::foreground() == hwnd)
 }
 
-/// Opens the window, empty, where the Run dialog opens; if it is open already, it comes
-/// forward as it is.
+/// Opens the window, empty, in the middle of the bar's screen (`find::centred`); if it is open
+/// already, it comes forward as it is, where it is.
 pub fn open() {
     // Under XP's style the folder windows' rows show XP's own pictures.
     bevel_core::quick::set_xp(start_menu::own_programs_hidden());
     // Rows that do nothing under the bar's style are not listed (the product audit of 2026-12-02).
     bevel_core::quick::set_style(crate::bar::with_app(|app| app.bar_style).unwrap_or_default());
+    // (one Windows Explorer row: only Windows' own where the look sends Explorer there, `with_commands`)
+    bevel_core::quick::set_xp_own_folders(start_menu::xp_own_folders());
     if let Some(hwnd) = kit::hwnd::<FindHost>() {
         take_focus(hwnd);
         return;
     }
-    let Some((era, monitor_left, bar_top, scale)) = with_app(|app| (app.era, app.monitor.left, app.bar_top_on_screen(), app.scale)) else {
+    let Some(era) = with_app(|app| app.era) else {
         return;
     };
     let started = Instant::now();
@@ -237,21 +338,44 @@ pub fn open() {
     if let Some(width) = state_file::load(&state_path()).text().and_then(|text| find::read_state(&text)) {
         form.name_w = width;
     }
-    // Under the Windows 3.1 style: 3.1's dress (decisions.md, "Windows 3.1 look"), in the middle of
-    // the screen as the Task List opens (there is no Start button to open above).
+    // Under the Windows 3.1 style: 3.1's dress (decisions.md, "Windows 3.1 look").
     let win31 = with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false);
     form.set_win31(win31);
-    fetch_icons(&mut form);
-    let monitor = with_app(|app| app.monitor);
-    // Where Run opens: in the lower left, above the Start button.
     let seven = kit::seven_glass();
     let framed = seven.is_some();
     // Under 7 and Vista the list as theirs (no column headers, their list box and selection).
     form.plain_list = framed;
-    let opened = kit::open_framed(FindHost { form: SevenFramed::new(form, seven), held: 0 }, framed, |w, h| match (win31, monitor) {
-        (true, Some(m)) => (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2),
-        _ => (monitor_left + scale.len(12), bar_top - h - scale.len(12)),
+    // Drawn sharp above size 1: the rows' pictures at the final size (2026-12-19).
+    if !win31 {
+        form.set_sharp(sharp_side(framed));
+    }
+    fetch_icons(&mut form);
+    fetch_finals(&mut form);
+    // In every look in the middle of the bar's screen's work area, across and down
+    // (2026-12-19; until then where Run opens, above the Start button; under 3.1 in the middle of
+    // the screen). Its size never changes while it is open (the list scrolls), so it never moves.
+    let work = work_area();
+    let opened = kit::open_framed(FindHost { form: SevenFramed::new(form, seven), held: 0 }, framed, |w, h| match work {
+        Some(work) => find::centred(work, w, h),
+        None => (0, 0),
     });
+    if let (Some(hwnd), Some(work)) = (opened, work) {
+        let mut r = windows_sys::Win32::Foundation::RECT::default();
+        // SAFETY: our own window, a valid out-struct.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) } != 0 {
+            log(&format!(
+                "Quick Search placed at {}, {} ({} x {}) in the work area {}, {} ({} x {})",
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                work.x,
+                work.y,
+                work.w,
+                work.h
+            ));
+        }
+    }
     if let Some(hwnd) = opened {
         // Not above every window, as the bar's other windows are: another program brought
         // forward covers it, and the Windows key brings it back.
@@ -265,9 +389,10 @@ pub fn open() {
     refresh();
 }
 
-/// Closes the window.
+/// Closes the window (and the store forgets its pictures at the final size).
 pub fn close() {
     kit::close::<FindHost>();
+    crate::seven_store::want_sized(crate::seven_store::Asker::QuickSearch, &[]);
 }
 
 /// Closes the window if it stopped being the one in front (a click outside it, Alt+Tab, another

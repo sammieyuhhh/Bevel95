@@ -24,10 +24,11 @@
 //! 38 apart; the right column's entries from 75, 35 apart, 3 more at a separator; All Programs' tree
 //! 19 apart. Letters: the stored Segoe UI 9 pt with ClearType (`text::segoe`), the program names in
 //! 282828, the right column's in white, the search hint in the stored italic; the bold words (All
-//! Programs, Back) as their ClearType levels read off the captures (`vista/sm-word-*`).
+//! Programs, Back) in Segoe UI Bold. English keeps the hint and both words from the captures.
 
 use crate::art::Look;
 use crate::fb::{Framebuffer, Rect};
+use crate::language::{Language, current, tr};
 use crate::seven::Dpi;
 use crate::seven::menu::{self as sm, Geo, Hot, MenuLayout, RightEntry, SevenMenu, FIRST_ROW, PANE_X};
 
@@ -159,7 +160,9 @@ pub fn fit(programs: usize, right: &[RightEntry], max_h: i32) -> (i32, usize, us
 
 /// The layout of `menu` standing on a taskbar whose top row is `bar_top`.
 pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
-    let g = geo();
+    let mut g = geo();
+    g.fit_labels(menu);
+    let shift = (g.right_w - RIGHT_W) / 2;
     let h = menu.height;
     let band_top = h - BAND_H;
     let all_top = band_top - ALL_H;
@@ -180,7 +183,7 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
     };
     let y = band_top + BOX_Y;
     MenuLayout {
-        place: Rect::new(0, bar_top - h, W, h),
+        place: Rect::new(0, bar_top - h, g.width, h),
         geo: g,
         program_icons,
         program_rows,
@@ -191,10 +194,10 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
         search_box: Rect::new(BOX_X, y, BOX_W, BOX_H),
         entry_rows,
         separators,
-        tile: if menu.tile { TILE } else { Rect::default() },
-        shut_down: Rect::new(POWER_X, y, BUTTON_W, BOX_H),
-        lock: Rect::new(POWER_X + BUTTON_W, y, BUTTON_W, BOX_H),
-        shut_down_arrow: Rect::new(POWER_X + 2 * BUTTON_W, y, ARROW_W, BOX_H),
+        tile: if menu.tile { Rect { x: TILE.x + shift, ..TILE } } else { Rect::default() },
+        shut_down: Rect::new(POWER_X + shift, y, BUTTON_W, BOX_H),
+        lock: Rect::new(POWER_X + shift + BUTTON_W, y, BUTTON_W, BOX_H),
+        shut_down_arrow: Rect::new(POWER_X + shift + 2 * BUTTON_W, y, ARROW_W, BOX_H),
         list_area,
         list_rows,
         list_icons,
@@ -366,7 +369,7 @@ fn paint_search(fb: &mut Framebuffer, search: &crate::seven::search::Search, l: 
             }
             Spot::More | Spot::Internet => {
                 at_size(fb, MORE_GLASS, 0, r.x + FOOT_ICON_AT.0, r.y + FOOT_ICON_AT.1);
-                let words = if *spot == Spot::More { ALL_RESULTS } else { INTERNET };
+                let words = if *spot == Spot::More { tr(ALL_RESULTS) } else { tr(INTERNET) };
                 font.draw(fb, FOOT_TEXT_X, r.y + FOOT_CAPS - cap_top, words, crate::seven::search::MORE_TEXT);
             }
         }
@@ -409,10 +412,14 @@ pub fn paint_hot(fb: &mut Framebuffer, r: Rect) {
 /// The menu's own picture at (x, y) of a menu `h` rows high, premultiplied (its alpha the window's
 /// shape): the left pane, All Programs' rows, the search band, the right column.
 pub fn part_at(x: i32, y: i32, h: i32) -> u32 {
+    part_at_width(x, y, h, RIGHT_W)
+}
+
+fn part_at_width(x: i32, y: i32, h: i32, right_w: i32) -> u32 {
     let band_top = h - BAND_H;
     let all_top = band_top - ALL_H;
     if x >= LEFT_W {
-        let sx = sm::col_of(x - LEFT_W, RIGHT_W, RIGHT.w, 0, 7);
+        let sx = sm::col_of(x - LEFT_W, right_w, RIGHT.w, 0, 7);
         return RIGHT.px(sx, sm::row_of(y, h, RIGHT.h, 7, 2));
     }
     if y >= band_top {
@@ -422,6 +429,29 @@ pub fn part_at(x: i32, y: i32, h: i32) -> u32 {
     }
     let (pic, m, y0, ph) = if y >= all_top { (ALL, (13, 6, 4, 18), all_top, ALL_H) } else { (LEFT, (13, 6, 13, 0), 0, all_top) };
     pic.px(sm::col_of(x, LEFT_W, pic.w, m.0, m.1), sm::row_of(y - y0, ph, pic.h, m.2, m.3))
+}
+
+/// The two places where Vista's English is part of the artwork. Set a
+/// translation at the same capital height in both the 1x and HD painters.
+pub(crate) struct Label<'a> {
+    pub font: &'static crate::text::Font,
+    pub cell: (i32, i32),
+    pub text: &'a str,
+}
+
+pub(crate) fn translated_word(menu: &SevenMenu, row: Rect) -> Option<Label<'_>> {
+    (current() != Language::En).then(|| {
+        let font = crate::text::segoe_bold(12);
+        let text = if menu.list.is_some() { &menu.back } else { &menu.all_programs };
+        Label { font, cell: (WORD_X, row.y + WORD_DOWN - sm::capitals(font).0), text }
+    })
+}
+
+pub(crate) fn translated_hint(s: Rect) -> Option<Label<'static>> {
+    (current() != Language::En).then(|| {
+        let font = crate::text::segoe(12, true);
+        Label { font, cell: (s.x + 9, s.y + 8 - sm::capitals(font).0), text: tr("Start Search") }
+    })
 }
 
 /// Draws a bold word (its ClearType levels) in black with its ink box's top left at (x, y), through
@@ -458,15 +488,15 @@ fn fold_arrow(fb: &mut Framebuffer, r: Rect) {
     }
 }
 
-/// Paints the menu into `fb` (at least `W` x the menu's height, its top left at (0, 0)): the
+/// Paints the menu into `fb` (at least the layout's width x the menu's height, its top left at (0, 0)): the
 /// window's see-through pixels keep what `fb` holds there.
 pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     // (kept only while a recording runs: the menu drawn from its masters above size 1, `vista4`)
     crate::vista4::menu::note(menu, l);
     let h = menu.height;
     for y in 0..h {
-        for x in 0..W {
-            let p = part_at(x, y, h);
+        for x in 0..l.geo.width {
+            let p = part_at_width(x, y, h, l.geo.right_w);
             if p >> 24 >= SHAPE_ALPHA {
                 // (over the window's black)
                 fb.set(x, y, 0xFF00_0000 | (p & 0xFF_FFFF));
@@ -489,7 +519,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         at_size(fb, LINE, 0, PANE_X + 2 + (l.geo.pane_w - LINE.w) / 2, l.line_row);
     }
     for &row in &l.separators {
-        at_size(fb, SEPARATOR, 0, LEFT_W + (RIGHT_W - 128) / 2, row);
+        at_size(fb, SEPARATOR, 0, LEFT_W + (l.geo.right_w - 128) / 2, row);
     }
     if l.tile.w > 0 {
         cut_at(fb, USER_TILE, l.tile.x, l.tile.y);
@@ -524,7 +554,11 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     let a = l.all_rows;
     if found.is_none() {
         at_size(fb, arrow, 0, 13, a.y + (a.h - arrow.h - 1) / 2);
-        word(fb, w, WORD_X, a.y + WORD_DOWN);
+        if let Some(label) = translated_word(menu, a) {
+            label.font.draw(fb, label.cell.0, label.cell.1, label.text, 0xFF00_0000);
+        } else {
+            word(fb, w, WORD_X, a.y + WORD_DOWN);
+        }
     }
     // The search box: its fourth state (white, the caret's) as the menu opens; while a button is
     // held down the box has lost the focus (its first).
@@ -548,9 +582,11 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         }
         None => {
             cut_at(fb, GLASS, s.x + 233, s.y + 3);
-            // (the hint as Vista drew it, a cut: Bevel95's stored italic is Windows 7's)
-            let _ = &menu.search_hint;
-            cut_at(fb, HINT, s.x + 9, s.y + 8);
+            if let Some(hint) = translated_hint(s) {
+                hint.font.draw(fb, hint.cell.0, hint.cell.1, hint.text, HINT_TEXT);
+            } else {
+                cut_at(fb, HINT, s.x + 9, s.y + 8);
+            }
             // The caret at the empty box's start while it shows (as 7's: 6 in).
             if menu.caret.shown {
                 let r = crate::seven::search::caret_rect(s, text_box(s).x + crate::seven::search::TEXT_IN);

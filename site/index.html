@@ -40,14 +40,15 @@ a:visited { color: #551a8b; }
 .zip { margin: 2px 0 0; font-size: 14px; color: #444; }
 .note { color: #444; }
 .links { font-size: 14px; color: #444; margin-top: 12px; }
-/* The picture (the GIF, or the still one for those who ask for less motion): one picture
+/* The picture (the animation; its still only where WebP cannot be shown): one picture
    pixel always covers a whole number of real screen pixels, k of them, so it is never
    smeared. Its width in CSS pixels is 600 x k / ratio, where "ratio" is the screen's scale
-   (1.5 on a screen set to 150%). The script at the end picks the largest k that fits;
-   without scripts, these rules pick k for the usual scales: --k on most windows, --k-wide
-   where the window has room for about 1200 CSS pixels. On a window too narrow for even
-   k = 1 the picture keeps its size and scrolls sideways in its own frame, and the page
-   itself never does. */
+   (1.5 on a screen set to 150%). The script at the end picks the largest k that fits, and
+   the square cut (600 x 600) or the short one (600 x 450) by the window's height;
+   without scripts, these rules pick k for the usual scales and show the square cut: --k on
+   most windows, --k-wide where the window has room for about 1200 CSS pixels. On a window
+   too narrow for even k = 1 the picture keeps its size and scrolls sideways in its own
+   frame, and the page itself never does. */
 :root { --ratio: 1; --k: 1; --k-wide: 2; }
 @media (resolution: 1.25dppx) { :root { --ratio: 1.25; --k: 1; --k-wide: 2; } }
 @media (resolution: 1.5dppx)  { :root { --ratio: 1.5;  --k: 1; --k-wide: 3; } }
@@ -59,7 +60,7 @@ a:visited { color: #551a8b; }
 .shot img {
   display: block;
   width: calc(600px * var(--k) / var(--ratio));
-  height: calc(450px * var(--k) / var(--ratio));
+  height: calc(600px * var(--k) / var(--ratio));
   max-width: none;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
@@ -67,7 +68,7 @@ a:visited { color: #551a8b; }
 @media (min-width: 1250px) {
   .shot img {
     width: calc(600px * var(--k-wide) / var(--ratio));
-    height: calc(450px * var(--k-wide) / var(--ratio));
+    height: calc(600px * var(--k-wide) / var(--ratio));
   }
 }
 </style>
@@ -87,10 +88,14 @@ a:visited { color: #551a8b; }
 Not affiliated with or endorsed by Microsoft.
 </p>
 
-<div class="shot"><picture>
-<source srcset="desktop-600.png" media="(prefers-reduced-motion: reduce)">
-<img src="bevel95.gif" width="600" height="450" alt="Windows 11 with its own taskbar, then the same desktop turned into the Windows 98 look by Bevel95: the Start menu opened out to Minesweeper, Minesweeper and the Calculator, then the same desktop in the Windows 2000 and Windows 95 looks">
-</picture></div>
+<div class="shot"><picture hidden>
+<source id="loop-moving" type="image/webp">
+<img id="loop" width="600" height="600" alt="A Windows 11 desktop turned into classic Windows by Bevel95: the Windows 95 and 98 Start menus open Paint, the house drawn in Paint appears on a home page in Internet Explorer, Windows 2000 opens Explorer, the XP, Vista and 7 Start menus follow, and Program Manager returns to Windows 11">
+</picture><noscript><picture>
+<source srcset="loop-full-2x.webp" type="image/webp" media="(max-width: 1249.98px) and (resolution: 2dppx), (max-width: 1249.98px) and (resolution: 2.5dppx), (min-width: 1250px) and (resolution: 1dppx), (min-width: 1250px) and (resolution: 1.25dppx), (min-width: 1250px) and (resolution: 2dppx), (min-width: 1250px) and (resolution: 3dppx)">
+<source srcset="loop-full-1x.webp" type="image/webp">
+<img src="loop-full-1x-poster.png" width="600" height="600" alt="A Windows 11 desktop turned into classic Windows by Bevel95: the Windows 95 and 98 Start menus open Paint, the house drawn in Paint appears on a home page in Internet Explorer, Windows 2000 opens Explorer, the XP, Vista and 7 Start menus follow, and Program Manager returns to Windows 11">
+</picture></noscript></div>
 
 <script>
 // The link above always leads to the newest release. If GitHub says which file that is, link
@@ -161,23 +166,32 @@ Not affiliated with or endorsed by Microsoft.
 })();
 
 // The picture: the largest k (at least 1) for which 600 x k real screen pixels fit the room,
-// so one picture pixel covers k x k screen pixels. Two things keep every pixel whole:
+// so one picture pixel covers k x k screen pixels. Which picture: the square cut (600 x 600)
+// when it fits the window's height at that k, else the short cut (600 x 450), else a smaller
+// k (the short cut at k = 1 when nothing fits). An even k shows the file drawn at twice the
+// size, an odd k the one at its own size, so a file is only ever enlarged by a whole number.
+// Only the chosen file is loaded: the animation for every visitor (also where the browser reports
+// that less motion is wanted: Windows reports that whenever its animation effects are off), its
+// still only in a browser that cannot show WebP. Two things keep every pixel whole:
 // - The browser places things in steps of 1/64 of a CSS pixel. The picture's left and top
 //   edges (20 is the frame's own top margin, as in the style above) are moved to the next "step": the shortest CSS length that is both a whole number
 //   of screen pixels and of those 64ths (1 CSS pixel at 100%, 4 at 125%, 2 at 150%, 4 at
 //   175%, 0.5 at 200%), so they fall exactly on screen pixels.
 // - A width like 1200 screen pixels at 175% (685.71 CSS pixels) is not one of those steps,
-//   so the picture keeps its own 600 x 450 and is enlarged by a transform (k / scale), which
-//   has no steps. Its frame is given the enlarged size, so the page lays out around it.
+//   so the picture keeps its file's own size in CSS pixels and is enlarged by a transform
+//   (k / file's size / scale), which has no steps. Its frame is given the enlarged size
+//   before anything loads, so the page lays out around it and never jumps.
 // Again whenever the window's size or the screen's scale changes (zoom, or the window moved
 // to another screen), or the text above the picture changes height.
 (function () {
-  var img = document.querySelector(".shot img");
+  var img = document.getElementById("loop");
+  var moving = document.getElementById("loop-moving");
   var box = img.parentNode;   // the <picture> around it
   var room = document.querySelector(".shot");
+  var shown = "";
+  box.hidden = false;   // hidden for a browser without scripts, which shows the one in <noscript>
   box.style.display = "block";
-  img.style.width = "600px";
-  img.style.height = "450px";
+  box.style.overflow = "hidden";
   img.style.transformOrigin = "0 0";
   function stepFor(ratio) {
     for (var q = 1; q <= 64; q++) {
@@ -188,13 +202,29 @@ Not affiliated with or endorsed by Microsoft.
   }
   function fit() {
     var ratio = window.devicePixelRatio || 1, step = stepFor(ratio);
-    var k = Math.max(1, Math.floor((room.clientWidth - step) * ratio / 600));
+    var most = Math.max(1, Math.floor((room.clientWidth - step) * ratio / 600));
+    // The height the picture may take: the window's, less the frame's top margin.
+    var tall = document.documentElement.clientHeight - 20 - step;
+    var k = 1, h = 450;
+    for (var n = most; n >= 1; n--) {
+      if (600 * n / ratio <= tall) { k = n; h = 600; break; }
+      if (450 * n / ratio <= tall) { k = n; h = 450; break; }
+    }
+    var size = k % 2 ? 1 : 2;
+    var name = "loop-" + (h === 600 ? "full" : "compact") + "-" + size + "x";
+    if (name !== shown) {
+      shown = name;
+      moving.srcset = name + ".webp";
+      img.src = name + "-poster.png";
+    }
     var scale = k / ratio;
-    img.style.transform = "scale(" + scale + ")";
+    img.style.width = 600 * size + "px";
+    img.style.height = h * size + "px";
+    img.style.transform = "scale(" + (scale / size) + ")";
     img.style.marginLeft = "0px";
     room.style.marginTop = "";
     box.style.width = Math.ceil(600 * scale + step) + "px";
-    box.style.height = Math.ceil(450 * scale + step) + "px";
+    box.style.height = Math.ceil(h * scale + step) + "px";
     // The left edge: the picture moves inside its frame. The top edge: the whole frame moves
     // down (its top would otherwise cut the picture's first row).
     var at = box.getBoundingClientRect();

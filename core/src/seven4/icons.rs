@@ -11,6 +11,72 @@ use crate::art::Look;
 use crate::fb::{Icon, Rect};
 use crate::status::{Network, Power};
 use crate::style_pictures::{self as sp, NetworkPicture};
+use crate::window_icons::ClassicWindow;
+
+// Windows 7 Basic, 100% All Programs and taskbar. imageres 1023, Notepad 2
+// and wmplayer IDR_MAINFRAME change design between the 16 and 32 px slots.
+// The small Explorer drawing is also the Libraries picture on the command bar.
+const COMMANDS: Master = master!("seven4/folder-commands", 64, 64, 13);
+const ITEMS: Master = master!("seven4/folder-items", 64, 64, 10);
+const TREE: Master = master!("seven4/folder-tree-icons", 64, 64, 18);
+const EXPLORER_SLOT: Master = master!("seven4/icon-explorer-32", 128, 128, 1);
+const PAD_ROW: Master = master!("seven4/icon-notepad-16", 64, 64, 1);
+const PAD_SLOT: Master = master!("seven4/icon-notepad-32", 128, 128, 1);
+const PLAYER_ROW: Master = master!("seven4/icon-media-player-16", 64, 64, 1);
+const PLAYER_SLOT: Master = master!("seven4/icon-media-player-32", 128, 128, 1);
+
+/// A stack, Jump List, search result or thumbnail title. Even at 200% this
+/// uses the 16 px version. The slot below shares its program, not its design.
+pub fn window_row(kind: ClassicWindow, side: i32) -> Icon {
+    if side == 16 {
+        sp::seven_window(kind, 16)
+    } else if kind == ClassicWindow::Notepad {
+        master_icon(PAD_ROW, 0, side, side)
+    } else {
+        master_icon(COMMANDS, 3, side, side)
+    }
+}
+
+/// The bar's 32 px program button, at the final display size.
+pub fn window_slot(kind: ClassicWindow, side: i32) -> Icon {
+    if side == 32 {
+        return sp::seven_window(kind, 32);
+    }
+    let m = if kind == ClassicWindow::Notepad { PAD_SLOT } else { EXPLORER_SLOT };
+    master_icon(m, 0, side, side)
+}
+
+pub fn player_row(side: i32) -> Icon {
+    if side == 16 { sp::seven_media_player(16) } else { master_icon(PLAYER_ROW, 0, side, side) }
+}
+
+pub fn player_slot(side: i32) -> Icon {
+    if side == 32 { sp::seven_media_player(32) } else { master_icon(PLAYER_SLOT, 0, side, side) }
+}
+
+/// The upright 16 px folder shown in Windows 7's All Programs list.
+pub fn programs_folder(side: i32) -> Icon {
+    if side == 16 {
+        const SMALL: crate::art::Pic = crate::art::pic_exactly::<10240>("seven/folder-items", Look::Win7);
+        return crate::luna::icon_of(&SMALL.bytes()[1024..2048], 16);
+    }
+    master_icon(ITEMS, 1, side, side)
+}
+
+/// Quick Search uses the same small shell pictures as the navigation pane.
+pub(crate) fn place_row(kind: ClassicWindow, side: i32) -> Icon {
+    let frame = match kind {
+        ClassicWindow::MyComputer => 17,
+        ClassicWindow::MyDocuments => 9,
+        _ => return window_row(kind, side),
+    };
+    if side == 16 {
+        const SMALL: crate::art::Pic = crate::art::pic_exactly::<18432>("seven/folder-tree-icons", Look::Win7);
+        let start = frame as usize * 1024;
+        return crate::aero_controls::straight(crate::luna::icon_of(&SMALL.bytes()[start..start + 1024], 16));
+    }
+    master_icon(TREE, frame, side, side)
+}
 
 const SPEAKER: [Master; 5] = [
     master!("seven4/tray-speaker-0-16", 64, 64, 1),
@@ -66,6 +132,25 @@ pub fn power(p: &Power, px: i32) -> Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_size_does_not_select_the_design() {
+        for kind in [ClassicWindow::Folder, ClassicWindow::Notepad] {
+            assert_eq!(window_row(kind, 16), sp::seven_window(kind, 16));
+            assert_eq!(window_slot(kind, 32), sp::seven_window(kind, 32));
+            for side in [32, 40, 48, 56, 64] {
+                assert_ne!(window_row(kind, side), window_slot(kind, side));
+            }
+        }
+        assert_ne!(player_row(32), player_slot(32));
+        for q in 4..=16 {
+            let n = 4 * q;
+            for pic in [player_row(n), programs_folder(n), place_row(ClassicWindow::MyComputer, n), place_row(ClassicWindow::MyDocuments, n)] {
+                assert_eq!((pic.width, pic.height), (n, n));
+                assert!(pic.pixels.iter().any(|p| p >> 24 != 0));
+            }
+        }
+    }
 
     #[test]
     fn every_master_is_whole() {

@@ -1921,22 +1921,20 @@ pub fn open_item(id: String) {
             _ => id.clone(),
         };
         log(&format!("desktop: opening {}", item_kind(&id)));
-        let file = crate::util::wide(&target);
-        // One of a portable copy's own programs is told where its data is (`log::flag_for`).
-        let flag = crate::log::flag_for(std::path::Path::new(&target)).map(crate::util::wide);
-        let params = flag.as_ref().map_or(null(), |f| f.as_ptr());
-        // A file or a shortcut on the desktop starts in its own folder, as Explorer starts it
-        // (the audit of 2026-12-02, finding 3); the desktop's own icons keep the profile.
-        let dir = bevel_winkit::shell::own_folder_of(&target).map(|d| crate::util::wide(&d.to_string_lossy()));
-        let dir = dir.as_ref().map_or(null(), |d| d.as_ptr());
-        // SAFETY: COM for this thread; null-terminated strings that live through the call; a null
-        // verb is the item's default command.
-        let result = unsafe {
-            windows_sys::Win32::System::Com::CoInitializeEx(null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
-            windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), null(), file.as_ptr(), params, dir, windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL)
+        // A file or a shortcut on the desktop starts in its own folder, as Explorer's desktop starts
+        // it (the audit of 2026-12-02, finding 3; measured again 2026-12-19); the desktop's own icons
+        // keep the profile. One of a portable copy's own programs is told where its data is
+        // (`log::flag_for`). A null verb is the item's default command.
+        let shown = std::path::Path::new(&target).parent();
+        let start = bevel_winkit::open::Open {
+            args: crate::log::flag_for(std::path::Path::new(&target)),
+            verb: None,
+            folder: shown.map_or(bevel_winkit::open::Folder::Keep, bevel_winkit::open::Folder::ShownIn),
+            wait: true,
+            ..bevel_winkit::open::Open::new(&target)
         };
-        if result as usize <= 32 {
-            log(&format!("desktop: could not open {} (ShellExecute error {})", item_kind(&id), result as usize));
+        if let Err(e) = bevel_winkit::open::open(&start) {
+            log(&format!("desktop: could not open {} (ShellExecuteEx error {e})", item_kind(&id)));
         }
     });
     if let Err(e) = spawned {

@@ -406,6 +406,20 @@ pub fn is_own_program(path: &str) -> bool {
     own_program(path).is_some()
 }
 
+/// The stable name of a built-in program with a translated menu label. Under Vista
+/// and 7 the Windows Explorer row opens Windows' own Explorer.
+pub(crate) fn built_in_name(path: &str) -> Option<&'static str> {
+    let file = Path::new(path).file_name()?.to_str()?;
+    if file.eq_ignore_ascii_case("explorer.exe") && path.eq_ignore_ascii_case(&windows_explorer()) {
+        return Some("Windows Explorer");
+    }
+    let file = own_program_file(path)?;
+    if matches!(file, "explorer-web.exe" | "mail.exe") {
+        return None; // Internet Explorer and Outlook Express keep their product names.
+    }
+    OWN_PROGRAMS.iter().find(|p| p.file == file).map(|p| p.name)
+}
+
 /// Which of Bevel95's own programs `path` is the file of (its `file` in `OWN_PROGRAMS`), whatever
 /// the style shows: the path must be the program's own file in Bevel95's programs folder.
 pub fn own_program_file(path: &str) -> Option<&'static str> {

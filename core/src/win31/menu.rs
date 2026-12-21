@@ -6,6 +6,7 @@
 //! VGA.DRV's.
 
 use crate::fb::{Framebuffer, Rect};
+use crate::language::tr;
 use crate::text::Font;
 
 use super::{BLACK, SILVER, Scheme, art, draw_label, draw_rows};
@@ -163,19 +164,20 @@ fn draw_rows_colored(fb: &mut Framebuffer, rows: &crate::art::Rows, x: i32, y: i
 /// maximized (`can_maximize`).
 pub fn system_menu(maximized: bool, minimized: bool, child: bool, can_maximize: bool) -> Vec<Entry> {
     let close_key = if child { "Ctrl+F4" } else { "Alt+F4" };
+    let entry = |label: &str, enabled| if enabled { Entry::item(label, "") } else { Entry::grayed(label, "") };
     let mut v = vec![
-        if maximized || minimized { Entry::item("&Restore", "") } else { Entry::grayed("&Restore", "") },
-        if maximized { Entry::grayed("&Move", "") } else { Entry::item("&Move", "") },
-        if minimized || maximized { Entry::grayed("&Size", "") } else { Entry::item("&Size", "") },
-        if minimized { Entry::grayed("Mi&nimize", "") } else { Entry::item("Mi&nimize", "") },
-        if maximized || !can_maximize { Entry::grayed("Ma&ximize", "") } else { Entry::item("Ma&ximize", "") },
+        entry(tr("&Restore"), maximized || minimized),
+        entry(tr("&Move"), !maximized),
+        entry(tr("&Size"), !minimized && !maximized),
+        entry(tr("Mi&nimize"), !minimized),
+        entry(tr("Ma&ximize"), !maximized && can_maximize),
         Entry::Separator,
-        Entry::item("&Close", close_key),
+        Entry::item(tr("&Close"), close_key),
     ];
     if child {
-        v.extend([Entry::Separator, Entry::item("Nex&t", "Ctrl+F6")]);
+        v.extend([Entry::Separator, Entry::item(tr("Nex&t"), "Ctrl+F6")]);
     } else {
-        v.extend([Entry::Separator, Entry::item("S&witch To...", "Ctrl+Esc")]);
+        v.extend([Entry::Separator, Entry::item(tr("S&witch To..."), "Ctrl+Esc")]);
     }
     v
 }

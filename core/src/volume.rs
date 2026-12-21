@@ -9,6 +9,7 @@
 //! until a key is pressed; Windows 95 and 98 always show them.
 
 use crate::fb::{Framebuffer, Rect};
+use crate::language::tr;
 use crate::layout::place_popup;
 use crate::paint::{CHECK_ART, Menu, MenuEntry};
 use crate::text::Font;
@@ -67,9 +68,9 @@ pub struct VolumeControl {
 /// The speaker's right-click menu, the same in Windows 95, 98 and 2000 (the reference PCs):
 /// "Open Volume Controls" in bold (what a double-click does), then "Adjust Audio Properties".
 pub fn speaker_menu(show_keys: bool) -> Menu {
-    let mut open = MenuEntry::item("&Open Volume Controls", None);
+    let mut open = MenuEntry::item(tr("&Open Volume Controls"), None);
     open.bold = true;
-    Menu { show_keys, ..Menu::new(vec![open, MenuEntry::item("&Adjust Audio Properties", None)]) }
+    Menu { show_keys, ..Menu::new(vec![open, MenuEntry::item(tr("&Adjust Audio Properties"), None)]) }
 }
 
 /// What an entry of Windows 7's speaker menu (`seven_speaker_menu`) opens.
@@ -83,7 +84,7 @@ pub enum SevenSpeaker {
 /// The speaker's right-click menu under Windows 7's style (SndVolSSO.dll.mui, menu 130); Volume
 /// control options grayed, as Windows' volume mixer today has none.
 pub fn seven_speaker_menu() -> Menu {
-    let item = |label: &str| MenuEntry::item(label, None);
+    let item = |label| MenuEntry::item(tr(label), None);
     Menu::new(vec![
         item("Open Volume &Mixer"),
         MenuEntry::separator(),

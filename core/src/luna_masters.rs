@@ -131,6 +131,12 @@ pub(crate) fn noting() -> bool {
     PARTS.with(|p| p.borrow().is_some())
 }
 
+/// How many parts were noted so far (`parts`); while none are noted, all that ever will be
+/// (`kit_letters::Cover`: a cover laid then lies over every part).
+pub(crate) fn noted_count() -> usize {
+    PARTS.with(|p| p.borrow().as_ref().map_or(usize::MAX, Vec::len))
+}
+
 /// A part of the 7 skin (`aero_controls`, its master `aero_controls::HD[hd]`) laid at `r` in `state`
 /// by the theme rule from its 1x picture `pic` (`states`, `margins`), shown only within `clip` (None:
 /// all of it): noted before it is painted (stage 8 of the 7 style from its masters).
@@ -603,7 +609,7 @@ pub fn one_x_width(part: Part) -> i32 {
         Part::TaskHeader => 186,
         Part::TaskButton => 21,
         Part::Control(name) => crate::luna_controls::TABLE.iter().find(|r| r.name == name).map_or(1, |r| r.width),
-        Part::Seven(i) => crate::aero_controls::HD.get(usize::from(i)).map_or(1, |h| h.w / 4),
+        Part::Seven(i) => crate::aero_controls::master(i).map_or(1, |h| h.w / 4),
     }
 }
 
@@ -829,7 +835,7 @@ thread_local! {
 /// The 7 skin's master `i` (`aero_controls::HD`) in `state`, sampled straight into the slices whose
 /// edges on the screen's pixels are `xs` across and `ys` down (premultiplied; kept in the store).
 pub(crate) fn seven_master(i: u8, state: i32, xs: [i32; 4], ys: [i32; 4]) -> std::rc::Rc<crate::seven4::Pm> {
-    let Some(hd) = crate::aero_controls::HD.get(usize::from(i)).copied() else {
+    let Some(hd) = crate::aero_controls::master(i).copied() else {
         return std::rc::Rc::new(crate::seven4::Pm::clear(xs[3] - xs[0], ys[3] - ys[0]));
     };
     let (ml, mr, mt, mb) = hd.margins;
@@ -837,6 +843,17 @@ pub(crate) fn seven_master(i: u8, state: i32, xs: [i32; 4], ys: [i32; 4]) -> std
     let widths = |e: [i32; 4]| [e[1] - e[0], e[2] - e[1], e[3] - e[2]];
     SEVEN_STORE.with(|s| {
         s.borrow_mut().get((i, state, widths(xs), widths(ys)), || {
+            // The round navigation buttons lose contrast in the last steps
+            // before 4x. Filter one state at a time on a cache miss. At 2x
+            // each pixel already averages exactly four master pixels.
+            let (w, h) = (xs[3] - xs[0], ys[3] - ys[0]);
+            if matches!(hd.key, "seven4/folder-back" | "seven4/folder-forward")
+                && w > hd.w / 2 && w < hd.w && h > hd.h / 2 && h < hd.h
+            {
+                let len = (hd.w * hd.h * 4) as usize;
+                let start = state as usize * len;
+                return crate::seven4::orb::fitted(&hd.pic.bytes()[start..start + len], (hd.w, hd.h), (w, h));
+            }
             crate::seven4::nine_slice_px(hd.pic.bytes(), hd.w, Rect::new(0, state * hd.h, hd.w, hd.h), (4 * ml, 4 * mr, 4 * mt, 4 * mb), xs, ys)
         })
     })
@@ -848,10 +865,13 @@ pub(crate) fn seven_master(i: u8, state: i32, xs: [i32; 4], ys: [i32; 4]) -> std
 /// or pulse's two states mixed as at 1x), premultiplied over the enlarged picture.
 #[allow(clippy::too_many_arguments)]
 fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, coverage: &mut Coverage, secret: bool, base: Option<&Known>) {
-    let Some(hd) = crate::aero_controls::HD.get(usize::from(i)).copied() else { return };
+    let Some(hd) = crate::aero_controls::master(i).copied() else { return };
     // The part at 1x over what was under it, as its painter laid it.
     let at_one = |state: i32| {
         let mut one = op.under.clone();
+        if state < 0 {
+            return one; // the transparent endpoint of the caption glow
+        }
         if op.icon {
             one.draw_icon(&one_state(&op.pic, op.states, state), 0, 0);
         } else {
@@ -903,7 +923,6 @@ fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, co
     let xs = crate::seven4::snapped_edges(scale, op.rect.x, op.rect.w, ml, mr);
     let ys = crate::seven4::snapped_edges(scale, op.rect.y, op.rect.h, mt, mb);
     let laid = |state: i32| -> Framebuffer {
-        let pm = seven_master(i, state, xs, ys);
         // (what the picture shows there: a part may reach past the window, the caption X's glow)
         let mut patch = Framebuffer::new(r.w, r.h, 0xFF00_0000);
         for y in r.y.max(0)..r.bottom().min(big.height) {
@@ -911,7 +930,10 @@ fn lay_seven(big: &mut Framebuffer, op: &Op, i: u8, area: Rect, scale: Scale, co
                 patch.set(x - r.x, y - r.y, big.get(x, y));
             }
         }
-        crate::seven4::lay(&mut patch, &pm, xs[0] - r.x, ys[0] - r.y, 255, Rect::new(0, 0, r.w, r.h));
+        if state >= 0 {
+            let pm = seven_master(i, state, xs, ys);
+            crate::seven4::lay(&mut patch, &pm, xs[0] - r.x, ys[0] - r.y, 255, Rect::new(0, 0, r.w, r.h));
+        }
         patch
     };
     let mut patch = match op.blend {
@@ -945,6 +967,11 @@ fn paint_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: S
             continue;
         }
         if let Part::Seven(i) = op.part {
+            // (Basic's frame drawn whole from its masters, `aero_controls::sharp_frame`: its parts
+            // are known already and not laid again one by one)
+            if base.is_some_and(|b| !b.is_empty()) && crate::aero_controls::drawn_with_the_frame(i) {
+                continue;
+            }
             lay_seven(big, op, i, area, scale, coverage, secret, base);
             continue;
         }

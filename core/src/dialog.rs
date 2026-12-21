@@ -10,9 +10,12 @@ use crate::droplist::{self, DropList, ListPart, Shown};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::icons;
 use crate::kit::{self, Effect, Key, Mods, Press};
-use crate::text::{Font, Fonts, split_access_key};
+use crate::language::{Language, current, tr};
+use crate::text::{Font, Fonts};
 use crate::theme::{Colors, Era, Theme, rgb};
 use crate::window::{self, ButtonLook, Frame, TitleButton};
+
+mod power;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogKind {
@@ -310,10 +313,14 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
         let mut parts: Vec<(Part, Rect)> =
             XP_PICTURES_X[row].iter().enumerate().map(|(i, &x)| (Part::Option(i), Rect::new(x - 18, XP_PICTURE_Y - 2, 69, 56))).collect();
         parts.push((Part::Cancel, XP_CANCEL));
-        let title = if dialog.kind == DialogKind::LogOff { "Log Off Windows" } else { "Turn off computer" };
-        return DialogLayout { width: XP_SIZE.0, height: XP_SIZE.1, title, parts };
+        let title = if dialog.kind == DialogKind::LogOff { tr("Log Off Windows") } else { tr("Turn off computer") };
+        let mut l = DialogLayout { width: XP_SIZE.0, height: XP_SIZE.1, title, parts };
+        if current() != Language::En {
+            power::fit_xp(dialog.kind, &mut l);
+        }
+        return l;
     }
-    let (width, height, title, mut parts) = match (dialog.kind, dialog.era) {
+    let (width, height, title, parts) = match (dialog.kind, dialog.era) {
         (DialogKind::Run, era) => {
             let (h, y) = if era == Era::Win2000 { (179, 136) } else { (163, 124) };
             // The button first: it lies inside the field's rectangle and takes clicks there.
@@ -334,7 +341,13 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
                 (Part::No, button(171, 183, 78)),
                 (Part::Help, button(255, 183, 78)),
             ]);
-            (347, 222, "Shut Down Windows", parts)
+            // Spanish 95 still used 3.1's "Salir de Windows". 98 changed it to "Cerrar Windows".
+            let title = if current() == Language::Es {
+                tr("Exit Windows")
+            } else {
+                tr("95/98: Shut Down Windows")
+            };
+            (347, 222, title, parts)
         }
         (DialogKind::ShutDown, Era::Win98) => {
             // The option rows are 12 dialog units apart, rounded to pixels: 19 or 20.
@@ -348,7 +361,7 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
                 (Part::Cancel, button(146, 158, 78)),
                 (Part::Help, button(230, 158, 78)),
             ]);
-            (323, 192, "Shut Down Windows", parts)
+            (323, 192, tr("95/98: Shut Down Windows"), parts)
         }
         (DialogKind::ShutDown, Era::Win2000) => {
             let parts = vec![
@@ -357,15 +370,19 @@ pub fn layout(dialog: &Dialog) -> DialogLayout {
                 (Part::Cancel, button(248, 232, 75)),
                 (Part::Help, button(329, 232, 75)),
             ];
-            (417, 269, "Shut Down Windows", parts)
+            (417, 269, tr("Shut Down Windows"), parts)
         }
         (DialogKind::LogOff, _) => {
             let parts = vec![(Part::Yes, button(77, 84, 65)), (Part::No, button(152, 84, 65))];
-            (288, 123, "Log Off Windows", parts)
+            (288, 123, tr("Log Off Windows"), parts)
         }
     };
-    parts.extend(title_buttons(width, dialog.kind == DialogKind::Run));
-    DialogLayout { width, height, title, parts }
+    let mut l = DialogLayout { width, height, title, parts };
+    if dialog.kind != DialogKind::Run && current() != Language::En {
+        power::fit_classic(dialog, &mut l);
+    }
+    l.parts.extend(title_buttons(l.width, dialog.kind == DialogKind::Run));
+    l
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -439,7 +456,9 @@ fn paint_seven_run(fb: &mut Framebuffer, theme: &Theme, dialog: &Dialog, layout:
         edit.scroll.set(dialog.scroll.get());
         let focused = dialog.focus == Part::Command;
         let top = r.y + (r.h - font.height) / 2;
-        crate::edit::paint_line(fb, font, &edit, x0, top, r.right() - 20 - x0, focused, dialog.caret_on, c);
+        // (the field's inside from its border to the arrow's room: `paint_line_in`)
+        let room = Rect::new(r.x + 2, r.y + 2, r.right() - 20 - (r.x + 2), r.h - 4);
+        crate::edit::paint_line_in(fb, font, &edit, x0, top, r.right() - 20 - x0, room, focused, dialog.caret_on, c);
         dialog.scroll.set(edit.scroll.get());
         // The arrow: black, 7 x 4, from 12 left of the box's right edge, 10 down (measured).
         let (ax, ay) = (r.right() - 12, r.y + 10);
@@ -798,7 +817,7 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                 edit.anchor = dialog.anchor.unwrap_or(dialog.caret).min(edit.len());
                 edit.scroll.set(dialog.scroll.get());
                 let focused = dialog.focus == Part::Command;
-                crate::edit::paint_line(fb, font, &edit, x0, field.y + 1, field.right() - x0 - 1, focused, dialog.caret_on, c);
+                crate::edit::paint_line_in(fb, font, &edit, x0, field.y + 1, field.right() - x0 - 1, field, focused, dialog.caret_on, c);
                 dialog.scroll.set(edit.scroll.get());
             }
             if let Some(r) = layout.rect(Part::DropDown) {
@@ -810,10 +829,9 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
         }
         (DialogKind::ShutDown, Era::Win95 | Era::Win98) => {
             crate::colors16::draw_picture(fb, theme, &icon(DialogKind::ShutDown), 14, 40);
-            let prompt =
-                if era == Era::Win95 { "Are you sure you want to:" } else { "What do you want the computer to do?" };
-            text(fb, 60, 40, &[prompt]);
+            text(fb, 60, 40, &[power::question(era)]);
             for (i, &(_, label, _)) in shut_down_choices(era).iter().enumerate() {
+                let label = tr(label);
                 let Some(r) = layout.rect(Part::Option(i)) else { continue };
                 let on = dialog.choice == i;
                 let rows: &[&str] = if luna_option(fb, c, r.x, r.y + 2, on, false, true) {
@@ -838,13 +856,13 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                 }
             }
             if era == Era::Win95 {
-                button(fb, Part::Yes, "&Yes");
-                button(fb, Part::No, "&No");
+                button(fb, Part::Yes, tr("&Yes"));
+                button(fb, Part::No, tr("&No"));
             } else {
-                button(fb, Part::Ok, "OK");
-                button(fb, Part::Cancel, "Cancel");
+                button(fb, Part::Ok, tr("OK"));
+                button(fb, Part::Cancel, tr("Cancel"));
             }
-            button(fb, Part::Help, "&Help");
+            button(fb, Part::Help, tr("&Help"));
         }
         (DialogKind::ShutDown, Era::Win2000) => {
             let (bw, bh) = BANNER_2000_SIZE;
@@ -857,7 +875,7 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                 }
             }
             crate::colors16::draw_picture(fb, theme, &icon(DialogKind::ShutDown), 23, 110);
-            font.draw_label(fb, (69, 110), "&What do you want the computer to do?", i32::MAX, c.text, keys);
+            font.draw_label(fb, (69, 110), power::question(era), i32::MAX, c.text, keys);
             let choices = shut_down_choices(era);
             if let Some(r) = layout.rect(Part::Choice) {
                 let field = well(fb, r, c);
@@ -869,7 +887,7 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                 } else {
                     c.text
                 };
-                font.draw(fb, item.x + 1, item.y + 1, choices[dialog.choice].1, color);
+                font.draw(fb, item.x + 1, item.y + 1, tr(choices[dialog.choice].1), color);
                 if focused && keys {
                     // The focus rectangle once the keyboard was used: every other pixel of the
                     // selection's edge inverted (the Reference PC in 16 colors: yellow on navy).
@@ -882,12 +900,12 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                     dialog.pressed == Some(Part::Choice),
                 );
             }
-            for (i, line) in wrap(font, choices[dialog.choice].2, 260).iter().enumerate() {
+            for (i, line) in wrap(font, tr(choices[dialog.choice].2), 260).iter().enumerate() {
                 font.draw(fb, 69, 164 + 13 * i as i32, line, c.text);
             }
-            button(fb, Part::Ok, "OK");
-            button(fb, Part::Cancel, "Cancel");
-            button(fb, Part::Help, "&Help");
+            button(fb, Part::Ok, tr("OK"));
+            button(fb, Part::Cancel, tr("Cancel"));
+            button(fb, Part::Help, tr("&Help"));
             if dialog.list_open
                 && let Some(list) = list_rect(layout, dialog)
             {
@@ -902,15 +920,15 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
                     } else {
                         c.text
                     };
-                    font.draw(fb, row.x + 2, row.y, label, color);
+                    font.draw(fb, row.x + 2, row.y, tr(label), color);
                 }
             }
         }
         (DialogKind::LogOff, _) => {
             crate::colors16::draw_picture(fb, theme, &icon(DialogKind::LogOff), 23, 40);
-            text(fb, 77, 46, &["Are you sure you want to log off?"]);
-            button(fb, Part::Yes, "&Yes");
-            button(fb, Part::No, "&No");
+            text(fb, 77, 46, &[tr("Are you sure you want to log off?")]);
+            button(fb, Part::Yes, tr("&Yes"));
+            button(fb, Part::No, tr("&No"));
         }
     }
 }
@@ -922,6 +940,10 @@ pub fn paint_dialog(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: 
 /// them) are not drawn; the focus frame's place was not seen.
 fn paint_xp_window(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, dialog: &Dialog, layout: &DialogLayout) {
     let picture = if dialog.kind == DialogKind::LogOff { XP_LOG_OFF } else { XP_TURN_OFF };
+    if current() != Language::En {
+        power::paint_xp(fb, fonts, dialog, layout, picture);
+        return;
+    }
     fb.draw_icon(&crate::luna::icon_of(picture, XP_SIZE.0), 0, 0);
     let font = fonts.regular;
     if dialog.pressed == Some(Part::Cancel) {
@@ -964,16 +986,15 @@ pub fn access_key(dialog: &Dialog, part: Part) -> Option<char> {
     let label = match part {
         Part::Command => "&Open:",
         Part::Browse => "&Browse...",
-        Part::Yes => "&Yes",
-        Part::No => "&No",
-        Part::Help => "&Help",
-        Part::Choice => "&What do you want the computer to do?",
-        Part::Option(i) if dialog.xp => xp_choices(dialog.kind).get(i)?.1,
-        Part::Option(i) => shut_down_choices(dialog.era).get(i)?.1,
+        Part::Yes => tr("&Yes"),
+        Part::No => tr("&No"),
+        Part::Help => tr("&Help"),
+        Part::Choice => power::question(dialog.era),
+        Part::Option(i) if dialog.xp => tr(xp_choices(dialog.kind).get(i)?.1),
+        Part::Option(i) => tr(shut_down_choices(dialog.era).get(i)?.1),
         _ => return None,
     };
-    let (text, key) = split_access_key(label);
-    text.chars().nth(key?).map(|c| c.to_ascii_lowercase())
+    crate::text::access_letter(label)
 }
 
 /// The most rows Run's list of earlier commands shows (fewer when there are fewer commands):
@@ -1397,7 +1418,7 @@ impl kit::Form for DialogWindow {
         Vec::new()
     }
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
-        let ch = ch.to_ascii_lowercase();
+        let ch = crate::text::fold_char(ch);
         let part = self.layout.parts.iter().map(|&(p, _)| p).find(|&p| access_key(&self.dialog, p) == Some(ch));
         match part {
             // XP's buttons act at their key, as push buttons do.

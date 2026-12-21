@@ -278,6 +278,11 @@ var
   FilesOnlyLeft: String;
   { The lock BusyMutex, held while this installer or uninstaller runs. }
   BusyHandle: THandle;
+  { The Language page (2026-12-18, the person's decision: people do not find Bevel95 Settings later):
+    the menus' language for a new copy, its answer passed to --finish-install as --language <code>
+    (Automatic, the first entry, passes nothing and the file keeps language = auto). }
+  LanguagePage: TWizardPage;
+  LanguageBox: TNewComboBox;
 
 function CreateMutexW(Attributes: Longint; InitialOwner: Longint; Name: String): THandle;
   external 'CreateMutexW@kernel32 stdcall';
@@ -376,11 +381,59 @@ begin
   end;
 end;
 
+{ The Language page's entries' codes, in Bevel95's order (core/src/language.rs, Language::ALL; a test
+  in platform/win/src/install.rs compares them). Entry 0, Automatic, has none. }
+function LanguageCode(Index: Integer): String;
+begin
+  case Index of
+    1: Result := 'en';
+    2: Result := 'ru';
+    3: Result := 'pl';
+    4: Result := 'zh-CN';
+    5: Result := 'zh-TW';
+    6: Result := 'ja';
+    7: Result := 'es';
+    8: Result := 'pt-BR';
+    9: Result := 'pt-PT';
+    10: Result := 'sv';
+  else
+    Result := '';
+  end;
+end;
+
+{ The page's label in Windows' display language where Bevel95 has its words, as auto chooses them
+  (Language::from_windows: every Spanish es, Brazil pt-BR, every other Portuguese pt-PT), else English;
+  the words are the languages/*.txt translations of "&Language:". The script stays plain ASCII: the
+  other letters are written by their numbers. }
+function LanguageLabel: String;
+var
+  Id: Integer;
+begin
+  Id := GetUILanguage;
+  case Id and $3FF of
+    $19: Result := '&' + #$042F + #$0437 + #$044B + #$043A + ':';
+    $15: Result := '&J' + #$0119 + 'zyk:';
+    $11: Result := #$8A00 + #$8A9E + '(&L):';
+    $0A, $16: Result := '&Idioma:';
+    $1D: Result := 'Spr' + #$00E5 + '&k:';
+    $04:
+      if (Id = $0404) or (Id = $0C04) or (Id = $1404) or (Id = $7C04) then
+        Result := #$8A9E + #$8A00 + '(&L)' + #$FF1A
+      else if (Id = $0804) or (Id = $1004) or (Id = $0004) then
+        Result := #$8BED + #$8A00 + '(&L)' + #$FF1A
+      else
+        Result := '&Language:';
+  else
+    Result := '&Language:';
+  end;
+end;
+
 { "Before you install" has no "click Next" line (InfoBeforeClickLabel is empty): the note's box takes
   the line's place, so no empty band stands between the page's heading and the note. }
 procedure InitializeWizard;
 var
   Gap: Integer;
+  Caption: TNewStaticText;
 begin
   Gap := WizardForm.InfoBeforeMemo.Top - WizardForm.InfoBeforeClickLabel.Top;
   if Gap > 0 then
@@ -389,15 +442,45 @@ begin
     WizardForm.InfoBeforeMemo.Top := WizardForm.InfoBeforeClickLabel.Top;
     WizardForm.InfoBeforeMemo.Height := WizardForm.InfoBeforeMemo.Height + Gap;
   end;
+  { The Language page, after "Before you install": a drop-down list, Automatic first and chosen, then
+    every language in its own name. }
+  LanguagePage := CreateCustomPage(wpInfoBefore, 'Language', 'The language of Bevel95''s menus. You can change it later in Bevel95 Settings.');
+  Caption := TNewStaticText.Create(LanguagePage);
+  Caption.Parent := LanguagePage.Surface;
+  Caption.Caption := LanguageLabel;
+  Caption.Top := ScaleY(4);
+  LanguageBox := TNewComboBox.Create(LanguagePage);
+  LanguageBox.Parent := LanguagePage.Surface;
+  LanguageBox.Style := csDropDownList;
+  LanguageBox.Top := Caption.Top + Caption.Height + ScaleY(6);
+  LanguageBox.Width := ScaleX(260);
+  LanguageBox.Items.Add('Automatic (Windows'' language)');
+  LanguageBox.Items.Add('English');
+  LanguageBox.Items.Add(#$0420 + #$0443 + #$0441 + #$0441 + #$043A + #$0438 + #$0439);
+  LanguageBox.Items.Add('Polski');
+  LanguageBox.Items.Add(#$7B80 + #$4F53 + #$4E2D + #$6587);
+  LanguageBox.Items.Add(#$7E41 + #$9AD4 + #$4E2D + #$6587);
+  LanguageBox.Items.Add(#$65E5 + #$672C + #$8A9E);
+  LanguageBox.Items.Add('Espa' + #$00F1 + 'ol');
+  LanguageBox.Items.Add('Portugu' + #$00EA + 's (Brasil)');
+  LanguageBox.Items.Add('Portugu' + #$00EA + 's (Portugal)');
+  LanguageBox.Items.Add('Svenska');
+  LanguageBox.ItemIndex := 0;
+  Caption.FocusControl := LanguageBox;
 end;
 
 { "Before you install" (the first page, InfoBeforeFile) is for a first install only: over an
   installed copy (its bevel95.exe in the folder, as PrepareToInstall tells an update) the person has
   read it already. (WizardDirValue: the folder, /DIR included; the app constant is not known yet
-  here.) }
+  here.) The Language page likewise, and also where a settings.txt is there already (the person's
+  own, which the install never changes). }
 function ShouldSkipPage(PageID: Integer): Boolean;
+var
+  Dir: String;
 begin
-  Result := (PageID = wpInfoBefore) and FileExists(AddBackslash(WizardDirValue) + 'bevel95.exe');
+  Dir := AddBackslash(WizardDirValue);
+  Result := ((PageID = wpInfoBefore) and FileExists(Dir + 'bevel95.exe'))
+    or ((PageID = LanguagePage.ID) and (FileExists(Dir + 'bevel95.exe') or FileExists(Dir + 'settings.txt')));
 end;
 
 { Cancel on "Before you install" ends Setup at once: nothing has been done yet, so Inno's own
@@ -575,6 +658,10 @@ begin
     Params := Params + ' --silent';
   if BarWasClosed then
     Params := Params + ' --bar-was-running';
+  { The Language page's answer, for a new copy only (--finish-install never changes a settings.txt
+    that is there). }
+  if not WasInstalled and (LanguageCode(LanguageBox.ItemIndex) <> '') then
+    Params := Params + ' --language ' + LanguageCode(LanguageBox.ItemIndex);
   { Any code but 0 is a failure (the review of 2026-12-04, M1): FinishFailedCode and FinishNotDone
     are Bevel95's own, which said what failed; any other comes from a program that did not carry the
     step out at all (an old bevel95.exe left in place by Skip answers an argument it does not know

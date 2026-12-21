@@ -703,6 +703,11 @@ pub(crate) fn draw_clipped(fb: &mut Framebuffer, font: &Font, (x, y): (i32, i32)
 /// frame inverted against the item's colors, so the dots come out light on the window's white
 /// and the rest black. Which pixels are dots depends on the position on the screen.
 pub(crate) fn item_focus(fb: &mut Framebuffer, r: Rect, screen: (i32, i32), dot: u32) {
+    // (a kit window under the 7 or Vista dress above size 1: drawn again at the final size with
+    // one-pixel dots, `kit_letters`)
+    if crate::kit_letters::note_item_focus(fb, r, dot, (r.x + r.y + screen.0 + screen.1).rem_euclid(2) == 1) {
+        return;
+    }
     let mut put = |x: i32, y: i32| {
         let odd = (x + y + screen.0 + screen.1).rem_euclid(2) == 1;
         fb.set(x, y, if odd { dot } else { rgb(0x000000) });
@@ -1030,6 +1035,7 @@ fn month_item_rect(month: u32) -> Rect {
 
 fn paint_month_list(fb: &mut Framebuffer, c: &Colors, font: &Font, chosen: u32) {
     let r = Rect::new(MONTH.x, MONTH.bottom(), MONTH.w, 12 * 13 + 2);
+    crate::kit_letters::cover(fb, r, false);
     fb.frame(r, c.text, c.text);
     fb.fill(r.inset(1, 1, 1, 1), rgb(0xFFFFFF));
     for month in 1..=12 {

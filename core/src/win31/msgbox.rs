@@ -5,6 +5,7 @@
 
 use crate::fb::{Framebuffer, Rect};
 use crate::kit::{Effect, Form, Key, Mods, Press};
+use crate::language::{Language, current, tr};
 use crate::text::Fonts;
 use crate::theme::Theme;
 
@@ -96,9 +97,17 @@ impl MessageBox {
     pub fn exit_windows(text: &str) -> MessageBox {
         // Program Manager's own dialog template: its letters MS Sans Serif 8 bold (3.1 drew a
         // template's named font bold), its size the template's (capture 12).
-        let mut m = MessageBox::new("Exit Windows", text, Icon::Information, &["OK", "Cancel"], Some(1));
+        let original = crate::progman::source::EXIT_TEXT;
+        let text = if text == original { tr(original) } else { text };
+        let mut m = MessageBox::new(tr("Exit Windows"), text, Icon::Information, &[tr("OK"), tr("Cancel")], Some(1));
         m.dialog_font = true;
-        m.fixed = Some((290, 110));
+        let mut width = 290;
+        if current() != Language::En {
+            width = width.max(12 + ICON_AT.0 + 32 + TEXT_GAP + m.font().measure(text) + RIGHT);
+            width = width.max(32 + Self::fonts().system.measure(&m.title));
+            width = width.max(12 + 48 + 2 * m.button_width() + BUTTON_GAP);
+        }
+        m.fixed = Some((width, 110));
         m.lay();
         m
     }
@@ -136,14 +145,23 @@ impl MessageBox {
         frame::layout(Kind::Dialog, Rect::new(0, 0, self.size.0, self.size.1), frame::Buttons::default(), false).client
     }
 
+    fn button_width(&self) -> i32 {
+        if self.dialog_font {
+            self.buttons.iter().map(|b| self.font().measure_label(b) + 12).fold(BUTTON.0, i32::max)
+        } else {
+            BUTTON.0
+        }
+    }
+
     fn button_rect(&self, i: usize) -> Rect {
         let c = self.client();
         let n = self.buttons.len() as i32;
-        let total = n * BUTTON.0 + (n - 1).max(0) * BUTTON_GAP;
-        let x = c.x + (c.w - total + 1) / 2 + i as i32 * (BUTTON.0 + BUTTON_GAP);
+        let w = self.button_width();
+        let total = n * w + (n - 1).max(0) * BUTTON_GAP;
+        let x = c.x + (c.w - total + 1) / 2 + i as i32 * (w + BUTTON_GAP);
         let body_h = (self.text.lines().count() as i32 * self.font().height).max(if self.icon == Icon::None { 0 } else { 32 });
         let y = c.y + BUTTONS_Y.max(ICON_AT.1 + body_h + 9);
-        Rect::new(x, y, BUTTON.0, BUTTON.1)
+        Rect::new(x, y, w, BUTTON.1)
     }
 
     /// Where the window goes on a screen `w` x `h` (1x pixels): its middle.
@@ -242,11 +260,7 @@ impl Form for MessageBox {
     }
 
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
-        let ch = ch.to_ascii_lowercase();
-        let hit = self.buttons.iter().position(|b| {
-            let (text, key) = crate::text::split_access_key(b);
-            key.and_then(|k| text.chars().nth(k)).is_some_and(|c| c.to_ascii_lowercase() == ch)
-        });
+        let hit = self.buttons.iter().position(|b| crate::text::matches_access_key(b, ch));
         hit.map(|i| vec![Effect::Activate(i)]).unwrap_or_default()
     }
 
@@ -280,5 +294,23 @@ mod tests {
         assert_eq!(m.size(), (290, 110));
         assert_eq!(m.button_rect(0), Rect::new(58, 73, 70, 23));
         assert_eq!(m.button_rect(1), Rect::new(163, 73, 70, 23));
+    }
+
+    #[test]
+    fn the_translated_exit_windows_box_fits_its_words() {
+        for lang in Language::TRANSLATED {
+            crate::text::extra::with_metrics(lang, || {
+                let m = MessageBox::exit_windows(crate::progman::source::EXIT_TEXT);
+                for q in [4, 6, 8] {
+                    let scale = crate::scale::Scale::from_quarters(q);
+                    let room = m.client().w - ICON_AT.0 - 32 - TEXT_GAP - RIGHT;
+                    assert!(scale.len(m.font().measure(&m.text)) <= scale.len(room));
+                    assert!(scale.len(MessageBox::fonts().system.measure(&m.title)) <= scale.len(m.size().0 - 31));
+                    for (i, b) in m.buttons.iter().enumerate() {
+                        assert!(scale.len(m.font().measure_label(b) + 12) <= scale.rect(m.button_rect(i)).w);
+                    }
+                }
+            });
+        }
     }
 }

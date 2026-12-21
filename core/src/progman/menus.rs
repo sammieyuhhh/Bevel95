@@ -1,6 +1,7 @@
 //! Program Manager's menus as 3.1 had them (captures 03 to 08, 21): File, Options, Window, Help,
 //! and the system menus of the main window and of a group.
 
+use crate::language::tr;
 use crate::paint::{Mark, Menu, MenuEntry};
 use crate::win31::menu::{self as m, Entry};
 
@@ -8,6 +9,11 @@ use super::Desk;
 
 /// The menu bar's titles.
 pub const TITLES: [&str; 4] = ["&File", "&Options", "&Window", "&Help"];
+
+/// Paint, hit testing and the keyboard all use the same titles.
+pub fn titles() -> [&'static str; TITLES.len()] {
+    TITLES.map(tr)
+}
 
 /// What a menu entry does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,37 +64,37 @@ pub const HELP_BOOK: bool = false;
 pub fn entries(desk: &Desk, title: usize) -> Vec<(Entry, Option<Command>)> {
     let grayed = |label: &str, key: &str, c: Command| (Entry::grayed(label, key), Some(c));
     let item = |label: &str, key: &str, c: Command| (Entry::item(label, key), Some(c));
-    let help = |label: &str, c: Command| if HELP_BOOK { item(label, "", c) } else { grayed(label, "", c) };
+    let action = |enabled, label: &str, key: &str, c| if enabled { item(label, key, c) } else { grayed(label, key, c) };
+    let help = |label: &str, c: Command| action(HELP_BOOK, label, "", c);
     match title {
         0 => {
             // Read-only: what would change a group is grayed. Open needs something to open.
-            let open = if desk.active().is_some() { item("&Open", "Enter", Command::Open) } else { grayed("&Open", "Enter", Command::Open) };
             vec![
-                grayed("&New...", "", Command::New),
-                open,
-                grayed("&Move...", "F7", Command::Move),
-                grayed("&Copy...", "F8", Command::Copy),
-                grayed("&Delete", "Del", Command::Delete),
-                grayed("&Properties...", "Alt+Enter", Command::Properties),
+                grayed(tr("&New..."), "", Command::New),
+                action(desk.active().is_some(), tr("&Open"), "Enter", Command::Open),
+                grayed(tr("&Move..."), "F7", Command::Move),
+                grayed(tr("&Copy..."), "F8", Command::Copy),
+                grayed(tr("&Delete"), "Del", Command::Delete),
+                grayed(tr("&Properties..."), "Alt+Enter", Command::Properties),
                 (Entry::Separator, None),
-                item("&Run...", "", Command::Run),
+                item(tr("&Run..."), "", Command::Run),
                 (Entry::Separator, None),
-                if desk.shell { item("E&xit Windows...", "", Command::ExitWindows) } else { grayed("E&xit Windows...", "", Command::ExitWindows) },
+                action(desk.shell, tr("E&xit Windows..."), "", Command::ExitWindows),
             ]
         }
         1 => {
             let o = desk.options;
             vec![
-                (Entry::checked("&Auto Arrange", o.auto_arrange), Some(Command::AutoArrange)),
-                (Entry::checked("&Minimize on Use", o.minimize_on_use), Some(Command::MinimizeOnUse)),
-                (Entry::checked("&Save Settings on Exit", o.save_on_exit), Some(Command::SaveOnExit)),
+                (Entry::checked(tr("&Auto Arrange"), o.auto_arrange), Some(Command::AutoArrange)),
+                (Entry::checked(tr("&Minimize on Use"), o.minimize_on_use), Some(Command::MinimizeOnUse)),
+                (Entry::checked(tr("&Save Settings on Exit"), o.save_on_exit), Some(Command::SaveOnExit)),
             ]
         }
         2 => {
             let mut v = vec![
-                item("&Cascade", "Shift+F5", Command::Cascade),
-                item("&Tile", "Shift+F4", Command::Tile),
-                item("&Arrange Icons", "", Command::ArrangeIcons),
+                item(tr("&Cascade"), "Shift+F5", Command::Cascade),
+                item(tr("&Tile"), "Shift+F4", Command::Tile),
+                item(tr("&Arrange Icons"), "", Command::ArrangeIcons),
             ];
             if !desk.groups.is_empty() {
                 v.push((Entry::Separator, None));
@@ -96,20 +102,21 @@ pub fn entries(desk: &Desk, title: usize) -> Vec<(Entry, Option<Command>)> {
             // The first nine groups by number, as 3.1's MDI listed them (a tenth on would come as
             // "More Windows...": not built, Bevel95 lists them all).
             for (k, &g) in desk.groups.iter().enumerate() {
-                let label = if k < 9 { format!("&{} {}", k + 1, escape(&desk.all[g].name)) } else { escape(&desk.all[g].name) };
+                let name = escape(desk.all[g].display_name());
+                let label = if k < 9 { format!("&{} {name}", k + 1) } else { name };
                 let on = desk.active() == Some(g);
                 v.push((Entry::Item { label, shortcut: String::new(), grayed: false, checked: on }, Some(Command::Window(g))));
             }
             v
         }
         _ => vec![
-            help("&Contents", Command::Contents),
-            help("&Search for Help on...", Command::Search),
+            help(tr("&Contents"), Command::Contents),
+            help(tr("&Search for Help on..."), Command::Search),
             (Entry::Separator, None),
-            help("&How to Use Help", Command::HowToUse),
-            help("&Windows Tutorial", Command::Tutorial),
+            help(tr("&How to Use Help"), Command::HowToUse),
+            help(tr("&Windows Tutorial"), Command::Tutorial),
             (Entry::Separator, None),
-            item("&About Program Manager...", "", Command::About),
+            item(tr("&About Program Manager..."), "", Command::About),
         ],
     }
 }

@@ -3,6 +3,7 @@
 //! `state_file` (never replaced unread). It keeps only programs' names and their shortcuts; nothing
 //! of it is ever logged. It starts empty.
 
+use bevel_core::language::{self, Language, tr};
 use bevel_core::xp_start::{often_counted, often_top};
 
 use crate::log::data_dir;
@@ -18,6 +19,12 @@ pub fn count(name: &str, target: &str) {
     if name.is_empty() || !bevel_core::xp_start::often_counts(target) || !crate::bar::with_app(|app| app.xp()).unwrap_or(false) {
         return;
     }
+    // A translated program name follows the current language each time Start opens.
+    let name = if language::current() == Language::En {
+        name
+    } else {
+        crate::start_menu::built_in_name(target).filter(|english| tr(english) == name).unwrap_or(name)
+    };
     match bevel_winkit::state_file::change(&path(), "", |text| often_counted(text, name, target)) {
         // The rows of the next Start menu may have changed: their large pictures are asked for
         // now, in the background (brief 125).
@@ -35,7 +42,17 @@ pub fn count(name: &str, target: &str) {
 pub fn top(n: usize) -> Vec<(String, String)> {
     let found = often_top(&bevel_winkit::state_file::read(&path()).text().unwrap_or_default(), n.saturating_mul(2));
     let own = (!crate::start_menu::own_folders_now()).then(|| crate::start_menu::own_program_target("folders.exe")).flatten();
-    current_targets(found, own.as_deref(), &crate::start_menu::windows_explorer(), n)
+    let mut top = current_targets(found, own.as_deref(), &crate::start_menu::windows_explorer(), n);
+    if language::current() != Language::En {
+        for (name, target) in &mut top {
+            if let Some(english) = crate::start_menu::built_in_name(target)
+                && name.as_str() == english
+            {
+                *name = tr(english).into();
+            }
+        }
+    }
+    top
 }
 
 /// `found` with Bevel95's own folder program `own` (when it does not open folders now) as Windows'

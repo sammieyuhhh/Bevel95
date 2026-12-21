@@ -23,8 +23,8 @@ use crate::seven::menu::{self as sm, Hot, MenuLayout, RightEntry, SevenMenu};
 use crate::seven4::Margins;
 use crate::seven4::bar::Letters;
 use crate::seven4::menu::{
-    ALL_ARROW, BACK_ARROW, Limit, Master, SEARCH_BOX, fb_icon, fill, fill_to, letters_within, master, paint_list, picture, put,
-    put_to, search_focus,
+    ALL_ARROW, BACK_ARROW, Limit, Master, SEARCH_BOX, fb_icon, fill, fill_to, letters, letters_bold, letters_within,
+    master, paint_list, picture, put, put_to, search_focus,
 };
 use crate::vista_start as vs;
 
@@ -110,13 +110,13 @@ pub fn upscale(
     fill_to(&mut fb, Rect::new(0, band_top, vs::LEFT_W, vs::BAND_H), scale, 0xFF00_0000, full, size);
     fill(&mut fb, Rect::new(1, band_top, 1, vs::BAND_H - 1), scale, vs::BAND_LINE, full);
     fill(&mut fb, Rect::new(1, mh - 2, vs::LEFT_W - 1, 1), scale, vs::BAND_LINE, full);
-    put_to(&mut fb, RIGHT, 0, (0, 7, 7, 2), Rect::new(vs::LEFT_W, 0, vs::RIGHT_W, mh), scale, full, size);
+    put_to(&mut fb, RIGHT, 0, (0, 7, 7, 2), Rect::new(vs::LEFT_W, 0, l.geo.right_w, mh), scale, full, size);
     if let Some(list) = &menu.list {
         paint_list(&mut fb, menu, list, l, scale, how, HOT, true);
     }
     put(&mut fb, LINE, 0, ZERO, Rect::new(sm::PANE_X + 2 + (l.geo.pane_w - 232) / 2, l.line_row, 232, 2), scale, full);
     for &row in &l.separators {
-        put(&mut fb, SEPARATOR, 0, ZERO, Rect::new(vs::LEFT_W + (vs::RIGHT_W - 128) / 2, row, 133, 2), scale, full);
+        put(&mut fb, SEPARATOR, 0, ZERO, Rect::new(vs::LEFT_W + (l.geo.right_w - 128) / 2, row, 133, 2), scale, full);
     }
     if l.tile.w > 0 {
         put(&mut fb, TILE, 0, ZERO, l.tile, scale, full);
@@ -164,13 +164,21 @@ pub fn upscale(
         None => (ALL_ARROW, WORD_ALL, (71, 12)),
     };
     put(&mut fb, arrow, 0, ZERO, Rect::new(13, a.y + (a.h - 18 - 1) / 2, 18, 18), scale, full);
-    put(&mut fb, word, 0, ZERO, Rect::new(vs::WORD_X, a.y + vs::WORD_DOWN, word_w.0, word_w.1), scale, full);
+    if let Some(label) = vs::translated_word(menu, a) {
+        letters_bold(&mut fb, scale, how, label.font, 12, label.cell, label.text, 0xFF00_0000, full);
+    } else {
+        put(&mut fb, word, 0, ZERO, Rect::new(vs::WORD_X, a.y + vs::WORD_DOWN, word_w.0, word_w.1), scale, full);
+    }
     // The search box (its fourth state as the menu opens, its first while a button is held), the
     // magnifier and the hint.
     let s = l.search_box;
     put(&mut fb, SEARCH_BOX, if menu.pressed { 0 } else { 3 }, (3, 5, 5, 5), s, scale, full);
     put(&mut fb, GLASS, 0, ZERO, Rect::new(s.x + 233, s.y + 3, 17, 17), scale, full);
-    put(&mut fb, HINT, 0, ZERO, Rect::new(s.x + 9, s.y + 8, 61, 9), scale, full);
+    if let Some(hint) = vs::translated_hint(s) {
+        letters(&mut fb, scale, how, hint.font, 12, true, hint.cell, hint.text, vs::HINT_TEXT, false, full);
+    } else {
+        put(&mut fb, HINT, 0, ZERO, Rect::new(s.x + 9, s.y + 8, 61, 9), scale, full);
+    }
     let names = std::iter::once(menu.user.as_str()).chain(menu.right.iter().filter_map(|e| match e {
         RightEntry::Item(s) => Some(s.as_str()),
         RightEntry::Separator => None,

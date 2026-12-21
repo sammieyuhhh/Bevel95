@@ -167,7 +167,42 @@ pub(crate) fn reflection_texel(x: i32, y: i32, screen_w: i32, screen_h: i32) -> 
 /// from the screen's middle, read between its pixels (bilinear), at `strength` of its alpha (0.9
 /// over a frame; 0.75 under the Start menu). For a window whose middle is column `centre` of a
 /// `screen_w` x `screen_h` screen: at each screen pixel, the grey times its alpha (0..255) and the
-/// alpha (0..1) to lay over the glass.
+/// alpha (0..1) to lay over the glass. (`window_reflection` below; this is its form for pixels
+/// whose columns lie in `xs` and rows in `ys`.)
+///
+/// `window_reflection` for pixels whose columns lie in `xs` and rows in `ys` (any other pixel as
+/// `window_reflection` gives it): the same values, each column's and row's place in the texture
+/// worked out once (a moving window's frame made again many times a second, 2026-12-20).
+pub fn window_reflection_within(centre: f32, strength: f32, screen_w: i32, screen_h: i32, xs: std::ops::Range<i32>, ys: std::ops::Range<i32>) -> impl Fn(i32, i32) -> (f32, f32) {
+    let tex = REFLECTION.bytes();
+    let (sw, sh) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
+    let shift = (centre - sw / 2.0) / 8.0;
+    // (each axis: the two texels' places, clamped, and the share of the second)
+    fn axis(t: f32, n: i32) -> (i32, i32, f32) {
+        let t0 = t.floor();
+        let i = t0 as i32;
+        (i.clamp(0, n - 1), (i + 1).clamp(0, n - 1), t - t0)
+    }
+    let across = move |x: i32| axis((x as f32 - shift) * REFLECTION_W as f32 / sw - 0.5, REFLECTION_W);
+    let down = move |y: i32| axis(y as f32 * REFLECTION_H as f32 / sh - 0.5, REFLECTION_H);
+    let cols: Vec<_> = xs.clone().map(across).collect();
+    let rows: Vec<_> = ys.clone().map(down).collect();
+    move |x: i32, y: i32| {
+        let (u0, u1, fu) = if xs.contains(&x) { cols[(x - xs.start) as usize] } else { across(x) };
+        let (v0, v1, fv) = if ys.contains(&y) { rows[(y - ys.start) as usize] } else { down(y) };
+        let at = |u: i32, v: i32| {
+            let i = 2 * (v * REFLECTION_W + u) as usize;
+            let a = f32::from(tex[i + 1]) / 255.0;
+            (f32::from(tex[i]) * a, a)
+        };
+        let (p, q, r, s) = (at(u0, v0), at(u1, v0), at(u0, v1), at(u1, v1));
+        let mix = |p: f32, q: f32, r: f32, s: f32| ((p * (1.0 - fu) + q * fu) * (1.0 - fv) + (r * (1.0 - fu) + s * fu) * fv) * strength;
+        (mix(p.0, q.0, r.0, s.0), mix(p.1, q.1, r.1, s.1))
+    }
+}
+
+/// DWM's reflection over a window's glass (`window_reflection_within`'s note above): at each screen
+/// pixel, the grey times its alpha (0..255) and the alpha (0..1) to lay over the glass.
 pub fn window_reflection(centre: f32, strength: f32, screen_w: i32, screen_h: i32) -> impl Fn(i32, i32) -> (f32, f32) {
     let tex = REFLECTION.bytes();
     let (sw, sh) = (screen_w.max(1) as f32, screen_h.max(1) as f32);

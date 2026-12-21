@@ -5,6 +5,7 @@
 //! submenus inside it.
 
 use crate::config::MENU_SCALES;
+use crate::language::tr;
 use crate::monitor_lines::Strength;
 use crate::paint::{Mark, Menu, MenuEntry};
 use crate::scale::Scale;
@@ -244,15 +245,20 @@ fn own_entries(own: Own) -> [Entry; 15] {
 /// Menu entries for `entries`, a submenu arrow on those that open one.
 fn menu_of<'a>(entries: impl Iterator<Item = &'a Entry>) -> Menu {
     let entries = entries
-        .map(|e| match e {
-            Some((
-                label,
-                BarEntry::Theme | BarEntry::Colors | BarEntry::Size | BarEntry::MonitorLines | BarEntry::Bevel95 | BarEntry::Toolbars,
-            )) => {
-                MenuEntry::submenu(label, None)
+        .map(|e| {
+            let Some((label, action)) = *e else { return MenuEntry::separator() };
+            // The shortcut is shown in its own column and never changes with the language.
+            let (name, shortcut) = label.split_once('\t').unwrap_or((label, ""));
+            let mut row = match action {
+                BarEntry::Bevel95 => MenuEntry::submenu(name, None),
+                BarEntry::Theme | BarEntry::Colors | BarEntry::Size | BarEntry::MonitorLines | BarEntry::Toolbars => MenuEntry::submenu(tr(name), None),
+                _ => MenuEntry::item(tr(name), None),
+            };
+            if !shortcut.is_empty() {
+                row.label.push('\t');
+                row.label.push_str(shortcut);
             }
-            Some((label, _)) => MenuEntry::item(label, None),
-            None => MenuEntry::separator(),
+            row
         })
         .collect();
     Menu::new(entries)
@@ -430,14 +436,14 @@ pub fn entry_in(era: Era, clock: bool, newer: bool, seven: Option<Seven>, index:
 /// Ultimate's own capture: Address, Links, Tablet PC Input Panel, Desktop): none is built, so all
 /// grayed.
 pub fn seven_toolbars_menu() -> Menu {
-    let gray = |label: &str| MenuEntry { disabled: true, ..MenuEntry::item(label, None) };
+    let gray = |label| MenuEntry { disabled: true, ..MenuEntry::item(tr(label), None) };
     Menu::new(vec![gray("&Address"), gray("&Links"), gray("Tablet PC Input Panel"), gray("&Desktop"), MenuEntry::separator(), gray("&New toolbar...")])
 }
 
 /// The Start orb's right-click menu under Windows 7's style (explorer.exe.mui, menu 211, whose
 /// hidden Exit Explorer Bevel95 has no use for, and string 719).
 pub fn seven_orb_menu() -> Menu {
-    Menu::new(vec![MenuEntry::item("P&roperties", None), MenuEntry::item("O&pen Windows Explorer", None)])
+    Menu::new(vec![MenuEntry::item(tr("P&roperties"), None), MenuEntry::item(tr("O&pen Windows Explorer"), None)])
 }
 
 /// What entry `index` of `seven_orb_menu` does.
@@ -448,9 +454,9 @@ pub fn seven_orb_entry(index: usize) -> Option<BarCommand> {
 /// Windows 7's Show desktop button's right-click menu (explorer.exe.mui, menu 213): Show desktop,
 /// its default, in bold; Peek at desktop ticked while `peek` is on, grayed without Aero.
 pub fn seven_show_desktop_menu(aero: bool, peek: bool) -> Menu {
-    let mut show = MenuEntry::item("&Show desktop", None);
+    let mut show = MenuEntry::item(tr("&Show desktop"), None);
     show.bold = true;
-    let mut peek_entry = MenuEntry::item("&Peek at desktop", None);
+    let mut peek_entry = MenuEntry::item(tr("&Peek at desktop"), None);
     peek_entry.disabled = !aero;
     peek_entry.mark = peek.then_some(crate::paint::Mark::Check);
     Menu::new(vec![show, peek_entry])
@@ -480,8 +486,8 @@ pub fn index_of(era: Era, clock: bool, entry: BarEntry) -> Option<usize> {
 /// Launch with its check mark while it shows, a line, New Toolbar... Only Quick Launch is built:
 /// the others are grayed.
 pub fn toolbars_menu(quick_launch: bool) -> Menu {
-    let gray = |label: &str| MenuEntry { disabled: true, ..MenuEntry::item(label, None) };
-    let mut ql = MenuEntry::item("&Quick Launch", None);
+    let gray = |label| MenuEntry { disabled: true, ..MenuEntry::item(tr(label), None) };
+    let mut ql = MenuEntry::item(tr("&Quick Launch"), None);
     if quick_launch {
         ql.mark = Some(Mark::Check);
     }
@@ -528,7 +534,7 @@ pub fn theme_at(index: usize) -> Option<(Era, crate::theme::BarStyle)> {
 /// The Colors submenu: "16 Colors", "True Color" (the order of Windows' own Display Properties
 /// list), a bullet on the colors in use.
 pub fn colors_menu(current: Depth) -> Menu {
-    choices(Depth::ALL.iter().map(|&d| (d.title().to_string(), d == current)))
+    choices(Depth::ALL.iter().map(|&d| (tr(d.title()).to_string(), d == current)))
 }
 
 /// The colors chosen by entry `index` of `colors_menu`.
@@ -542,7 +548,7 @@ pub fn colors_at(index: usize) -> Option<Depth> {
 /// setting, which is kept for when the size is whole again; Off can be chosen at every size
 /// (brief 104). The bar's and the desktop's Bevel95 menus share it.
 pub fn monitor_lines_menu(current: Strength, scale: Scale) -> Menu {
-    let mut menu = choices(Strength::ALL.iter().map(|&s| (s.title().to_string(), s == current)));
+    let mut menu = choices(Strength::ALL.iter().map(|&s| (tr(s.title()).to_string(), s == current)));
     let possible = crate::monitor_lines::possible(scale);
     for (entry, s) in menu.entries.iter_mut().zip(Strength::ALL) {
         entry.disabled = !possible && s != Strength::Off;
@@ -648,6 +654,9 @@ impl SizeAsking {
 pub fn size_at(index: usize) -> Option<Scale> {
     MENU_SCALES.get(index).copied()
 }
+
+#[cfg(test)]
+mod translated;
 
 #[cfg(test)]
 mod tests {

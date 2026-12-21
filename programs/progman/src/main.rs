@@ -110,8 +110,9 @@ impl Hosted for Pm {
         kit::close::<RunBox>();
         kit::close::<BoxHost>();
     }
-    /// The bar's size changed: the window follows (its dress stays 3.1's).
+    /// The bar's size or language changed: the window follows (its dress stays 3.1's).
     fn look_changed() {
+        look::load_language();
         let (_, paints) = look::load();
         let shell = look::bar_style().is_bar_less();
         kit::update::<Pm>(|pm| {
@@ -440,8 +441,8 @@ fn put_notify(pm: &mut Pm) {
     }
 }
 
-/// Starts an item: Bevel95 Settings through the bar, anything else as Explorer opens it, in its own
-/// folder (`shell::own_folder_of`), off the window's thread.
+/// Starts an item: Bevel95 Settings through the bar, anything else as Explorer opens it
+/// (`bevel_winkit::open`), off the window's thread.
 fn start(target: &str) {
     if target == groups::EXIT_TARGET {
         start_restore();
@@ -455,15 +456,11 @@ fn start(target: &str) {
     }
     let target = target.to_string();
     let spawned = std::thread::Builder::new().name("start an item".into()).spawn(move || {
-        bevel_winkit::com::init();
-        let dir = bevel_winkit::shell::own_folder_of(&target).or_else(bevel_winkit::shell::profile_folder).unwrap_or_else(std::env::temp_dir);
-        let args = bevel_winkit::log::flag_for(std::path::Path::new(&target)).unwrap_or("");
-        let (verb, file, params, folder) = (wide("open"), wide(&target), wide(args), wide(&dir.to_string_lossy()));
-        let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
-        // SAFETY: valid null-terminated strings that live through the call.
-        let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, folder.as_ptr(), SW_SHOWNORMAL) };
-        if result as usize <= 32 {
-            log(&format!("Program Manager: an item could not be started (ShellExecute error {})", result as usize));
+        // As the Start menu starts its shortcuts (the one way every start goes: a shortcut's "Start
+        // in", else its target's folder; GitHub issue 82).
+        let start = bevel_winkit::open::Open { args: bevel_winkit::log::flag_for(std::path::Path::new(&target)), wait: true, ..bevel_winkit::open::Open::new(&target) };
+        if let Err(e) = bevel_winkit::open::open(&start) {
+            log(&format!("Program Manager: an item could not be started (ShellExecuteEx error {e})"));
         }
     });
     if let Err(e) = spawned {
@@ -589,6 +586,7 @@ fn main() {
     if instance::existing() {
         return;
     }
+    look::load_language();
     let (_, paints) = look::load();
     let saved = state::parse(&state_file::load(&state_path()).text().unwrap_or_default());
     let (place, zoomed) = match saved.window {

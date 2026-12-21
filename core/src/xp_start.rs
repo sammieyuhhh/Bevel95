@@ -1,6 +1,6 @@
 //! Windows XP's Start menu (Luna, blue), Bevel95's XP bar style (brief 112; since brief 117 from
 //! the owner's own XP: Luna's own pictures drawn by `xp::paint_part`, and cuts from the owner's
-//! captures). 380 wide and 478 high as on the owner's XP: the user band (64 rows), the body (the
+//! captures). 380 wide in English (wider for long translations) and 478 high: the user band (64 rows), the body (the
 //! left and right columns' backgrounds from row 64, their first 3 rows the dark and orange lines,
 //! to row 437), the bottom band (40).
 //!
@@ -20,6 +20,7 @@
 //! few levels of the XP Reference PC's.
 
 use crate::fb::{Framebuffer, Icon, Rect};
+use crate::language::{Language, current, tr};
 use crate::paint::{EntryKind, Menu, MenuEntry, MenuLayout};
 use crate::text::{Font, Fonts};
 use crate::theme::rgb;
@@ -75,13 +76,13 @@ fn lay_icon(fb: &mut Framebuffer, p: &Icon, master: crate::xp4::Master, x: i32, 
 /// the entry (the owner's menu-hot-left: x 8 to 183, 36 rows from 2 into the entry, 2 above its
 /// picture). The entry stays the part the pointer reaches.
 fn left_fill(r: Rect) -> Rect {
-    Rect::new(r.x + 6, r.y + 2, 176, 36)
+    Rect::new(r.x + 6, r.y + 2, r.w - 12, 36)
 }
 
 /// The same for a right column entry `r` (30 high from x 191): x 196 to 371, 26 rows from a row
 /// above its icon (the owner's menu-hot-right-controlpanel and menu-hot-right2).
 fn right_fill(r: Rect) -> Rect {
-    Rect::new(r.x + 5, r.y + 2, 176, 26)
+    Rect::new(r.x + 5, r.y + 2, r.w - 6, 26)
 }
 
 /// The right column's 1x icon `cut` (as XP drew it on the column, which `fb` holds at (x, y)) as XP
@@ -112,7 +113,14 @@ fn hot_fill(fb: &mut Framebuffer, r: Rect) {
 /// All Programs' fill (`r` its entry, 35 rows from x 2): x 8 to 181, the arrow's 24 rows (the PC's
 /// foldout-keys-allprograms-selected).
 fn all_programs_fill(r: Rect) -> Rect {
-    Rect::new(r.x + 6, r.y + 6, 174, 24)
+    Rect::new(r.x + 6, r.y + 6, r.w - 14, 24)
+}
+
+/// Label, six-pixel gap and arrow centred together two pixels right of the row's centre.
+/// The same arrow places the fold-out.
+fn all_programs_arrow(r: Rect, label_w: i32) -> Rect {
+    let x = r.x + 2 + (r.w - label_w - 6 - 16) / 2;
+    Rect::new(x + label_w + 6, r.y + 6, 16, 24)
 }
 
 /// The box entry `index` opens its fold-out beside (1x, from the menu's corner), and whether the
@@ -123,7 +131,11 @@ fn all_programs_fill(r: Rect) -> Rect {
 pub fn cascade_box(menu: &Menu, layout: &MenuLayout, index: usize) -> Option<(Rect, bool)> {
     let r = *layout.rects.get(index)?;
     match item_at(menu, index)? {
-        Item::AllPrograms => Some((Rect::new(r.x + 6, r.y + 6, 137, 24), true)),
+        Item::AllPrograms => {
+            let fill = all_programs_fill(r);
+            let arrow = all_programs_arrow(r, menu_fonts().bold.measure_label(&menu.entries.get(index)?.label));
+            Some((Rect { w: arrow.right() - fill.x, ..fill }, true))
+        }
         Item::Right(_) => Some((right_fill(r), false)),
         _ => None,
     }
@@ -179,7 +191,7 @@ const BODY_H: i32 = 370;
 const BOTTOM_Y: i32 = BODY_Y + BODY_H;
 /// Left column items: 40 high from 4 into the body, x 2 to 189; icons 32×32 6 in and 4 down, the
 /// label 44 in (screen x 46), its capitals 15 down.
-const LEFT: (i32, i32) = (2, 188);
+const LEFT_X: i32 = 2;
 const LEFT_TOP: i32 = 4;
 const ITEM_H: i32 = 40;
 const SEP_H: i32 = 8;
@@ -187,8 +199,8 @@ const SEP_H: i32 = 8;
 const LEFT_ROOM: i32 = 329;
 /// All Programs: its picture 188×35 at body row 335 (the body's last 35 rows).
 const ALL_PROGRAMS_H: i32 = 35;
-/// The right column: x 191 to 372, items 32 high, icons 24×24 7 in, labels 34 in.
-const RIGHT_X: i32 = 191;
+/// The right column: x 191 to 372 in English, items 30 high, icons 24×24 7 in, labels 34 in.
+const RIGHT_LABEL: i32 = 34;
 /// The left column's width (the right one's background from here); the bottom band's height.
 const LEFT_W: i32 = 190;
 const LOGOFF_H: i32 = 40;
@@ -200,6 +212,49 @@ const RIGHT_TEXT: u32 = rgb(0x0A246A);
 /// The bottom band's two buttons (their pictures are part of the band's): Log Off and Turn Off.
 const LOG_OFF: Rect = Rect::new(170, BOTTOM_Y + 7, 72, 28);
 const TURN_OFF: Rect = Rect::new(245, BOTTOM_Y + 7, 130, 28);
+
+/// XP's menu letters. The menu and its shadow on the bar need the widths before painting.
+fn menu_fonts() -> Fonts<'static> {
+    use std::sync::LazyLock;
+    static REGULAR: LazyLock<Font> = LazyLock::new(|| crate::text::stored("Tahoma", 11, false).expect("stored Tahoma"));
+    static BOLD: LazyLock<Font> = LazyLock::new(|| crate::text::stored("Tahoma", 11, true).expect("stored Tahoma bold"));
+    Fonts { regular: &REGULAR, bold: &BOLD }
+}
+
+struct Widths {
+    left: i32,
+    total: i32,
+    log_off: i32,
+    turn_off: i32,
+}
+
+/// Include even the rows left out on short screens. The shadow then needs no knowledge
+/// of the menu's height. Pinned and often-used names keep XP's usual ellipsis.
+fn widths(available: i32) -> Widths {
+    if current() == Language::En {
+        return Widths { left: LEFT_W, total: WIDTH, log_off: LOG_OFF.w, turn_off: TURN_OFF.w };
+    }
+    let fonts = menu_fonts();
+    let mut right = RIGHT_W;
+    for (which, label, bold, ..) in RIGHT {
+        let font = if bold { fonts.bold } else { fonts.regular };
+        let end = if which == Right::MyRecentDocuments { 14 } else { 7 };
+        right = right.max(RIGHT_LABEL + font.measure_label(tr(label)) + end);
+    }
+    // On a narrow screen (e.g. Japanese at size 2 on 800 pixels), borrow spare space
+    // from the left. Keep Luna's 156-pixel part and room for All Programs and its arrow.
+    let all = fonts.bold.measure_label(tr("All &Programs"));
+    let left = (available.max(0) - right - 8).clamp((all + 46).max(156), LEFT_W.max(all + 50));
+    // The labels begin 33 pixels into their buttons. Keep XP's trailing spaces and gap.
+    let log_off = LOG_OFF.w.max(36 + fonts.regular.measure_label(tr("&Log Off")));
+    let turn_off = TURN_OFF.w.max(39 + fonts.regular.measure_label(tr("T&urn Off Computer")));
+    let total = (left + right + 8).max(log_off + turn_off + 13);
+    Widths { left, total, log_off, turn_off }
+}
+
+pub(crate) fn width_for(available: i32) -> i32 {
+    widths(available).total
+}
 
 /// How many programs stand in the left column: all pinned that fit, then up to six of the most
 /// often used (brief 112), as many as fit above All Programs.
@@ -242,28 +297,29 @@ pub fn menu_in(user: &str, pinned: &[(String, Option<Icon>)], often: &[(String, 
     let (p, o, r, body) = fit(pinned.len(), often.len(), max_h);
     let mut entries: Vec<MenuEntry> = Vec::new();
     for (name, icon) in &pinned[..p] {
-        let mut e = MenuEntry::item(name, icon.clone());
+        let mut e = MenuEntry::item(&crate::text::escape_access_keys(name), icon.clone());
         e.bold = true;
         entries.push(e);
     }
     entries.push(MenuEntry::separator());
     for (name, icon) in &often[..o] {
-        entries.push(MenuEntry::item(name, icon.clone()));
+        entries.push(MenuEntry::item(&crate::text::escape_access_keys(name), icon.clone()));
     }
     entries.push(MenuEntry::separator());
-    let mut all = MenuEntry::submenu("All &Programs", None);
+    let mut all = MenuEntry::submenu(tr("All &Programs"), None);
     all.bold = true;
     entries.push(all);
     for (k, &(which, label, bold, ..)) in RIGHT.iter().enumerate().take(r) {
         if k == 5 || k == 7 {
             entries.push(MenuEntry::separator());
         }
+        let label = tr(label);
         let mut e = if which == Right::MyRecentDocuments { MenuEntry::submenu(label, None) } else { MenuEntry::item(label, None) };
         e.bold = bold;
         entries.push(e);
     }
-    entries.push(MenuEntry::item("&Log Off", None));
-    entries.push(MenuEntry::item("T&urn Off Computer", None));
+    entries.push(MenuEntry::item(tr("&Log Off"), None));
+    entries.push(MenuEntry::item(tr("T&urn Off Computer"), None));
     let xp_fit = (body < BODY_H || r < RIGHT.len()).then_some((body, r));
     Menu { entries, user: user.to_string(), xp_fit, ..Menu::default() }
 }
@@ -311,37 +367,45 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
 /// Where each entry goes (`MenuLayout`, one rectangle per entry: the part filled under the pointer;
 /// a separator's is its line's place, empty when its list is).
 pub fn layout(menu: &Menu) -> MenuLayout {
+    layout_in(menu, i32::MAX)
+}
+
+/// The same layout with a limit from the screen width, in 1x pixels.
+pub(crate) fn layout_in(menu: &Menu, available: i32) -> MenuLayout {
     let (p, o) = counts(menu);
+    let Widths { left, total: width, log_off, turn_off } = widths(available);
+    let left_row = |y, h| Rect::new(LEFT_X, y, left - LEFT_X, h);
     let mut rects = Vec::with_capacity(menu.entries.len());
     let mut y = BODY_Y + LEFT_TOP;
     for _ in 0..p {
-        rects.push(Rect::new(LEFT.0, y, LEFT.1, ITEM_H));
+        rects.push(left_row(y, ITEM_H));
         y += ITEM_H;
     }
-    rects.push(if p > 0 { Rect::new(0, y, 191, SEP_H) } else { Rect::new(0, y, 0, 0) });
+    rects.push(if p > 0 { Rect::new(0, y, left + 1, SEP_H) } else { Rect::new(0, y, 0, 0) });
     if p > 0 {
         y += SEP_H;
     }
     for _ in 0..o {
-        rects.push(Rect::new(LEFT.0, y, LEFT.1, ITEM_H));
+        rects.push(left_row(y, ITEM_H));
         y += ITEM_H;
     }
     let (body, r) = shape(menu);
     let all_y = all_programs_y(body);
     // The line over All Programs (body rows 334 and 335 on the owner's XP: its second row is All
     // Programs' first, so its rectangle is the first row only).
-    rects.push(Rect::new(0, BODY_Y + all_y - 1, 191, 1));
-    rects.push(Rect::new(LEFT.0, BODY_Y + all_y, LEFT.1, ALL_PROGRAMS_H));
+    rects.push(Rect::new(0, BODY_Y + all_y - 1, left + 1, 1));
+    rects.push(left_row(BODY_Y + all_y, ALL_PROGRAMS_H));
     for (k, &(.., icon_y)) in RIGHT.iter().enumerate().take(r) {
         if k == 5 || k == 7 {
-            rects.push(Rect::new(RIGHT_X - 1, BODY_Y + icon_y - 6, 190, 2));
+            rects.push(Rect::new(left, BODY_Y + icon_y - 6, width - left, 2));
         }
-        rects.push(Rect::new(RIGHT_X, BODY_Y + icon_y - 3, RIGHT_W, 30));
+        rects.push(Rect::new(left + 1, BODY_Y + icon_y - 3, width - left - 8, 30));
     }
     let shift = body - BODY_H;
-    rects.push(Rect { y: LOG_OFF.y + shift, ..LOG_OFF });
-    rects.push(Rect { y: TURN_OFF.y + shift, ..TURN_OFF });
-    MenuLayout { width: WIDTH, height: HEIGHT + shift, rects, shortcut_x: 0, frame: 0, columns: vec![(0, WIDTH)], lines: Vec::new(), scroll: None }
+    let turn_x = width - 5 - turn_off;
+    rects.push(Rect::new(turn_x - 3 - log_off, LOG_OFF.y + shift, log_off, LOG_OFF.h));
+    rects.push(Rect::new(turn_x, TURN_OFF.y + shift, turn_off, TURN_OFF.h));
+    MenuLayout { width, height: HEIGHT + shift, rects, shortcut_x: 0, frame: 0, columns: vec![(0, width)], lines: Vec::new(), scroll: None }
 }
 
 /// All Programs' row in a body `body` high (335 in the screenshots' 370).
@@ -360,7 +424,7 @@ fn text(fb: &mut Framebuffer, font: &Font, x: i32, cap_top: i32, label: &str, co
 /// XP Reference PC, every name; `core/tests/xp_name.rs`).
 const NAME_X: i32 = 67;
 const NAME_Y: i32 = 20;
-/// The most the name may take, its "..." included: to the band's right edge (XP kept a name 313
+/// The most the name may take in English, its "..." included: to the band's right edge (XP kept a name 313
 /// wide whole and cut one that would have been 323 to "...", as DrawText's DT_END_ELLIPSIS does;
 /// the XP Reference PC with two long names).
 pub const NAME_ROOM: i32 = WIDTH - NAME_X;
@@ -373,10 +437,10 @@ const NAME_SHADOW: u32 = 0x09_428B;
 /// above to two columns right and three rows below it, 16 n - 3 of 09428B (the same rule as XP's
 /// desktop labels, `xp_desktop`), laid as those are; then the letters. Every letter's pixel and
 /// place equal the XP Reference PC's; the shadow's pixels are within a few levels (decisions.md, the XP
-/// look's letters). A longer name ends in "..." (`NAME_ROOM`).
+/// look's letters). A longer name ends in "..." at the band's right edge.
 fn paint_name(fb: &mut Framebuffer, user: &str) {
     let font = crate::text::xp_user_name();
-    let name = font.elide(user, NAME_ROOM);
+    let name = font.elide(user, fb.width - NAME_X);
     // The letters' ink, 2 pixels in from the mask's corner.
     let (w, h) = (font.measure(&name) + 8, font.height + 4);
     let mut mask = Framebuffer::new(w, h, 0xFF00_0000);
@@ -407,13 +471,13 @@ fn paint_name(fb: &mut Framebuffer, user: &str) {
     font.draw(fb, NAME_X, NAME_Y, &name, rgb(0xFFFFFF));
 }
 
-/// Paints the XP Start menu (`fb` `WIDTH`×`HEIGHT`).
+/// Paints the XP Start menu in a framebuffer the size of its layout.
 pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayout) {
     // The user band (StartUserPanel, margins 59, 60, 62, 0). Its rounded top corners are
     // see-through (Luna's key colour): what `fb` held shows there, as the desktop does on XP; the
     // bar's menu window lets what is behind it through there (brief 125).
     let band = pic(BAND_PIC, 120);
-    crate::xp4::paint_part_as(crate::xp4::Master::MenuBand, fb, &band, 1, 0, (59, 60, 62, 0), Rect::new(0, 0, WIDTH, BAND_H), false);
+    crate::xp4::paint_part_as(crate::xp4::Master::MenuBand, fb, &band, 1, 0, (59, 60, 62, 0), Rect::new(0, 0, layout.width, BAND_H), false);
     // The user picture (the account's own, else chess, one of XP's stock pictures) in its frame
     // (UserTileBackground, margins 6, 10, 6, 10: 62 square at 1, 1, the picture at 9, 9 on the
     // owner's XP).
@@ -426,13 +490,15 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
     // margins 172, 7, 3, 1) from the band's bottom (their first 3 rows the dark and orange lines)
     // to the row before the bottom band (Logoff, margins 49, 47, 0, 38).
     let bottom_y = BODY_Y + shape(menu).0;
-    let body = Rect::new(0, BAND_H, LEFT_W, bottom_y + 1 - BAND_H);
+    let (p, o) = counts(menu);
+    let left = layout.rects.get(p + o + 2).map_or(LEFT_W, |r| r.right()); // All Programs
+    let body = Rect::new(0, BAND_H, left, bottom_y + 1 - BAND_H);
     crate::xp4::paint_part_as(crate::xp4::Master::MenuLeft, fb, &pic(LEFT_PIC, 156), 1, 0, (2, 153, 3, 0), body, false);
-    crate::xp4::paint_part_as(crate::xp4::Master::MenuRight, fb, &pic(RIGHT_PIC, 180), 1, 0, (172, 7, 3, 1), Rect { x: LEFT_W, w: WIDTH - LEFT_W, ..body }, false);
+    crate::xp4::paint_part_as(crate::xp4::Master::MenuRight, fb, &pic(RIGHT_PIC, 180), 1, 0, (172, 7, 3, 1), Rect { x: left, w: layout.width - left, ..body }, false);
     // All Programs' part (MorePrograms, margins 3, 0, 0, 1: its frame column 738BD0, its last row
     // the column's bottom line), the last 30 rows of the left column.
-    crate::xp4::paint_part_as(crate::xp4::Master::MenuMore, fb, &pic(MORE_PIC, 4), 1, 0, (3, 0, 0, 1), Rect::new(0, bottom_y - 29, LEFT_W, 30), false);
-    crate::xp4::paint_part_as(crate::xp4::Master::MenuLogoff, fb, &pic(LOGOFF_PIC, 97), 1, 0, (49, 47, 0, 38), Rect::new(0, bottom_y + 1, WIDTH, LOGOFF_H), false);
+    crate::xp4::paint_part_as(crate::xp4::Master::MenuMore, fb, &pic(MORE_PIC, 4), 1, 0, (3, 0, 0, 1), Rect::new(0, bottom_y - 29, left, 30), false);
+    crate::xp4::paint_part_as(crate::xp4::Master::MenuLogoff, fb, &pic(LOGOFF_PIC, 97), 1, 0, (49, 47, 0, 38), Rect::new(0, bottom_y + 1, layout.width, LOGOFF_H), false);
     let buttons = pic(LOGOFF_BUTTONS_PIC, 72);
     let keys = menu.show_keys;
     for (i, entry) in menu.entries.iter().enumerate() {
@@ -443,11 +509,12 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
             if entry.kind == EntryKind::Separator && r.w > 0 {
                 // The left line 4 into its gap (body row 88 after two pinned), or where its rectangle
                 // starts (over All Programs); the right one where its rectangle starts.
-                if r.x < RIGHT_X - 1 {
+                if r.x == 0 {
                     // 5 into the pinned list's gap (row 156), or where its rectangle starts.
-                    lay(fb, &pic(SEP_LEFT_PIC, 160), 18, if r.h == SEP_H { r.y + 5 } else { r.y });
+                    let y = if r.h == SEP_H { r.y + 5 } else { r.y };
+                    paint_part(fb, &pic(SEP_LEFT_PIC, 160), 1, 0, (0, 0, 0, 0), Rect::new(18, y, r.w - 31, 2), false);
                 } else {
-                    lay(fb, &pic(SEP_RIGHT_PIC, 134), 219, r.y);
+                    paint_part(fb, &pic(SEP_RIGHT_PIC, 134), 1, 0, (0, 0, 0, 0), Rect::new(r.x + 29, r.y, r.w - 56, 2), false);
                 }
             }
             continue;
@@ -461,8 +528,8 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                     fb.draw_icon(icon, r.x + 6, r.y + 4);
                 }
                 let font = if entry.bold { fonts.bold } else { fonts.regular };
-                let label = font.elide(&entry.label, r.right() - 4 - (r.x + 44));
-                text(fb, font, r.x + 44, r.y + 15, &label, if hot { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
+                let color = if hot { rgb(0xFFFFFF) } else { LEFT_TEXT };
+                font.draw_label(fb, (r.x + 44, r.y + 15 + 8 - font.ascent), &entry.label, r.w - 48, color, keys);
             }
             Item::AllPrograms => {
                 // Its label right-aligned before the arrow (MoreProgramsArrow, at 129, 6 into the
@@ -475,10 +542,11 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                 if filled {
                     hot_fill(fb, all_programs_fill(r));
                 }
-                let w = fonts.bold.measure("All Programs");
-                text(fb, fonts.bold, 129 - 6 - w, r.y + 13, &entry.label, if filled { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
+                let w = fonts.bold.measure_label(&entry.label);
+                let arrow = all_programs_arrow(r, w);
+                text(fb, fonts.bold, arrow.x - 6 - w, r.y + 13, &entry.label, if filled { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
                 let state = i32::from(hot || filled);
-                crate::xp4::paint_part_as(crate::xp4::Master::MenuMoreArrow, fb, &pic(MORE_ARROW_PIC, 16), 2, state, (0, 0, 0, 0), Rect::new(129, r.y + 6, 16, 24), false);
+                crate::xp4::paint_part_as(crate::xp4::Master::MenuMoreArrow, fb, &pic(MORE_ARROW_PIC, 16), 2, state, (0, 0, 0, 0), arrow, false);
             }
             Item::Right(which) => {
                 let &(_, _, bold, icon, _) = RIGHT.iter().find(|r| r.0 == which).unwrap_or(&RIGHT[0]);
@@ -499,10 +567,10 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                 };
                 lay_icon(fb, &p, crate::xp4::Master::MenuIcon(icon as u8), ix, iy);
                 let font = if bold { fonts.bold } else { fonts.regular };
-                text(fb, font, r.x + 34, r.y + 11, &entry.label, color, keys);
+                text(fb, font, r.x + RIGHT_LABEL, r.y + 11, &entry.label, color, keys);
                 if which == Right::MyRecentDocuments {
                     // Its arrow, as the classic menus' arrow: 4 rows pointing right.
-                    let (ax, ay) = (r.x + 174, r.y + 12);
+                    let (ax, ay) = (r.right() - 8, r.y + 12);
                     for k in 0..4 {
                         fb.vline(ax + k, ay + k, 7 - 2 * k, color);
                     }
@@ -521,8 +589,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                 let n = 9 + k as u8;
                 let master = if hot { crate::xp4::Master::MenuIconHot(n) } else { crate::xp4::Master::MenuIcon(n) };
                 lay_icon(fb, &icon, master, r.x + 6, r.y + 2);
-                let label = if item == Item::LogOff { "Log Off" } else { "Turn Off Computer" };
-                text(fb, fonts.regular, r.x + 33, r.y + 10, label, rgb(0xFFFFFF), false);
+                text(fb, fonts.regular, r.x + 33, r.y + 10, &entry.label, rgb(0xFFFFFF), keys && current() != Language::En);
             }
         }
     }
@@ -660,6 +727,103 @@ mod tests {
 
     fn names(n: usize) -> Vec<(String, Option<Icon>)> {
         (0..n).map(|i| (format!("Program {i}"), None)).collect()
+    }
+
+    #[test]
+    fn program_names_never_claim_a_marked_key() {
+        let names = [("A&P".to_string(), None)];
+        let m = menu("User", &names, &names);
+        for i in [0, 2] {
+            assert_eq!(crate::text::split_access_key(&m.entries[i].label), (names[0].0.clone(), None));
+        }
+    }
+
+    #[test]
+    fn translated_commands_have_distinct_access_keys() {
+        for lang in Language::TRANSLATED {
+            crate::language::with_language(lang, || {
+                let m = menu("User", &[], &[]);
+                let mut keys = std::collections::HashSet::new();
+                for e in m.entries.iter().filter(|e| e.choosable()) {
+                    let (label, key) = crate::text::split_access_key(&e.label);
+                    let letter = key.and_then(|at| crate::text::fold(&label).chars().nth(at));
+                    let Some(letter) = letter else { panic!("{lang:?} missing access key in {label}") };
+                    assert!(keys.insert(letter), "{lang:?} repeated {letter} in {label}");
+                }
+                assert_eq!(keys.len(), RIGHT.len() + 3);
+            });
+        }
+    }
+
+    /// The menu's 1x text is enlarged in both XP drawing modes. Check each cell, its
+    /// underline and the hit target against the actual layout at all three sizes.
+    #[test]
+    fn translated_labels_fit_their_rows_and_leave_room_for_the_arrows() {
+        use crate::paint::MenuStyle;
+        use crate::scale::Scale;
+        for lang in Language::TRANSLATED {
+            crate::text::extra::with_metrics(lang, || {
+                let fonts = menu_fonts();
+                let mut m = menu("User", &[], &[]);
+                m.show_keys = true;
+                let l = layout(&m);
+                assert_eq!(l.width, width_for(i32::MAX));
+                let screen = Scale::whole(2);
+                let compact = menu_in("User", &names(2), &names(6), screen.old_fit(768) - 30);
+                let shown = layout_in(&compact, screen.old_fit(1366));
+                assert_eq!(shown.width, l.width, "{lang:?}");
+                assert!(screen.len(shown.width) <= 1366 && screen.len(shown.height + 30) <= 768, "{lang:?}");
+                assert_eq!(l.width, layout(&menu_in("User", &[], &[], 200)).width);
+                let narrow = layout_in(&m, 400);
+                assert_eq!(narrow.width, width_for(400));
+                assert!(narrow.width <= 400, "{lang:?}: {}", narrow.width);
+                let r = narrow.rects[2];
+                let w = fonts.bold.measure_label(&m.entries[2].label);
+                let arrow = all_programs_arrow(r, w);
+                let fill = all_programs_fill(r);
+                assert!(arrow.x - 6 - w >= fill.x && arrow.right() <= fill.right());
+                let mut fb = Framebuffer::new(l.width, l.height, 0);
+                paint(&mut fb, &fonts, &m, &l);
+                for (i, e) in m.entries.iter().enumerate() {
+                    let Some(item) = item_at(&m, i) else { continue };
+                    let r = l.rects[i];
+                    let font = if e.bold { fonts.bold } else { fonts.regular };
+                    let w = font.measure_label(&e.label);
+                    let (x, cap, room, color) = match item {
+                        Item::AllPrograms => {
+                            let arrow = all_programs_arrow(r, w);
+                            let fill = all_programs_fill(r);
+                            assert!(arrow.right() <= fill.right());
+                            let (anchor, up) = cascade_box(&m, &l, i).unwrap();
+                            assert!(up && anchor.right() == arrow.right());
+                            (arrow.x - 6 - w, 13, Rect { w: arrow.x - fill.x, ..fill }, LEFT_TEXT)
+                        }
+                        Item::Right(which) => {
+                            let mut fill = right_fill(r);
+                            if which == Right::MyRecentDocuments {
+                                assert_eq!(cascade_box(&m, &l, i), Some((fill, false)));
+                                fill.w = r.right() - 8 - fill.x;
+                            }
+                            (r.x + 34, 11, fill, RIGHT_TEXT)
+                        }
+                        Item::LogOff | Item::TurnOff => (r.x + 33, 10, r, rgb(0xFFFFFF)),
+                        _ => unreachable!(),
+                    };
+                    let cell = Rect::new(x, r.y + cap + 8 - font.ascent, w, font.height);
+                    let (start, len) = font.key_underline(&e.label, w).unwrap();
+                    for dx in start..start + len {
+                        assert_eq!(fb.get(x + dx, cell.bottom() - 1), color, "{lang:?} {item:?}");
+                    }
+                    for q in [4, 6, 8] {
+                        let s = Scale::from_quarters(q);
+                        let (c, b) = (s.rect(cell), s.rect(room));
+                        assert!(c.x >= b.x && c.right() < b.right() && c.y >= b.y && c.bottom() <= b.bottom(), "{lang:?} {item:?} {s}: {c:?} in {b:?}");
+                        assert!(s.rect(r).right() <= s.len(l.width));
+                        assert_eq!(l.hit(&m, MenuStyle::XpStart, s.old(c.right() - 1), s.old(c.y)), Some(i));
+                    }
+                }
+            });
+        }
     }
 
     /// The user's name (decisions.md, the XP look's letters): XP's Franklin Gothic Medium 19 px,

@@ -68,7 +68,15 @@ pub fn present_faded(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &
     if w <= 0 || h <= 0 || (at.w, at.h) != (w, h) {
         return false;
     }
-    let pixels = fb::premultiplied(over_black, coverage);
+    present_premultiplied(hwnd, at, &fb::premultiplied(over_black, coverage), alpha)
+}
+
+/// `present_faded` with the picture already premultiplied (`fb::premultiplied`), `at.w` x `at.h`.
+pub fn present_premultiplied(hwnd: HWND, at: Rect, pixels: &[u32], alpha: u8) -> bool {
+    let (w, h) = (at.w, at.h);
+    if w <= 0 || h <= 0 || pixels.len() != (w * h) as usize {
+        return false;
+    }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -98,7 +106,7 @@ pub fn present_faded(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &
             ReleaseDC(null_mut(), screen);
             return false;
         }
-        std::slice::from_raw_parts_mut(bits.cast::<u32>(), pixels.len()).copy_from_slice(&pixels);
+        std::slice::from_raw_parts_mut(bits.cast::<u32>(), pixels.len()).copy_from_slice(pixels);
         let old = SelectObject(dc, bitmap);
         let place = POINT { x: at.x, y: at.y };
         let size = SIZE { cx: w, cy: h };

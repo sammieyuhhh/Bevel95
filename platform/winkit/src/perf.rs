@@ -47,6 +47,8 @@ pub enum Metric {
     Labels,
     MoveLabels,
     PaintLabels,
+    /// A moving layered window's frame glass remade alone and given to Windows (`kit::refill`).
+    GlassBand,
 }
 
 // Exact through 255, then 128 buckets per doubling. Percentiles report the bucket's

@@ -1,5 +1,5 @@
 //! The 7 style's masters (`seven4/...`, 2026-12-15): each four times its 1x picture, kept in the
-//! shared art file only, all 144 there.
+//! shared art file only.
 
 use bevel_art::{Art, Depth, Look, entries, get, in_file};
 
@@ -13,6 +13,11 @@ fn bytes(what: &str) -> &'static [u8] {
 /// Masters whose 1x picture is the same kind of file (four bytes a pixel, or one): 16 times its
 /// bytes, so four times as wide and four times as high (the widths are checked below).
 const PAIRS: &[(&str, &str)] = &[
+    ("icon-explorer-32", "icon-explorer-32"),
+    ("icon-notepad-16", "icon-notepad-16"),
+    ("icon-notepad-32", "icon-notepad-32"),
+    ("icon-media-player-16", "icon-media-player-16"),
+    ("icon-media-player-32", "icon-media-player-32"),
     ("aero-show-desktop", "aero-show-desktop-pm"),
     ("clock-box-1060", "clock-box-1060-pm"),
     ("lang-button-1046", "lang-button-1046-pm"),
@@ -27,6 +32,33 @@ const PAIRS: &[(&str, &str)] = &[
     ("task-progress-red", "task-progress-red-pm"),
     ("task-progress-yellow", "task-progress-yellow-pm"),
     ("task-button", "task-button-pm"),
+    ("folder-basic-face", "folder-basic-face"),
+    ("folder-basic-marks", "folder-basic-marks"),
+    ("folder-aero-face", "folder-aero-face"),
+    ("folder-aero-end", "folder-aero-end"),
+    ("folder-aero-end-inactive", "folder-aero-end-inactive"),
+    ("folder-minimize", "folder-minimize"),
+    ("folder-maximize", "folder-maximize"),
+    ("folder-restore", "folder-restore"),
+    ("folder-items", "folder-items"),
+    ("folder-aero-glow", "folder-aero-glow"),
+    ("folder-back", "folder-back"),
+    ("folder-forward", "folder-forward"),
+    ("folder-well", "folder-well"),
+    ("folder-search", "folder-search"),
+    ("folder-field", "folder-field"),
+    ("folder-refresh", "folder-refresh"),
+    ("folder-arrows", "folder-arrows"),
+    ("folder-band", "folder-band"),
+    ("folder-menubar", "folder-menubar"),
+    ("folder-command", "folder-command"),
+    ("folder-commands", "folder-commands"),
+    ("folder-command-arrow", "folder-command-arrow"),
+    ("folder-organize", "folder-organize"),
+    ("folder-slider", "folder-slider"),
+    ("folder-tree-icons", "folder-tree-icons"),
+    ("folder-tree-arrows", "folder-tree-arrows"),
+    ("folder-tree-row", "folder-tree-row"),
     ("dwm-close", "dwm-close"),
     ("dwm-close-glow", "dwm-close-glow"),
     ("dwm-close-glyph", "dwm-close-glyph"),
@@ -215,11 +247,30 @@ fn each_master_is_four_times_its_1x_picture() {
 }
 
 #[test]
+fn explorer_pickers_have_detail_inside_the_old_pixels() {
+    for (name, frames) in [("folder-commands", 4..13), ("folder-organize", 3..4), ("folder-items", 7..8)] {
+        let strip = bytes(&format!("seven4/{name}"));
+        for frame in frames {
+            let pixels = &strip[frame * 64 * 64 * 4..][..64 * 64 * 4];
+            let rgba = pixels.as_chunks::<4>().0;
+            let repeated = rgba.iter().enumerate().all(|(i, pixel)| {
+                let (x, y) = (i % 64, i / 64);
+                let top_left = (y / 4 * 4) * 64 + x / 4 * 4;
+                *pixel == rgba[top_left]
+            });
+            assert!(!repeated, "{name} frame {frame} repeats every pixel in a 4 by 4 block");
+        }
+    }
+}
+
+#[test]
 fn the_masters_live_in_the_art_file_only() {
     let all: Vec<_> = entries().filter(|e| e.what.starts_with("seven4/")).collect();
     // 144 of the Aero delivery, 18 of the Basic one, 7 of the dialogs' 28 (2026-12-16: the 21 that
     // nothing draws yet stay in the hand-off folder).
-    assert_eq!(all.len(), 169);
+    // Explorer's caption, navigation row and file icons, then its command bar and navigation pane.
+    // Five separate 16/32 px program designs. Small Explorer shares Libraries.
+    assert_eq!(all.len(), 169 + 17 + 7 + 3 + 5);
     assert_eq!(all.iter().filter(|e| e.what.starts_with("seven4/basic/")).count(), 17);
     let dialogs: Vec<_> = all.iter().filter(|e| e.what.starts_with("seven4/dialogs/")).collect();
     assert_eq!(dialogs.len(), 7);
@@ -229,5 +280,6 @@ fn the_masters_live_in_the_art_file_only() {
         assert_eq!(e.looks, &[Look::Win7], "{}", e.what);
     }
     let total: usize = all.iter().map(|e| if let Art::Bytes(b) = e.art { b.len() } else { 0 }).sum();
-    assert_eq!(total, 16_469_912 + 2_516_736 + dialog_bytes);
+    let program_art = (2 * 64 * 64 + 3 * 128 * 128) * 4;
+    assert_eq!(total, 16_469_912 + 2_516_736 + dialog_bytes + 3_023_552 + 347_520 + 605_440 + program_art);
 }

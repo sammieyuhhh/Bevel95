@@ -18,7 +18,7 @@ use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::kit::Form;
 use bevel_core::paint::{self, EntryKind, Menu, MenuLayout, MenuStyle};
 use bevel_core::scale::Scale;
-use bevel_core::text::split_access_key;
+use bevel_core::text::matches_access_key;
 use bevel_core::theme::Era;
 use bevel_core::window_menu::{self, WindowCommand, WindowState};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, WM_TIMER, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
     SW_SHOW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_POPUP, WS_THICKFRAME, MA_NOACTIVATE, WM_MOUSEACTIVATE,
 };
 
@@ -87,7 +87,24 @@ pub struct Request<'a> {
     pub titles: &'a [(usize, RECT)],
 }
 
+/// A program may supply its own menu metrics and painter. The same pair
+/// draws live menus and parents kept on screen during a cascade. Coordinates
+/// stay in logical pixels, the returned picture is at the requested scale.
+#[derive(Clone, Copy)]
+pub struct Drawing {
+    pub layout: fn(&Menu) -> MenuLayout,
+    pub paint: fn(&Menu, &MenuLayout, Scale) -> Framebuffer,
+}
+
+fn measure(look: &Look, menu: &Menu, style: MenuStyle, height: i32, drawing: Option<Drawing>) -> MenuLayout {
+    match drawing {
+        Some(d) => (d.layout)(menu),
+        None => paint::layout_menu(look.theme, &look.fonts(), menu, style, height),
+    }
+}
+
 struct Tracking {
+    drawing: Option<Drawing>,
     hwnd: HWND,
     owner: HWND,
     menu: Menu,
@@ -172,7 +189,7 @@ pub fn track(look: &Look, request: Request) -> Ended {
 /// Reports the initial highlighted row and each change while the popup is open, so
 /// the program can describe the current command in its status bar.
 pub fn track_with_selection(look: &Look, request: Request, selected: impl FnMut(Option<usize>)) -> Ended {
-    track_in(look, request, selected, None, false).0
+    track_in(look, request, selected, None, false, None).0
 }
 
 /// A menu window already on the screen, taken up again by `track_in` (a parent menu going on
@@ -197,7 +214,10 @@ struct Kept {
 /// instead of making one; `keep` leaves the window on the screen at the end (the caller destroys
 /// it or hands it to `track_in` again). A menu is never taken off the screen and put back to
 /// show a change: that is a frame with no menu, a blink (the Recycle Bin's menu, 2026-12-06).
-fn track_in(look: &Look, request: Request, mut selected: impl FnMut(Option<usize>), again: Option<Again>, keep: bool) -> (Ended, Option<Kept>) {
+fn track_in(
+    look: &Look, request: Request, mut selected: impl FnMut(Option<usize>),
+    again: Option<Again>, keep: bool, drawing: Option<Drawing>,
+) -> (Ended, Option<Kept>) {
     let look = &menus_look(look);
     let nothing = Ended { outcome: Outcome::Cancelled, pending: None, keyboard: false, rect: RECT::default(), layout: None };
     let closing = |again: &Option<Again>| {
@@ -213,7 +233,7 @@ fn track_in(look: &Look, request: Request, mut selected: impl FnMut(Option<usize
     ensure_class();
     let scale = look.scale;
     let screen = screen_of(request.owner);
-    let layout = paint::layout_menu(look.theme, &look.fonts(), &request.menu, request.style, scale.old_fit(rect_h(&screen)));
+    let layout = measure(look, &request.menu, request.style, scale.old_fit(rect_h(&screen)), drawing);
     let (w, h) = (scale.len(layout.width), scale.len(layout.height));
     // A window taken up again: the still picture it shows now.
     let mut shown_still = None;
@@ -266,6 +286,7 @@ fn track_in(look: &Look, request: Request, mut selected: impl FnMut(Option<usize
     let kept_layout = layout.clone();
     TRACKING.with(|t| {
         *t.borrow_mut() = Some(Tracking {
+            drawing,
             hwnd,
             owner: request.owner,
             menu: request.menu,
@@ -376,7 +397,7 @@ fn track_in(look: &Look, request: Request, mut selected: impl FnMut(Option<usize
             None
         }
     };
-    let keyboard = matches!(outcome, Outcome::Chosen(_)) && matches!(msg.message, WM_KEYDOWN | WM_CHAR);
+    let keyboard = matches!(outcome, Outcome::Chosen(_)) && matches!(msg.message, WM_KEYDOWN | WM_CHAR | WM_SYSCHAR);
     (Ended { outcome, pending, keyboard, rect: placed, layout: Some(kept_layout) }, kept)
 }
 
@@ -407,9 +428,16 @@ fn tracking<R>(hwnd: HWND, f: impl FnOnce(&mut Tracking) -> R) -> Option<R> {
 
 /// The open menu's picture at the screen's size.
 fn picture(t: &Tracking) -> Framebuffer {
-    let mut fb = Framebuffer::new(t.layout.width, t.layout.height, 0);
-    paint::paint_menu(&mut fb, t.look.theme, &t.look.fonts(), &t.menu, t.style, &t.layout);
-    t.look.scale.enlarge(&fb)
+    draw(&t.look, &t.menu, t.style, &t.layout, t.drawing)
+}
+
+fn draw(look: &Look, menu: &Menu, style: MenuStyle, layout: &MenuLayout, drawing: Option<Drawing>) -> Framebuffer {
+    if let Some(d) = drawing {
+        return (d.paint)(menu, layout, look.scale);
+    }
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
+    paint::paint_menu(&mut fb, look.theme, &look.fonts(), menu, style, layout);
+    look.scale.enlarge(&fb)
 }
 
 fn repaint(hwnd: HWND) {
@@ -461,13 +489,8 @@ fn key(t: &mut Tracking, vk: u16) -> bool {
 /// A typed character: the entries whose access key it is. One: it is chosen; several: the
 /// highlight moves on to the next of them (as Windows' menus do).
 fn access_key(t: &mut Tracking, ch: char) {
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let key_of = |label: &str| {
-        let (text, key) = split_access_key(label);
-        key.and_then(|k| text.chars().nth(k)).map(lower)
-    };
     let matches: Vec<usize> = (0..t.menu.entries.len())
-        .filter(|&i| t.menu.entries[i].choosable() && key_of(t.menu.entries[i].parts().0) == Some(lower(ch)))
+        .filter(|&i| t.menu.entries[i].choosable() && matches_access_key(t.menu.entries[i].parts().0, ch))
         .collect();
     t.menu.show_keys = true;
     match matches.as_slice() {
@@ -577,7 +600,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             return 0;
         }
-        WM_CHAR => {
+        // Alt can still be held from the menu bar's access key.
+        WM_CHAR | WM_SYSCHAR => {
             if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control())
                 && tracking(hwnd, |t| {
                     let before = (t.menu.hover, t.menu.show_keys);
@@ -849,8 +873,10 @@ thread_local! {
 /// the same window, so nothing leaves the screen and comes back. It is drawn again only if its
 /// picture differs from the one it shows (`shown`: the open menu's last picture, for a window not
 /// yet still).
-fn make_still(look: &Look, hwnd: HWND, menu: &Menu, style: MenuStyle, rect: RECT, shown: Option<&Framebuffer>) {
-    let big = still_picture(look, menu, style, rect);
+fn make_still(look: &Look, hwnd: HWND, menu: &Menu, style: MenuStyle, rect: RECT, shown: Option<&Framebuffer>, drawing: Option<Drawing>) {
+    let look = &menus_look(look);
+    let layout = measure(look, menu, style, look.scale.old_fit(rect_h(&rect)) + 1, drawing);
+    let big = draw(look, menu, style, &layout, drawing);
     let same = |a: &Framebuffer, b: &Framebuffer| a.width == b.width && a.height == b.height && a.pixels == b.pixels;
     let changed = STILLS.with(|s| {
         let mut s = s.borrow_mut();
@@ -872,20 +898,12 @@ fn make_still(look: &Look, hwnd: HWND, menu: &Menu, style: MenuStyle, rect: RECT
     }
 }
 
-/// A still menu's picture at the screen's size.
-fn still_picture(look: &Look, menu: &Menu, style: MenuStyle, rect: RECT) -> Framebuffer {
-    let look = &menus_look(look);
-    let layout = paint::layout_menu(look.theme, &look.fonts(), menu, style, look.scale.old_fit(rect_h(&rect)) + 1);
-    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
-    paint::paint_menu(&mut fb, look.theme, &look.fonts(), menu, style, &layout);
-    look.scale.enlarge(&fb)
-}
-
 /// While a submenu is open: its parent's picture and entries. The pointer onto another entry of
 /// the parent lights it at once; resting there `SWITCH_DELAY`, the submenu closes and the parent
 /// goes on from that entry (98's Reference PC: the entry lit at once, the submenu gone about 0.4 s
 /// later; back into the submenu before that, nothing changes).
 struct Parent {
+    drawing: Option<Drawing>,
     still: HWND,
     look: Look,
     menu: Menu,
@@ -947,7 +965,7 @@ fn parent_switch(msg: &MSG, menu_hwnd: HWND) -> Option<usize> {
         if let Some(k) = light {
             let mut shown = p.menu.clone();
             shown.hover = Some(k);
-            make_still(&p.look, p.still, &shown, p.style, p.rect, None);
+            make_still(&p.look, p.still, &shown, p.style, p.rect, None, p.drawing);
         }
         p.waiting.filter(|(_, since)| since.elapsed() >= SWITCH_DELAY).map(|(k, _)| k)
     });
@@ -976,9 +994,20 @@ pub struct CascadeEnd {
 /// without the menu each time, which showed as a blink when the pointer went from entry to entry.)
 pub fn track_cascade(
     look: &Look,
+    request: Request,
+    submenu: &dyn Fn(usize) -> Option<Menu>,
+    selected: impl FnMut(usize, Option<usize>),
+) -> CascadeEnd {
+    track_cascade_in(look, request, submenu, selected, None)
+}
+
+/// Like `track_cascade` with a program's own pictures and metrics.
+pub fn track_cascade_in(
+    look: &Look,
     mut request: Request,
     submenu: &dyn Fn(usize) -> Option<Menu>,
     mut selected: impl FnMut(usize, Option<usize>),
+    drawing: Option<Drawing>,
 ) -> CascadeEnd {
     let scale = look.scale;
     // The parent's window taken up again (and the submenu to close) after a return to it.
@@ -989,7 +1018,7 @@ pub fn track_cascade(
                 if let Some(row) = row {
                     selected(row, None);
                 }
-            }, again.take(), true);
+            }, again.take(), true, drawing);
         let close = |kept: &Option<Kept>| {
             if let Some(k) = kept {
                 close_window(k.hwnd);
@@ -1012,7 +1041,7 @@ pub fn track_cascade(
         let mut shown = parent_menu.clone();
         shown.hover = Some(i);
         let still = kept.hwnd;
-        make_still(look, still, &shown, request.style, rect, Some(&kept.shown));
+        make_still(look, still, &shown, request.style, rect, Some(&kept.shown), drawing);
         let e = layout.rects[i];
         let parent = Rect::new(rect.left, rect.top, rect_w(&rect), rect_h(&rect));
         let r = screen_rect(&rect, e, scale);
@@ -1021,7 +1050,7 @@ pub fn track_cascade(
         let rule = bevel_core::theme::SubmenuPlacement { overlap: scale.len(rule.overlap), margin_bottom: scale.len(rule.margin_bottom), ..rule };
         let screen = screen_of(request.owner);
         let screen = Rect::new(screen.left, screen.top, rect_w(&screen), rect_h(&screen));
-        let child_layout = paint::layout_menu(look.theme, &look.fonts(), &child, request.style, scale.old_fit(screen.h));
+        let child_layout = measure(look, &child, request.style, scale.old_fit(screen.h), drawing);
         let (cx, cy) = bevel_core::layout::place_submenu(
             parent,
             entry,
@@ -1041,6 +1070,7 @@ pub fn track_cascade(
             .collect();
         PARENT.with(|p| {
             *p.borrow_mut() = Some(Parent {
+                drawing,
                 still,
                 look: look.clone(),
                 menu: parent_menu.clone(),
@@ -1053,7 +1083,7 @@ pub fn track_cascade(
         });
         let (inner, child_window) = track_in(look, Request { menu: child, at: (cx, cy), above: None, titles: &[], ..request }, |row| {
             selected(i, row);
-        }, None, true);
+        }, None, true, drawing);
         PARENT.with(|p| p.borrow_mut().take());
         let child_window = child_window.map_or(null_mut(), |k| k.hwnd);
         let back = Again { hwnd: still, rect, close: child_window };
@@ -1080,6 +1110,49 @@ pub fn track_cascade(
                 };
                 return CascadeEnd { chosen, ended: inner };
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevel_core::language::{Language, with_language};
+    use bevel_core::progman::{first_desk, menus};
+    use bevel_core::text::access_letter;
+
+    #[test]
+    fn program_manager_chooses_the_marked_row_in_each_language() {
+        let desk = first_desk(vec![("A&B".into(), Vec::new())]);
+        for language in Language::TRANSLATED {
+            with_language(language, || {
+                for title in 0..4 {
+                    let menu = menus::menu(&desk, title);
+                    let style = MenuStyle::Win31;
+                    let look = crate::look::for_look(Era::Win95, bevel_core::theme::Depth::Sixteen, Scale::ONE);
+                    let layout = paint::layout_menu(look.theme, &look.fonts(), &menu, style, 600);
+                    let mut t = Tracking {
+                        drawing: None,
+                        hwnd: null_mut(),
+                        owner: null_mut(),
+                        menu,
+                        style,
+                        layout,
+                        look,
+                        outcome: None,
+                        leave_armed: false,
+                    };
+                    for row in 0..t.menu.entries.len() {
+                        let entry = &t.menu.entries[row];
+                        if entry.choosable() {
+                            let key = access_letter(entry.parts().0).unwrap();
+                            t.outcome = None;
+                            access_key(&mut t, key);
+                            assert_eq!(t.outcome, Some(Outcome::Chosen(row)), "{language:?} {title} {key}");
+                        }
+                    }
+                }
+            });
         }
     }
 }

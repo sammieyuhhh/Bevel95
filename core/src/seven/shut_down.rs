@@ -18,6 +18,7 @@
 use crate::aero_controls::{self, Glass};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::kit::{Effect, Form, Key, Mods, Press};
+use crate::language::{Language, current, tr};
 use crate::text::{Font, Fonts};
 use crate::theme::Theme;
 
@@ -79,12 +80,18 @@ pub const VISTA_ALL: [Entry; 6] = [
 /// The list on a PC that can hibernate (`hibernate`) or cannot: Windows 7 left Hibernate out where
 /// the PC could not hibernate, and so does Bevel95.
 pub fn choices(hibernate: bool) -> Vec<Entry> {
-    ALL.iter().copied().filter(|c| hibernate || c.0 != Choice::Hibernate).collect()
+    translated_entries(&ALL, hibernate)
 }
 
 /// Vista's list (`VISTA_ALL`), Hibernate as under 7.
 pub fn vista_choices(hibernate: bool) -> Vec<Entry> {
-    VISTA_ALL.iter().copied().filter(|c| hibernate || c.0 != Choice::Hibernate).collect()
+    translated_entries(&VISTA_ALL, hibernate)
+}
+
+fn translated_entries(entries: &[Entry], hibernate: bool) -> Vec<Entry> {
+    entries.iter().filter(|c| hibernate || c.0 != Choice::Hibernate)
+        .map(|&(choice, name, description)| (choice, tr(name), tr(description)))
+        .collect()
 }
 
 /// One look's places in the window, at 1x.
@@ -185,7 +192,19 @@ impl ShutDownWindow {
     /// The window with `choice` chosen, its list for a PC that can hibernate (`hibernate`) or not;
     /// Windows 7's or, with a Vista glass, Windows Vista's.
     pub fn new(choice: Choice, glass: Glass, hibernate: bool) -> ShutDownWindow {
-        let (l, entries) = if glass.vista { (VISTA, vista_choices(hibernate)) } else { (SEVEN, choices(hibernate)) };
+        let (mut l, entries) = if glass.vista { (VISTA, vista_choices(hibernate)) } else { (SEVEN, choices(hibernate)) };
+        if current() != Language::En {
+            // Vista cut off the third line of Hibernate. Keep the English drawing but
+            // allow every translated line, reserving space before any choice is made.
+            let font = Self::font();
+            let lines = entries.iter().map(|e| crate::dialog::wrap(font, e.2, l.description.w).len()).max().unwrap_or(0);
+            l.description.h = l.description.h.max(lines as i32 * font.height);
+            let extra = (l.description.bottom() + 12 - l.buttons[0].y).max(0);
+            l.size.1 += extra;
+            for r in &mut l.buttons {
+                r.y += extra;
+            }
+        }
         let chosen = entries.iter().position(|c| c.0 == choice).unwrap_or(entries.len() - 1);
         ShutDownWindow { l, entries, chosen, glass, open: false, hover: chosen, focus: Part::List, pressed: None, keys: false }
     }
@@ -236,7 +255,7 @@ impl Form for ShutDownWindow {
     type Part = Part;
 
     fn title(&self) -> &str {
-        TITLE
+        tr(TITLE)
     }
     fn size(&self) -> (i32, i32) {
         self.l.size
@@ -329,10 +348,10 @@ impl Form for ShutDownWindow {
         self.letter(ch)
     }
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
-        match ch.to_ascii_lowercase() {
-            'w' => self.focus = Part::List,
-            'h' => return vec![Effect::Activate(Part::Help)],
-            _ => {}
+        if crate::text::matches_access_key(tr(QUESTION), ch) {
+            self.focus = Part::List;
+        } else if crate::text::matches_access_key(tr("&Help"), ch) {
+            return vec![Effect::Activate(Part::Help)];
         }
         Vec::new()
     }
@@ -371,7 +390,7 @@ impl ShutDownWindow {
         let (banner, hd) = banner(self.glass.vista);
         aero_controls::picture(fb, &banner, hd, (l.banner.x, l.banner.y));
         aero_controls::picture(fb, &computer(), aero_controls::H_SHUTDOWN_ICON, l.icon);
-        font.draw_label(fb, l.question, QUESTION, i32::MAX, aero_controls::TEXT, self.keys);
+        font.draw_label(fb, l.question, tr(QUESTION), i32::MAX, aero_controls::TEXT, self.keys);
         // The box: the look's read-only drop-down list, the chosen entry in it, the focus dots
         // round it while the box has the keyboard.
         let list = l.list;
@@ -394,17 +413,18 @@ impl ShutDownWindow {
             }
         }
         let d = l.description;
-        for (i, line) in crate::dialog::wrap(font, self.entries[self.chosen].2, d.w).iter().take(2).enumerate() {
+        let rows = (d.h / font.height) as usize;
+        for (i, line) in crate::dialog::wrap(font, self.entries[self.chosen].2, d.w).iter().take(rows).enumerate() {
             font.draw(fb, d.x, d.y + i as i32 * font.height, line, aero_controls::TEXT);
         }
-        for (part, r, label) in [(Part::Ok, l.buttons[0], "OK"), (Part::Cancel, l.buttons[1], "Cancel"), (Part::Help, l.buttons[2], "&Help")] {
+        for (part, r, label) in [(Part::Ok, l.buttons[0], tr("OK")), (Part::Cancel, l.buttons[1], tr("Cancel")), (Part::Help, l.buttons[2], tr("&Help"))] {
             let default = part == Part::Ok;
             let focused = self.focus == part && self.keys;
             // (The skin's button picture keeps a clear ring round its edge: laid one pixel wider each
             // side, its edge is the button's, as measured.)
             aero_controls::push_button(fb, font, r.inset(-1, -1, -1, -1), label, default, self.pressed == Some(part), focused, true, self.keys);
         }
-        aero_controls::frame_plain(fb, &self.glass, TITLE);
+        aero_controls::frame_plain(fb, &self.glass, self.title());
         if self.open {
             let labels: Vec<&str> = self.entries.iter().map(|c| c.1).collect();
             aero_controls::open_list(fb, font, self.list_frame(), &labels, self.hover);
@@ -459,9 +479,10 @@ impl ShutDownWindow {
     fn letter(&mut self, ch: char) -> Vec<Effect<Part>> {
         // A letter chooses the next entry starting with it, as a drop-down list does.
         if self.focus == Part::List {
-            let lower = ch.to_ascii_lowercase();
+            let lower = crate::text::fold_char(ch);
             let n = self.entries.len();
-            if let Some(i) = (1..=n).map(|k| (self.chosen + k) % n).find(|&i| self.entries[i].1.to_ascii_lowercase().starts_with(lower)) {
+            let starts_with = |&i: &usize| self.entries[i].1.chars().next().map(crate::text::fold_char) == Some(lower);
+            if let Some(i) = (1..=n).map(|k| (self.chosen + k) % n).find(starts_with) {
                 self.chosen = i;
                 self.hover = i;
             }
@@ -640,6 +661,63 @@ mod tests {
 
     fn carried_out(effects: &[Effect<Part>]) -> Vec<Part> {
         effects.iter().filter_map(|e| if let Effect::Activate(p) = e { Some(*p) } else { None }).collect()
+    }
+
+    #[test]
+    fn translated_choices_and_descriptions_fit_at_each_size() {
+        use crate::kit_letters;
+        use crate::scale::Scale;
+        use crate::text::{access_letter, extra, tahoma_cleartype};
+
+        let font = ShutDownWindow::font();
+        let fonts = Fonts { regular: font, bold: tahoma_cleartype(true) };
+        for lang in Language::TRANSLATED {
+            extra::with_metrics(lang, || {
+                let question = access_letter(tr(QUESTION)).unwrap();
+                let help = access_letter(tr("&Help")).unwrap();
+                assert_ne!(question, help);
+                for mut w in every_window(Choice::ShutDown) {
+                    if w.entries.len() != ALL.len() || (w.glass.vista && !w.glass.basic) {
+                        continue;
+                    }
+                    w.set_focus(Part::Cancel);
+                    w.access(question);
+                    assert_eq!(w.focus(), Part::List);
+                    assert_eq!(carried_out(&w.access(help)), [Part::Help]);
+                    let l = w.l;
+                    let d = l.description;
+                    assert!(l.question.0 + font.measure_label(tr(QUESTION)) <= l.size.0 - 20);
+                    assert!(d.bottom() + 12 <= l.buttons[0].y);
+                    for (r, label) in l.buttons.into_iter().zip([tr("OK"), tr("Cancel"), tr("&Help")]) {
+                        assert!(font.measure_label(label) + 12 <= r.w, "{label}");
+                    }
+                    let mut fb = Framebuffer::new(l.size.0, l.size.1, 0);
+                    for i in 0..w.entries.len() {
+                        w.chosen = i;
+                        let (_, name, words) = w.entries[i];
+                        assert!(font.measure(name) + 28 <= l.list.w, "{name}");
+                        let lines = crate::dialog::wrap(font, words, d.w);
+                        assert!(lines.len() as i32 * font.height <= d.h, "{words}");
+                        let (_, ops) = kit_letters::record(true, || w.paint(&mut fb, &crate::theme::WIN7_DIALOGS, &fonts));
+                        for line in &lines {
+                            assert!(font.measure(line) <= d.w, "{line}");
+                            assert!(ops.iter().any(|op| op.text == *line), "{line} must be drawn");
+                        }
+                        for op in ops.iter().filter(|op| op.focus.is_none()) {
+                            assert!(op.at.0 + op.width <= op.shown().right(), "{}", op.text);
+                            for q in [6, 8] {
+                                // The host refits Segoe to the 1x advances, including CJK.
+                                let s = Scale::from_quarters(q);
+                                let (hd, factor, at) = kit_letters::laid(op, s);
+                                let (left, width) = crate::seven::ink(hd, &op.text);
+                                let end = at.0 + (f64::from(left + width) * factor).ceil() as i32;
+                                assert!(end <= s.rect(op.shown()).right(), "{} at {s}", op.text);
+                            }
+                        }
+                    }
+                }
+            });
+        }
     }
 
     /// The review's first path: F4, Up, Tab, Space. Tab now takes the highlighted entry and closes

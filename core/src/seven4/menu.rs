@@ -516,7 +516,7 @@ pub(crate) fn letters_within_at(fb: &mut Framebuffer, scale: Scale, how: Letters
 
 /// `letters` in Segoe UI Bold (a network's name in the network flyout).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn letters_bold(fb: &mut Framebuffer, scale: Scale, how: Letters, font1: &Font, px1: i32, cell: (i32, i32), text: &str, color: u32, clip: Rect) {
+pub(crate) fn letters_bold(fb: &mut Framebuffer, scale: Scale, how: Letters, font1: &Font, px1: i32, cell: (i32, i32), text: &str, color: u32, clip: Rect) {
     letters_in(fb, scale, how, font1, px1, crate::text::segoe_bold, cell, text, color, false, clip, false, None);
 }
 
@@ -610,10 +610,7 @@ fn lay_line<'a>(
     let (font, f): (&'a Font, f64) = match how {
         Letters::Original => (font1, s),
         Letters::Smooth => {
-            let want = f64::from(px1) * s;
-            let base = [24, 21, 18, 15, 12].into_iter().find(|&p| f64::from(p) <= want + 1e-9).unwrap_or(12);
-            let font = stored(base);
-            let mut f = want / f64::from(base);
+            let (font, mut f) = crate::text::segoe_at(scale, px1, stored);
             let (wide, room) = (f64::from(font.measure(text)) * f, f64::from(font1.measure(text)) * s);
             // The fitting form (`fit`): the factor at which the line is as wide as the 1x line times
             // the size (written as the fitting always wrote it: the same factor to the last bit).
@@ -657,6 +654,24 @@ fn lay_line<'a>(
     let x = x_of(f, &shown);
     let y = (s * f64::from(y1 + top1) - f64::from(top) * f).round() as i32;
     Run { font, f, nearest, x, y, shown, skipped, cut, clip }
+}
+
+/// The underline of a complete popup label, in screen pixels. A key at the
+/// end of a translation can be well past the 1x advances times the scale.
+pub(super) fn key_line(scale: Scale, how: Letters, dpi: crate::seven::Dpi, cell: (i32, i32), text: &str, key: usize) -> Option<Rect> {
+    access_line(scale, how, dpi, cell, text, key, |p| crate::text::segoe(p, false))
+}
+
+pub(super) fn bold_key_line(scale: Scale, how: Letters, dpi: crate::seven::Dpi, cell: (i32, i32), text: &str, key: usize) -> Option<Rect> {
+    access_line(scale, how, dpi, cell, text, key, crate::text::segoe_bold)
+}
+
+fn access_line(scale: Scale, how: Letters, dpi: crate::seven::Dpi, cell: (i32, i32), text: &str, key: usize, stored: fn(i32) -> &'static Font) -> Option<Rect> {
+    let (i, ch) = text.char_indices().nth(key)?;
+    let run = lay_line(scale, how, stored(dpi.segoe_px()), dpi.segoe_px(), stored, cell, text, Rect::default(), false, None);
+    let x = run.pen(i);
+    let y = run.y + (f64::from(run.font.ascent) * run.f).round() as i32 + scale.at(1);
+    Some(Rect::new(x, y, (run.pen(i + ch.len_utf8()) - x).max(1), scale.at(1)))
 }
 
 /// A line of letters drawn whole on the bar, `font` enlarged `f` times (`bar::letters_for`), within
@@ -885,7 +900,7 @@ fn shut_down(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout, scale: Scal
     }
     let font = menu.dpi.letters(false);
     let face = l.shut_down.inset(1, 2, 1, 1);
-    let cell = line_cell(font, Line::ShutDown, l.shut_down.x + 8, face);
+    let cell = line_cell(font, Line::ShutDown, sm::shut_text_x(menu, l.shut_down), face);
     let (color, on_glass) = if searching { (sm::SHUT_SEARCH_TEXT, false) } else { (sm::SHUT_TEXT, g.aero) };
     letters(fb, scale, how, font, menu.dpi.segoe_px(), false, cell, &menu.shut_down, color, on_glass, clip);
 }
@@ -966,14 +981,20 @@ fn searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &ss::Search, l: &Me
                 let gr = &search.groups[i];
                 let x = HEADER_TEXT_X;
                 let caps = r.y + HEADER_CAPS;
-                let title = format!("{} ({})", gr.kind.title(), gr.total);
+                let name = gr.kind.title();
+                let title = format!("{} ({})", name, gr.total);
                 let (top, cap) = sm::capitals(head);
-                letters(fb, scale, how, head, head_px, false, (x, caps - top), &title, ss::HEADER_TEXT, false, clip);
-                let end = x + head.measure(&title);
+                let cell = (x, caps - top);
+                let run = lay_line(scale, how, head, head_px, crate::text::segoe_search_heading, cell, &title, clip, false, None);
+                draw_letters_as(fb, run.font, run.f, run.nearest, &title, (run.x, run.y), ss::HEADER_TEXT, clip, false);
+                let translated = crate::language::current() != crate::language::Language::En;
+                let advance = |s: &str| {
+                    if translated { scale.old_cover(run.pen(s.len())) - x } else { head.measure(s) }
+                };
                 if hot == Some(k) && search.pointer {
-                    fill(fb, Rect::new(x - 1, caps + cap + 1, head.measure(gr.kind.title()), 1), scale, ss::HEADER_TEXT, clip);
+                    fill(fb, Rect::new(x - 1, caps + cap + 1, advance(name), 1), scale, ss::HEADER_TEXT, clip);
                 }
-                let line_x = end + LINE_GAP;
+                let line_x = x + advance(&title) + LINE_GAP;
                 fill(fb, Rect::new(line_x, r.y + HEADER_LINE, g.width - LINE_END - line_x + 1, 1), scale, ss::LINE, clip);
             }
             ss::Spot::Row(i, j) => {
@@ -991,7 +1012,7 @@ fn searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &ss::Search, l: &Me
             ss::Spot::More => {
                 put(fb, MORE, 0, (0, 0, 0, 0), Rect::new(r.x + MORE_ICON_AT.0, r.y + MORE_ICON_AT.1, 16, 18), scale, clip);
                 let top = sm::capitals(font).0;
-                letters(fb, scale, how, font, px1, false, (r.x + MORE_TEXT_X, r.y + MORE_CAPS - top), ss::MORE, ss::MORE_TEXT, false, clip);
+                letters(fb, scale, how, font, px1, false, (r.x + MORE_TEXT_X, r.y + MORE_CAPS - top), crate::language::tr(ss::MORE), ss::MORE_TEXT, false, clip);
             }
             // (Vista's only: never laid out for 7)
             ss::Spot::Internet => {}
@@ -1091,6 +1112,105 @@ pub(crate) fn box_places(menu: &SevenMenu, l: &MenuLayout, scale: Scale, how: Le
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Verify the actual pen and ink at 1x and every stored letter size. The
+    /// exact way is the 1x image enlarged. The smooth way lays out each run anew.
+    fn fits(text: &str, x: i32, right: i32, px: i32, stored: fn(i32) -> &'static Font) {
+        for q in 4..=16 {
+            let scale = Scale::from_quarters(q);
+            let clip = Rect::new(0, 0, scale.len(right), scale.len(36));
+            let run = lay_line(scale, Letters::Smooth, stored(px), px, stored, (x, 0), text, clip, false, Some(Limit::at(right)));
+            assert_eq!((run.font.em_pixels(), run.f), ((px * q + 2) / 4, 1.0));
+            let (left, ink) = crate::seven::ink(run.font, text);
+            let end = run.x + (f64::from(left + ink) * run.f).ceil() as i32;
+            assert!(!run.cut && ink > 0 && end <= scale.at(right), "{text:?}, size {scale}, ends at {end}, limit {}", scale.at(right));
+        }
+    }
+
+    #[test]
+    fn connected_network_has_native_bold_text() {
+        fits("Network", 2, 130, 12, crate::text::segoe_bold);
+        for q in 4..=16 {
+            let scale = Scale::from_quarters(q);
+            let stored = crate::text::segoe_bold;
+            let run = lay_line(scale, Letters::Original, stored(12), 12, stored, (0, 0), "Network", Rect::default(), false, None);
+            assert_eq!((run.font.em_pixels(), run.f), (12, f64::from(q) / 4.0));
+        }
+    }
+
+    #[test]
+    fn translated_start_menus_fit_with_their_search_and_power_options() {
+        use crate::language::{Language, tr};
+        use crate::seven::Dpi;
+        use crate::seven::search::Kind;
+        use crate::seven_start as start;
+        use crate::vista_start as vs;
+        let regular = |p| crate::text::segoe(p, false);
+        let italic = |p| crate::text::segoe(p, true);
+        let kinds = [Kind::Programs, Kind::ControlPanel, Kind::Documents, Kind::Music, Kind::Pictures, Kind::Videos, Kind::Files];
+        for lang in Language::TRANSLATED {
+            crate::text::extra::with_metrics(lang, || {
+                for mut root in [start::menu("User", &[], 900, Dpi::P100), start::vista_menu("User", &[], 900, true)] {
+                    let menu = start::seven_of(&root);
+                    let l = sm::layout(&menu, menu.height);
+                    let g = &l.geo;
+                    let mut rows = l.entry_rows.iter().skip(1);
+                    for (i, item) in menu.right.iter().enumerate() {
+                        if let RightEntry::Item(label) = item {
+                            let gap = if menu.arrow_entry == Some(i + 1) { 14 } else { 3 };
+                            fits(label, g.left_w + 15, rows.next().unwrap().right() - gap, 12, regular);
+                        }
+                    }
+                    let b = l.search_box;
+                    if menu.vista {
+                        use vs::found::*;
+                        for word in [&menu.all_programs, &menu.back] {
+                            fits(word, vs::WORD_X, l.all_programs.right(), 12, crate::text::segoe_bold);
+                        }
+                        fits(&menu.search_hint, b.x + 9, b.x + 233, 12, italic);
+                        for link in [tr(vs::ALL_RESULTS), tr(vs::INTERNET)] {
+                            fits(link, FOOT_TEXT_X, ROW_X + ROW_W, 12, regular);
+                        }
+                        for kind in kinds {
+                            fits(kind.title(), HEADER_TEXT_X, LINE_END - LINE_GAP, 12, regular);
+                        }
+                    } else {
+                        use ss::at100::*;
+                        for word in [&menu.all_programs, &menu.back] {
+                            fits(word, sm::PANE_X + sm::ROW_ICON_IN + g.icon + 6, l.all_programs.right(), 12, regular);
+                        }
+                        fits(&menu.search_hint, b.x + 9, b.right() - 20, 12, italic);
+                        fits(&menu.shut_down, sm::shut_text_x(&menu, l.shut_down), l.shut_down.right() - 3, 12, regular);
+                        fits(tr(ss::MORE), MORE_X + MORE_TEXT_X, g.width - MORE_X, 12, regular);
+                        for kind in kinds {
+                            fits(&format!("{} (9999)", kind.title()), HEADER_TEXT_X, g.width - LINE_END - LINE_GAP, 15, crate::text::segoe_search_heading);
+                        }
+                    }
+                    assert_eq!(l.shut_down.right(), if menu.vista { l.lock.x } else { l.shut_down_arrow.x });
+                    assert!(l.shut_down_arrow.right() <= g.width - 6);
+                    start::open_list(&mut root, sm::List::default());
+                    assert_eq!(start::layout(&root).width, g.width);
+                    start::set_search(&mut root, Some(ss::Search::default()));
+                    let search = start::layout(&root);
+                    assert_eq!(search.width, g.width);
+                    assert!(search.rects.last().unwrap().contains(l.shut_down_arrow.x + 2, l.shut_down_arrow.y + 2));
+                }
+                let geo = crate::seven::popup::Geo::of(Dpi::P100);
+                for power in [start::seven_power_menu(true), start::vista_power_menu(true)] {
+                    let popup = crate::seven::popup::layout(&power, Dpi::P100);
+                    let mut keys = std::collections::BTreeSet::new();
+                    let mut commands = std::collections::BTreeSet::new();
+                    for entry in power.entries.iter().filter(|e| !e.label.is_empty()) {
+                        let plain = crate::text::split_access_key(&entry.label).0;
+                        let key = crate::text::access_letter(&entry.label).unwrap();
+                        assert!(commands.insert(plain.clone()), "duplicate power command {plain}");
+                        assert!(keys.insert(key), "{plain} repeats the access key {key}");
+                        fits(&plain, geo.text_x, popup.width - geo.border - 2, 12, regular);
+                    }
+                }
+            });
+        }
+    }
 
     /// The rightmost column `fb` differs from `blank` in (None: none).
     fn last_inked(fb: &Framebuffer, blank: &Framebuffer) -> Option<i32> {

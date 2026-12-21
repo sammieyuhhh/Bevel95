@@ -24,6 +24,7 @@ use crate::config::{self, WindowsKey};
 use crate::dialog::{self, TitleButtons};
 use crate::fb::{Framebuffer, Rect};
 use crate::kit::{self, Effect, Key, Mods, Press};
+use crate::language::{self, Language, tr};
 use crate::properties;
 use crate::scale::Scale;
 use crate::setup::{check_rect, has_key, option_rect, paint_check_in, paint_option};
@@ -48,6 +49,9 @@ pub struct Answers {
     /// "Classic mouse pointers" (`pointers` in settings.txt; 2026-12-08): the setting as the person
     /// left it (`None`: untouched, no line written) and Windows' pointer settings, read only.
     pub pointers: properties::PointerChoice,
+    /// The menus' language (`language` in settings.txt; 2026-12-18, the person's decision: people do
+    /// not find Bevel95 Settings later). `Auto` first and chosen; written at OK only when changed.
+    pub language: Language,
 }
 
 /// The look the bar starts in under the welcome (the owner, 2026-12-04: "the 98 look, classic bar
@@ -66,6 +70,7 @@ impl Default for Answers {
             start_with_windows: false,
             update_check: defaults.update_check,
             pointers: properties::PointerChoice::new(defaults.pointers, Default::default()),
+            language: defaults.language,
         }
     }
 }
@@ -88,6 +93,13 @@ impl Answers {
         let text = match self.pointers.setting {
             Some(on) => config::with_setting(&text, "pointers", if on { "yes" } else { "no" }),
             None => config::without_setting(&text, "pointers"),
+        };
+        // The language as Bevel95 Settings writes it: only when it differs from what the file says,
+        // so `auto` stays `auto` (and the file's own line as it was) unless the person chose another.
+        let text = if config::parse(&text).0.language != self.language {
+            config::with_setting(&text, "language", self.language.code())
+        } else {
+            text
         };
         config::with_setting(&text, "windows_key", self.windows_key.setting())
     }
@@ -168,9 +180,9 @@ pub fn settings_text(answers: &Answers, held: &str) -> String {
 }
 
 /// The settings the welcome shows or changes (the look, the bar style, each style's size, the desktop
-/// and its own boxes' lines).
-pub const ITS_KEYS: [&str; 10] =
-    ["era", "bar_style", "scale", "scale_xp", "scale_7", "scale_vista", "desktop", "windows_key", "update_check", "pointers"];
+/// and its own boxes' and list's lines).
+pub const ITS_KEYS: [&str; 11] =
+    ["era", "bar_style", "scale", "scale_xp", "scale_7", "scale_vista", "desktop", "windows_key", "update_check", "pointers", "language"];
 
 /// The key of a settings line (`None`: a comment or blank line).
 fn key_of(line: &str) -> Option<String> {
@@ -281,6 +293,16 @@ pub const SIZE_NOTE: &str = concat!("Larger sizes can be chosen later in ", crat
 /// What the Windows key can open.
 pub const KEYS: [(WindowsKey, &str); 2] =
     [(WindowsKey::Find, "&Quick Search, to find programs by typing"), (WindowsKey::Start, "The Start &menu")];
+/// The Language list's label, in the language the list shows (`Welcome::shown_language`; its key L
+/// is free in every look's welcome). Ours, PROVISIONAL.
+const LANGUAGE_LABEL: &str = "&Language:";
+/// The list's first entry (`Language::Auto`), in the same language; the others are each language's
+/// own name (`Language::name`). Ours, PROVISIONAL.
+const AUTOMATIC: &str = "Automatic (Windows' language)";
+/// The Language list's field, on OK's row from here to `LANGUAGE_GAP` pixels before OK (its label
+/// before it).
+const LANGUAGE_FIELD_X: i32 = 70;
+const LANGUAGE_GAP: i32 = 6;
 const WIDTH: i32 = 344;
 const TEXT_X: i32 = 14;
 const TEXT_Y: i32 = 32;
@@ -305,6 +327,10 @@ pub enum Part {
     UpdateCheck,
     /// The look's mouse pointers, previewed at once (the bar puts them on or off; saved at OK).
     Pointers,
+    /// The Language drop-down list's field (its entries: `Language::ALL`, Automatic first).
+    LanguageList,
+    /// A row of the open Language list.
+    LanguageRow(usize),
     Ok,
     /// Only the owner's trial (`Welcome::trial`): the title's X and Esc put everything back. No
     /// button of its own.
@@ -340,6 +366,11 @@ pub struct Welcome {
     /// The copy has its exit shortcut on the desktop (the installed copy; a portable copy that made
     /// its shortcuts): the line `EXIT_NOTE` shows under the note.
     pub exit_shortcut: bool,
+    /// What `auto` means on this PC (Windows' display language where Bevel95 has its words, else
+    /// English): the Language row's words while Automatic is chosen.
+    pub windows_language: Language,
+    /// The Language list is open, its highlighted row (None: closed).
+    pub drop: Option<usize>,
 }
 
 impl Welcome {
@@ -354,9 +385,47 @@ impl Welcome {
             trial: false,
             listed: SIZES.len(),
             exit_shortcut: false,
+            windows_language: Language::En,
+            drop: None,
         };
         w.focus = Part::Look(w.look_index());
         w
+    }
+
+    /// The same, `auto` meaning `windows` here (`Language::Auto` is taken for English).
+    pub fn with_windows_language(self, windows: Language) -> Welcome {
+        let windows_language = if windows == Language::Auto { Language::En } else { windows };
+        Welcome { windows_language, ..self }
+    }
+
+    /// The language the Language row's own words are in: the chosen one, Automatic's meaning while
+    /// Automatic is chosen. (The rest of the window stays English for now.)
+    pub fn shown_language(&self) -> Language {
+        match self.answers.language {
+            Language::Auto => self.windows_language,
+            chosen => chosen,
+        }
+    }
+
+    /// `key` in the Language row's language.
+    fn row_words(&self, key: &'static str) -> &'static str {
+        language::with_language(self.shown_language(), || tr(key))
+    }
+
+    /// The Language list's label (with its access key's `&`).
+    pub fn language_label(&self) -> &'static str {
+        self.row_words(LANGUAGE_LABEL)
+    }
+
+    /// The Language list's entries: Automatic in the row's language, then every language in its
+    /// own name.
+    pub fn language_choices(&self) -> Vec<&'static str> {
+        Language::ALL.iter().map(|&l| if l == Language::Auto { self.row_words(AUTOMATIC) } else { l.name() }).collect()
+    }
+
+    /// The chosen entry's place in `Language::ALL`.
+    pub fn language_index(&self) -> usize {
+        Language::ALL.iter().position(|&l| l == self.answers.language).unwrap_or(0)
     }
 
     /// The same, listing only the first `listed` sizes (at least 1×).
@@ -457,12 +526,29 @@ pub struct WelcomeLayout {
     pub size_note_y: Option<i32>,
     pub parts: Vec<(Part, Rect)>,
     pub groups: Vec<(&'static str, Rect)>,
+    /// Where the Language list opens: over its field (it stands on the window's last row), as wide
+    /// as the field or its widest entry in any language, inside the window.
+    pub language_frame: Rect,
 }
 
 impl WelcomeLayout {
     pub fn rect(&self, part: Part) -> Option<Rect> {
+        if let Part::LanguageRow(i) = part {
+            return (i < Language::ALL.len()).then(|| language_row(self.language_frame, i));
+        }
         self.parts.iter().find(|(p, _)| *p == part).map(|&(_, r)| r)
     }
+}
+
+/// Row `i` of the open Language list in `frame`.
+fn language_row(frame: Rect, i: usize) -> Rect {
+    let h = properties::OPEN_LIST_ROW_H;
+    Rect::new(frame.x + 1, frame.y + 1 + h * i as i32, frame.w - 2, h)
+}
+
+/// Every word the Language list can show in its field and rows, in any language.
+fn every_language_word(key: &'static str) -> impl Iterator<Item = &'static str> {
+    Language::ALL.into_iter().map(move |l| language::with_language(l, || tr(key)))
 }
 
 /// The layout with the first `listed` sizes in the Size row (and its note when fewer than all).
@@ -516,8 +602,16 @@ pub fn layout_with(font: &Font, listed: usize, exit_shortcut: bool) -> WelcomeLa
     let note_y = y;
     y += note.len() as i32 * font.height;
     let buttons_y = y + 12;
+    // The Language list on OK's row (2026-12-18): no row of its own, so the window keeps its height
+    // and the sizes it fits at; its list opens upward over the boxes.
+    let field = Rect::new(LANGUAGE_FIELD_X, buttons_y + 1, WIDTH - 10 - BUTTON.0 - LANGUAGE_GAP - LANGUAGE_FIELD_X, 21);
+    parts.push((Part::LanguageList, field));
     parts.push((Part::Ok, Rect::new(WIDTH - 10 - BUTTON.0, buttons_y, BUTTON.0, BUTTON.1)));
-    WelcomeLayout { height: buttons_y + BUTTON.1 + 12, lines, note, note_y, size_note_y, parts, groups }
+    let widest = every_language_word(AUTOMATIC).chain(Language::ALL[1..].iter().map(|l| l.name())).map(|w| font.measure(w)).max().unwrap_or(0) + 6;
+    let w = field.w.max(widest);
+    let h = Language::ALL.len() as i32 * properties::OPEN_LIST_ROW_H + 2;
+    let language_frame = Rect::new(field.x.min(WIDTH - 4 - w), field.y - h, w, h);
+    WelcomeLayout { height: buttons_y + BUTTON.1 + 12, lines, note, note_y, size_note_y, parts, groups, language_frame }
 }
 
 /// The welcome's size at 1× (width, height) listing the first `listed` sizes, in its tallest look's
@@ -597,8 +691,24 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, w: &Welcome, l:
                 paint_check_in(fb, theme, font, r, POINTERS_LABEL, w.answers.pointers.on(), held(part), focused, keys, w.enabled(part));
             }
             Part::Ok => dialog::push_button(fb, theme, font, r, "OK", true, held(part), focused && keys, true, keys),
-            Part::TitleClose | Part::Cancel => {}
+            Part::LanguageList => {
+                // Its label and its field in the row's language (the chosen one, or what Automatic
+                // means here), as Bevel95 Settings' Language list draws them.
+                let shown = w.shown_language();
+                let choices = w.language_choices();
+                language::with_language(shown, || {
+                    font.draw_label(fb, (TEXT_X, r.y + 4), w.language_label(), i32::MAX, c.text, keys);
+                    let text = choices[w.language_index()];
+                    properties::paint_drop_field(fb, theme, font, r, text, focused && w.drop.is_none(), held(part), true, keys);
+                });
+            }
+            Part::TitleClose | Part::Cancel | Part::LanguageRow(_) => {}
         }
+    }
+    // The open list, over everything.
+    if let Some(hover) = w.drop {
+        let choices = w.language_choices();
+        language::with_language(w.shown_language(), || properties::paint_open_list(fb, theme, font, l.language_frame, &choices, hover));
     }
 }
 
@@ -669,6 +779,55 @@ impl WelcomeWindow {
         Vec::new()
     }
 
+    /// Chooses the Language list's entry `i` (`Language::ALL`): only the row's words change now; the
+    /// bar takes the language at OK.
+    fn choose_language(&mut self, i: usize) {
+        self.welcome.answers.language = Language::ALL[i.min(Language::ALL.len() - 1)];
+        self.welcome.focus = Part::LanguageList;
+    }
+
+    /// Opens the Language list on its chosen entry, or closes it as it is.
+    fn toggle_language_list(&mut self) {
+        self.welcome.drop = match self.welcome.drop {
+            Some(_) => None,
+            None => Some(self.welcome.language_index()),
+        };
+    }
+
+    /// The Language list's keys (it has the focus): Enter takes the highlighted entry and Esc leaves
+    /// the choice as it was (both only close the open list), F4 opens and closes it, the arrows step
+    /// (closed: the choice itself), Home and End go to the first and last entry. None: not its key.
+    fn language_key(&mut self, key: Key) -> Option<()> {
+        let n = Language::ALL.len();
+        let w = &mut self.welcome;
+        match (key, w.drop) {
+            (Key::Enter, Some(hover)) => {
+                w.drop = None;
+                self.choose_language(hover);
+            }
+            (Key::Escape, Some(_)) => w.drop = None,
+            (Key::F4, _) => self.toggle_language_list(),
+            (Key::Up | Key::Down | Key::Left | Key::Right, None) => {
+                let i = w.language_index();
+                let i = if matches!(key, Key::Down | Key::Right) { (i + 1).min(n - 1) } else { i.saturating_sub(1) };
+                self.choose_language(i);
+            }
+            (Key::Up | Key::Down, Some(hover)) => {
+                w.drop = Some(if key == Key::Down { (hover + 1).min(n - 1) } else { hover.saturating_sub(1) });
+            }
+            (Key::Left | Key::Right, Some(_)) => {}
+            (Key::Home | Key::End, drop) => {
+                let at = if key == Key::End { n - 1 } else { 0 };
+                match drop {
+                    Some(_) => w.drop = Some(at),
+                    None => self.choose_language(at),
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
     /// What the title's X and Esc do: OK, or in the owner's trial put everything back.
     fn closing(&self) -> Part {
         if self.welcome.trial { Part::Cancel } else { Part::Ok }
@@ -691,6 +850,14 @@ impl kit::Form for WelcomeWindow {
         paint(fb, theme, fonts, &self.welcome, &self.layout);
     }
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        // The open list lies over the boxes: its rows first.
+        if self.welcome.drop.is_some() {
+            let frame = self.layout.language_frame;
+            if frame.contains(x, y) {
+                let i = ((y - frame.y - 1) / properties::OPEN_LIST_ROW_H).clamp(0, Language::ALL.len() as i32 - 1);
+                return Some(Part::LanguageRow(i as usize));
+            }
+        }
         self.layout.parts.iter().find(|(_, r)| r.contains(x, y)).map(|&(p, _)| p)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
@@ -704,6 +871,44 @@ impl kit::Form for WelcomeWindow {
     }
     fn set_focus(&mut self, part: Part) {
         self.welcome.focus = part;
+        self.welcome.drop = None;
+    }
+    fn list_is_open(&self) -> bool {
+        self.welcome.drop.is_some()
+    }
+    fn close_open_list(&mut self, take: bool) {
+        if let Some(hover) = self.welcome.drop.take()
+            && take
+        {
+            self.choose_language(hover);
+        }
+    }
+    /// Another window came to the front: the open list closes, as it is.
+    fn set_active(&mut self, active: bool) {
+        if !active {
+            self.welcome.drop = None;
+        }
+    }
+    /// The pointer over the open list highlights the entry under it.
+    fn hover(&mut self, x: i32, y: i32) -> bool {
+        match (self.welcome.drop, self.hit(x, y)) {
+            (Some(hover), Some(Part::LanguageRow(i))) if i != hover => {
+                self.welcome.drop = Some(i);
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Alt+Down and Alt+Up open the Language list, and close it taking the highlighted entry.
+    fn alt_key(&mut self, key: Key) -> bool {
+        if self.welcome.focus != Part::LanguageList || !matches!(key, Key::Up | Key::Down) {
+            return false;
+        }
+        match self.welcome.drop.take() {
+            Some(hover) => self.choose_language(hover),
+            None => self.toggle_language_list(),
+        }
+        true
     }
     fn tab_stops(&self) -> Vec<Part> {
         let size = Part::Size(self.welcome.size_index().unwrap_or(0));
@@ -715,6 +920,7 @@ impl kit::Form for WelcomeWindow {
             Part::StartWithWindows,
             Part::UpdateCheck,
             Part::Pointers,
+            Part::LanguageList,
             Part::Ok,
         ]
         .into_iter()
@@ -734,6 +940,9 @@ impl kit::Form for WelcomeWindow {
         self.closing()
     }
     fn key(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if self.welcome.focus == Part::LanguageList {
+            return self.language_key(key).map(|()| Vec::new());
+        }
         let (up, down) = (matches!(key, Key::Up | Key::Left), matches!(key, Key::Down | Key::Right));
         if !up && !down {
             return None;
@@ -749,11 +958,38 @@ impl kit::Form for WelcomeWindow {
             _ => None,
         }
     }
-    /// No text fields: a letter or digit is an access key, with or without Alt.
+    /// No text fields: a letter or digit is an access key, with or without Alt. In the Language
+    /// list it goes to the next entry that starts with it, as in Bevel95 Settings' lists.
     fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
-        if ch.is_alphanumeric() { self.access(ch) } else { Vec::new() }
+        if !ch.is_alphanumeric() {
+            return Vec::new();
+        }
+        if self.welcome.focus == Part::LanguageList {
+            let choices = self.welcome.language_choices();
+            let from = self.welcome.drop.unwrap_or_else(|| self.welcome.language_index());
+            let starts = |i: usize| choices[i].chars().next().is_some_and(|c| crate::text::fold_char(c) == crate::text::fold_char(ch));
+            if let Some(i) = (1..=choices.len()).map(|k| (from + k) % choices.len()).find(|&i| starts(i)) {
+                match self.welcome.drop {
+                    Some(_) => self.welcome.drop = Some(i),
+                    None => self.choose_language(i),
+                }
+                return Vec::new();
+            }
+            // An open list owns the keys: a letter it has no entry for does nothing else.
+            if self.welcome.drop.is_some() {
+                return Vec::new();
+            }
+        }
+        self.access(ch)
     }
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
+        // An open list closes first (nothing taken from it), so that what the key reaches is not
+        // hidden under it.
+        self.welcome.drop = None;
+        if crate::text::matches_access_key(self.welcome.language_label(), ch) {
+            self.welcome.focus = Part::LanguageList;
+            return Vec::new();
+        }
         if let Some(i) = LOOKS.iter().position(|(_, _, label)| has_key(label, ch)) {
             return self.choose_look(i);
         }
@@ -789,7 +1025,21 @@ impl kit::Form for WelcomeWindow {
             Some(&Effect::Activate(p)) => Press::Act(p),
             _ => Press::Done,
         };
+        // While the Language list is open a press takes its entry, or closes it (on its field or
+        // anywhere else; the press does nothing more).
+        if self.welcome.drop.take().is_some() {
+            if let Some(Part::LanguageRow(i)) = part {
+                self.choose_language(i);
+            }
+            return Press::Done;
+        }
         match part {
+            Some(Part::LanguageList) => {
+                self.welcome.focus = Part::LanguageList;
+                self.toggle_language_list();
+                Press::Done
+            }
+            Some(Part::LanguageRow(_)) => Press::Nothing,
             Some(Part::Look(i)) => first(self.choose_look(i)),
             Some(Part::Size(i)) => first(self.choose_size(i)),
             Some(Part::WindowsKey(i)) => {
@@ -812,6 +1062,7 @@ impl kit::Form for WelcomeWindow {
             Part::Desktop | Part::StartWithWindows | Part::UpdateCheck | Part::Pointers => self.toggle(part),
             // The title's X: as OK (or, in the owner's trial, as Cancel).
             Part::TitleClose => vec![Effect::Activate(self.closing())],
+            Part::LanguageList | Part::LanguageRow(_) => Vec::new(),
             _ => vec![Effect::Activate(part)],
         }
     }
@@ -1084,7 +1335,17 @@ mod tests {
         assert!(l.note_y + l.note.len() as i32 * font().height < ok.y);
         assert_eq!(
             w.tab_stops(),
-            [Part::Look(2), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Pointers, Part::Ok]
+            [
+                Part::Look(2),
+                Part::Size(1),
+                Part::Desktop,
+                Part::WindowsKey(0),
+                Part::StartWithWindows,
+                Part::UpdateCheck,
+                Part::Pointers,
+                Part::LanguageList,
+                Part::Ok
+            ]
         );
         assert!(NOTE.contains("Ctrl+Win+T") && NOTE.contains("Bevel95 Settings"));
     }
@@ -1130,6 +1391,171 @@ mod tests {
         assert_eq!(c.access(&mut w, 'p'), vec![Effect::Activate(Part::Pointers)]);
         assert_eq!(w.welcome.answers.pointers.setting, None);
         assert!(ITS_KEYS.contains(&"pointers"), "the trial's X puts its line back");
+    }
+
+    /// The Language list (2026-12-18): Automatic first and chosen, then every language in its own
+    /// name; a click opens it upward over the boxes, a click on a row chooses; only a changed choice
+    /// writes the `language` line at OK, so `auto` stays `auto`; the row's label follows the choice.
+    #[test]
+    fn the_language_list_chooses_and_writes_only_a_change() {
+        let mut w = window();
+        let mut c = Controller::default();
+        assert_eq!(w.welcome.answers.language, Language::Auto);
+        let choices = w.welcome.language_choices();
+        assert_eq!(choices[0], "Automatic (Windows' language)");
+        assert_eq!(&choices[1..], Language::ALL[1..].iter().map(|l| l.name()).collect::<Vec<_>>());
+        assert_eq!(choices.len(), Language::ALL.len());
+        assert_eq!(w.welcome.language_label(), "&Language:");
+        // OK with Automatic: the file says what it said (`auto`), no second line.
+        let held = starting_text(&installed_file());
+        let written = settings_text(&w.welcome.answers, &held);
+        assert_eq!(written.matches("\nlanguage = ").count(), 1);
+        assert!(written.contains("\nlanguage = auto\n"));
+        // A click on the field opens the list over the boxes (inside the window), on its entry.
+        let field = w.layout.rect(Part::LanguageList).unwrap();
+        assert!(c.mouse_down(&mut w, field.x + 4, field.y + 4).is_empty());
+        c.mouse_up(&mut w, field.x + 4, field.y + 4);
+        assert_eq!(w.welcome.drop, Some(0));
+        let frame = w.layout.language_frame;
+        assert!(frame.bottom() == field.y && frame.y > 0 && frame.x >= 0 && frame.right() <= WIDTH);
+        // A click on Español's row chooses it and closes the list; nothing goes to the bar now.
+        let es = Language::ALL.iter().position(|&l| l == Language::Es).unwrap();
+        let row = w.layout.rect(Part::LanguageRow(es)).unwrap();
+        assert!(c.mouse_down(&mut w, row.x + 4, row.y + 4).is_empty());
+        assert!(c.mouse_up(&mut w, row.x + 4, row.y + 4).is_empty());
+        assert_eq!((w.welcome.drop, w.welcome.answers.language), (None, Language::Es));
+        // The row's words follow the choice; the rest of the window stays English.
+        assert_eq!(w.welcome.language_label(), "&Idioma:");
+        assert_eq!(w.welcome.language_choices()[0], "Automático (idioma de Windows)");
+        assert_eq!(w.title(), TITLE);
+        // OK writes the language line, and only it changes.
+        let written = settings_text(&w.welcome.answers, &held);
+        assert_eq!(config::parse(&written).0.language, Language::Es);
+        let before = settings_text(&Answers::default(), &held);
+        let differ: Vec<_> = written.lines().zip(before.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(differ, vec![("language = es", "language = auto")]);
+        // Back to Automatic: `auto` again, the words in what Automatic means here.
+        let mut w = WelcomeWindow::new(Welcome::new(Answers::default(), Scale::whole(1)).with_windows_language(Language::Ru), &font());
+        assert_eq!(w.welcome.language_label(), "&Язык:", "Automatic shows the label in Windows' language");
+        w.welcome.focus = Part::LanguageList;
+        assert_eq!(c.key(&mut w, Key::Down, Mods::default()), vec![], "closed: an arrow chooses at once, nothing else");
+        assert_eq!(w.welcome.answers.language, Language::En);
+        assert_eq!(w.welcome.language_label(), "&Language:");
+        assert_eq!(c.key(&mut w, Key::Home, Mods::default()), vec![]);
+        assert_eq!(w.welcome.answers.language, Language::Auto);
+        assert_eq!(w.welcome.language_label(), "&Язык:");
+        // A file that already says a language keeps its line when nothing is changed.
+        let ru = config::with_setting(&held, "language", "ru");
+        assert_eq!(settings_text(&Answers { language: Language::Ru, ..Answers::default() }, &ru).matches("language = ru").count(), 1);
+        assert!(ITS_KEYS.contains(&"language"), "the trial's X puts its line back");
+    }
+
+    #[test]
+    fn the_language_key_leaves_the_welcome_controls_reachable() {
+        for lang in Language::TRANSLATED {
+            let mut w = window();
+            w.welcome.answers.language = lang;
+            let key = crate::text::access_letter(w.welcome.language_label()).unwrap();
+            let labels = LOOKS.iter().map(|&(_, _, label)| label)
+                .chain(KEYS.map(|(_, label)| label))
+                .chain([START_LABEL, DESKTOP_LABEL, POINTERS_LABEL, UPDATE_LABEL]);
+            for label in labels {
+                assert!(!has_key(label, key), "{lang:?} shares {key} with {label}");
+            }
+        }
+    }
+
+    /// An open list owns the input (the rules of 2026-12-16): no button is carried out while it is
+    /// open, Enter takes the highlighted row and Esc closes it as it was (neither is OK), Tab takes it
+    /// and moves on, a press elsewhere only closes it, and its double-click's second press does
+    /// nothing; L (its access key) reaches it, a letter in it goes to the next entry with that letter.
+    #[test]
+    fn an_open_language_list_owns_the_keys_and_the_mouse() {
+        let mut w = window();
+        let mut c = Controller::default();
+        assert!(w.tab_stops().ends_with(&[Part::LanguageList, Part::Ok]));
+        assert_eq!(c.access(&mut w, 'l'), vec![]);
+        assert_eq!(w.welcome.focus, Part::LanguageList);
+        // F4 opens; Down highlights; Enter takes it, no OK.
+        assert_eq!(c.key(&mut w, Key::F4, Mods::default()), vec![]);
+        assert!(w.list_is_open());
+        c.key(&mut w, Key::Down, Mods::default());
+        c.key(&mut w, Key::Down, Mods::default());
+        assert_eq!(c.key(&mut w, Key::Enter, Mods::default()), vec![], "Enter under an open list is not OK");
+        assert_eq!((w.welcome.drop, w.welcome.answers.language), (None, Language::Ru));
+        // Alt+Down opens, Esc closes as it was (not OK, not the closing).
+        assert!(w.alt_key(Key::Down));
+        c.key(&mut w, Key::Down, Mods::default());
+        assert_eq!(c.key(&mut w, Key::Escape, Mods::default()), vec![]);
+        assert_eq!((w.welcome.drop, w.welcome.answers.language), (None, Language::Ru));
+        // Tab takes the highlighted row and moves to OK.
+        c.key(&mut w, Key::F4, Mods::default());
+        c.key(&mut w, Key::Down, Mods::default());
+        assert_eq!(c.key(&mut w, Key::Tab, Mods::default()), vec![]);
+        assert_eq!((w.welcome.drop, w.welcome.answers.language, w.welcome.focus), (None, Language::Pl, Part::Ok));
+        // A press on OK while the list is open only closes the list.
+        w.welcome.focus = Part::LanguageList;
+        c.key(&mut w, Key::F4, Mods::default());
+        let ok = w.layout.rect(Part::Ok).unwrap();
+        let mut effects = c.mouse_down(&mut w, ok.x + 3, ok.y + 3);
+        effects.extend(c.mouse_up(&mut w, ok.x + 3, ok.y + 3));
+        assert!(effects.iter().all(|e| !matches!(e, Effect::Activate(Part::Ok))), "{effects:?}");
+        assert!(!w.list_is_open());
+        // A letter in the list: the next entry with it (P: Polski, then Português (Brasil)).
+        w.welcome.focus = Part::LanguageList;
+        w.typed('p');
+        assert_eq!(w.welcome.answers.language, Language::PtBr);
+        w.typed('p');
+        assert_eq!(w.welcome.answers.language, Language::PtPt);
+        // The pointer over the open list highlights the row under it.
+        c.key(&mut w, Key::F4, Mods::default());
+        let row = w.layout.rect(Part::LanguageRow(3)).unwrap();
+        assert!(w.hover(row.x + 2, row.y + 2));
+        assert_eq!(w.welcome.drop, Some(3));
+        // A letter no entry starts with, typed while the list is open, does nothing else (not the
+        // look's key 5, nor the desktop's d).
+        let look = w.welcome.answers.style;
+        assert!(w.typed('5').is_empty() && w.typed('d').is_empty());
+        assert_eq!((w.welcome.answers.style, w.welcome.answers.desktop, w.list_is_open()), (look, true, true));
+        // Another window in front: the list closes as it was.
+        w.set_active(false);
+        assert_eq!((w.welcome.drop, w.welcome.answers.language), (None, Language::PtPt));
+    }
+
+    /// The Language row fits on OK's row in every look's letters and every language: its label before
+    /// the field, Automatic's words inside the field, the open list inside the window; the window is
+    /// as tall as before (no row of its own), so the sizes it fits at are unchanged.
+    #[test]
+    fn the_language_row_fits_in_every_look_and_language() {
+        // MS Sans Serif (95, 98), Tahoma (2000, XP) and the 7 and Vista dress's ClearType Tahoma.
+        let faces = [Era::Win95, Era::Win2000]
+            .map(crate::theme::theme)
+            .map(|t| crate::text::stored(t.font_face, t.font_px, false).unwrap())
+            .into_iter()
+            .chain([crate::text::tahoma_cleartype(false).clone()]);
+        for (era, f) in [Era::Win95, Era::Win2000, Era::Win2000].into_iter().zip(faces) {
+            for lang in Language::ALL {
+                crate::text::extra::fixtures::with_metrics(if lang == Language::Auto { Language::En } else { lang }, || {
+                    let l = layout_with(&f, 4, true);
+                    let field = l.rect(Part::LanguageList).unwrap();
+                    let ok = l.rect(Part::Ok).unwrap();
+                    assert!(field.right() + LANGUAGE_GAP <= ok.x && field.y >= ok.y && field.bottom() <= ok.bottom(), "{era:?}");
+                    let w = Welcome { answers: Answers { language: lang, ..Answers::default() }, ..Welcome::new(Answers::default(), Scale::ONE) };
+                    let label = crate::text::split_access_key(w.language_label()).0;
+                    assert!(TEXT_X + f.measure(&label) + 4 <= field.x, "{era:?} {lang:?}: {label} {}", f.measure(&label));
+                    // The chosen entry inside the field's text area (the field less its frame and button).
+                    let text = w.language_choices()[w.language_index()];
+                    assert!(f.measure(text) + 2 <= field.w - 4 - 16, "{era:?} {lang:?}: {text} {} of {}", f.measure(text), field.w);
+                    let frame = l.language_frame;
+                    for choice in w.language_choices() {
+                        assert!(f.measure(choice) + 4 <= frame.w, "{era:?} {lang:?}: {choice}");
+                    }
+                    assert!(frame.x >= 0 && frame.right() <= WIDTH && frame.y >= TEXT_Y && frame.bottom() == field.y);
+                });
+            }
+        }
+        // Exactly as tall as before the list (2026-12-10's 3.1 row): 1440p without a bar keeps 3x.
+        assert_eq!(sizes_that_fit(2560, 1440), 3);
     }
 
     /// The line about the desktop's exit shortcut (2026-12-06): a paragraph of its own under the

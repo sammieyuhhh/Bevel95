@@ -70,7 +70,7 @@ pub fn menu() -> Menu {
         .iter()
         .map(|e| match e {
             Some((label, command)) => {
-                let mut entry = MenuEntry::item(label, None);
+                let mut entry = MenuEntry::item(crate::language::tr(label), None);
                 entry.bold = *command == BarCommand::SwitchToBevel95;
                 entry
             }

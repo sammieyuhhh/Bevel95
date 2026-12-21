@@ -12,16 +12,12 @@
 //! The log names no file and no program (the log's rule): only the verb and the item's kind.
 
 use std::path::{Path, PathBuf};
-use std::ptr::null;
 use std::time::Duration;
 
 use bevel_core::elevate::{self, Ended, Runs, Verb};
-use windows_sys::Win32::Foundation::{GetLastError, HWND};
-use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::Foundation::HWND;
 
 use crate::log::log;
-use crate::util::wide;
 
 /// How long a menu about to open waits for a shortcut's target (`runs_within`); a local shortcut
 /// answers in a few milliseconds, one on a place that does not answer is not offered the entry.
@@ -168,25 +164,18 @@ pub fn start_with(file: &str, params: Option<&str>, dir: Option<&Path>, verb: Ve
         ));
         return Ended::Started;
     }
-    let file_w = wide(file);
-    let verb_w = verb.word().map(wide);
-    let params_w = params.map(wide);
-    let dir_w = dir.map(|d| wide(&d.to_string_lossy()));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC,
-        hwnd: owner,
-        lpVerb: verb_w.as_ref().map_or(null(), |v| v.as_ptr()),
-        lpFile: file_w.as_ptr(),
-        lpParameters: params_w.as_ref().map_or(null(), |p| p.as_ptr()),
-        lpDirectory: dir_w.as_ref().map_or(null(), |d| d.as_ptr()),
-        nShow: SW_SHOWNORMAL,
-        ..Default::default()
+    // The one way every start goes (`open`), with the verb, waited for, Windows' own words shown.
+    let start = crate::open::Open {
+        args: params,
+        verb: verb.word(),
+        folder: crate::open::Folder::given_or_keep(dir),
+        wait: true,
+        owner,
+        quiet: false,
+        ..crate::open::Open::new(file)
     };
-    // SAFETY: a filled structure of the size given whose strings live until the call returns.
-    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
-    // SAFETY: a plain query, right after the call.
-    let ended = elevate::ended(ok, if ok { 0 } else { unsafe { GetLastError() } });
+    let done = crate::open::open(&start);
+    let ended = elevate::ended(done.is_ok(), done.err().unwrap_or(0));
     log(&ended_line(file, verb, ended));
     ended
 }

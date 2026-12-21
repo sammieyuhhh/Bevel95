@@ -25,13 +25,18 @@ pub mod source;
 pub mod state;
 pub mod window;
 
+#[cfg(test)]
+mod language_tests;
+
 use crate::fb::{Framebuffer, Icon, Rect};
+use crate::language::tr;
 use crate::text::Font;
 use crate::win31::controls::{self, SCROLL_W};
 use crate::win31::frame::{self, Buttons, Frame, Kind};
 use crate::win31::{self, BLACK, DEFAULT, Scheme};
 
-/// The main window's title.
+/// The title Windows knows this window by (also how the bar finds it).
+/// The caption drawn in the window follows the chosen language.
 pub const TITLE: &str = "Program Manager";
 /// The item grid: Desktop > Icons Spacing 75, rows 72 apart (captures 02, 19).
 pub const CELL: (i32, i32) = (75, 72);
@@ -66,6 +71,7 @@ impl Item {
 /// One group window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
+    /// The stable key in progman.txt. Use `display_name` for captions, icons and menus.
     pub name: String,
     pub items: Vec<Item>,
     /// Its window, restored, in the MDI client's coordinates.
@@ -85,6 +91,20 @@ impl Group {
         let mut g = Group { name: name.to_string(), items, rect, minimized, selected: 0, scroll: (0, 0), cols: 1 };
         g.arrange();
         g
+    }
+
+    /// Only the built-in groups have translations. Keep the name used in progman.txt
+    /// and in the Programs tree unchanged across changes of language.
+    fn display_name(&self) -> &str {
+        match self.name.as_str() {
+            MAIN => tr("Main"),
+            ACCESSORIES => tr("3.1: Accessories"),
+            GAMES => tr("Games"),
+            STARTUP => tr("StartUp"),
+            APPLICATIONS => tr("Applications"),
+            notify::GROUP => tr("Notification Area"),
+            name => name.strip_prefix(source::FOLDER_PREFIX).unwrap_or(name),
+        }
     }
 
     /// The items arranged in as many columns as fit the group's inside (3.1's Arrange Icons).
@@ -237,10 +257,23 @@ impl Desk {
         self.open().first().copied()
     }
 
+    /// 3.1 left 70 pixels at the bottom. A translation wrapping to three lines
+    /// needs the desktop's 73-pixel row (32 + 2 + 3 × 13) to show its last line.
+    fn tall_icon_row(&self) -> bool {
+        self.icons.iter().any(|&g| {
+            let name = self.all[g].display_name();
+            name != self.all[g].name && win31::desktop::wrap(win31::small(), name).len() >= 3
+        })
+    }
+
+    fn icon_positions(&self) -> fn(usize, i32, i32) -> (i32, i32) {
+        if self.tall_icon_row() { win31::desktop::screen_picture_at } else { win31::desktop::picture_at }
+    }
+
     /// The space the open windows are arranged in: the client, less the icons' row at its bottom
     /// while there are icons (3.1 kept it free).
     fn arranging_area(&self, client: (i32, i32)) -> Rect {
-        let row = if self.icons.is_empty() { 0 } else { CELL.1 };
+        let row = if self.icons.is_empty() { 0 } else if self.tall_icon_row() { win31::desktop::SCREEN_ROW } else { CELL.1 };
         Rect::new(0, 0, client.0, (client.1 - row).max(CELL.1))
     }
 
@@ -422,21 +455,39 @@ pub struct MainLayout {
 /// it; the layout is the same.
 pub fn main_layout(size: (i32, i32), desk: &Desk) -> MainLayout {
     let r = Rect::new(0, 0, size.0, size.1);
-    let frame = frame::layout(Kind::Sizable, r, Buttons { minimize: true, maximize: true, ..Default::default() }, true);
+    let mut frame = frame::layout(Kind::Sizable, r, Buttons { minimize: true, maximize: true, ..Default::default() }, true);
     let bar = frame.menu_bar.unwrap_or(frame.caption);
     let child = desk.maximized_group().is_some();
     let child_box = child.then(|| Rect::new(bar.x, bar.y, 18, frame::MENU_H));
     let child_restore = child.then(|| Rect::new(bar.right() - frame::BUTTON_W, bar.y, frame::BUTTON_W, frame::MENU_H));
-    let titles_from = if child { Rect::new(bar.x + 19, bar.y, bar.w - 19, bar.h) } else { bar };
-    let titles = frame::menu_titles(win31::system(), titles_from, &menus::TITLES);
+    let mut titles = frame::menu_titles(win31::system(), bar, &menus::titles());
+    // Wrap whole titles when the window was narrowed or a longer translation chosen.
+    // A maximized group's buttons take space on the first row only.
+    let mut x = child_box.map_or(bar.x, |b| b.right() + 1);
+    let mut right = child_restore.map_or(bar.right(), |b| b.x);
+    let mut extra = 0;
+    for title in &mut titles {
+        if x > bar.x && x + title.w > right {
+            x = bar.x;
+            right = bar.right();
+            extra += bar.h;
+        }
+        title.x = x;
+        title.y += extra;
+        x += title.w;
+    }
+    frame.menu_bar = Some(Rect::new(bar.x, bar.y, bar.w, bar.h + extra));
+    frame.client.y += extra;
+    frame.client.h -= extra;
     MainLayout { frame, titles, child_box, child_restore, client: frame.client }
 }
 
 /// The caption: "Program Manager", or with a group maximized "Program Manager - [Main]".
 pub fn caption(desk: &Desk) -> String {
+    let title = tr("Program Manager");
     match desk.maximized_group() {
-        Some(g) => format!("{TITLE} - [{}]", desk.all[g].name),
-        None => TITLE.to_string(),
+        Some(g) => format!("{title} - [{}]", desk.all[g].display_name()),
+        None => title.to_string(),
     }
 }
 
@@ -447,7 +498,11 @@ pub fn paint(fb: &mut Framebuffer, desk: &Desk, chrome: &Chrome, s: &Scheme) {
     let title = caption(desk);
     let buttons = Buttons { minimize: true, maximize: true, maximized: chrome.zoomed, pressed: chrome.pressed };
     frame::paint(fb, Rect::new(0, 0, size.0, size.1), &Frame { kind: Kind::Sizable, title: &title, active: chrome.active, buttons, menu: true }, s, win31::system());
-    frame::paint_menu_titles(fb, s, win31::system(), &menus::TITLES, &l.titles, chrome.menu);
+    if let Some(bar) = l.frame.menu_bar.filter(|bar| bar.h > frame::MENU_H) {
+        fb.fill(bar, s.menu);
+        fb.hline(bar.x, bar.bottom(), bar.w, BLACK);
+    }
+    frame::paint_menu_titles(fb, s, win31::system(), &menus::titles(), &l.titles, chrome.menu);
     if let (Some(b), Some(rr)) = (l.child_box, l.child_restore) {
         // The maximized group's system box (the child's short bar) and its restore button.
         win31::draw_rows_part(fb, win31::art!("win31/close"), Rect::new(18, 0, 18, frame::CAPTION_H), b.x, b.y);
@@ -471,15 +526,16 @@ pub fn paint_client(fb: &mut Framebuffer, desk: &Desk, frame_active: bool, s: &S
     }
     // The icons, under the windows (capture 31: "icons stay under windows").
     let group_picture = win31::program_picture("program/group");
+    let picture_at = desk.icon_positions();
     // The chosen icon last: its whole label over the others.
     let chosen_at = desk.icons.iter().position(|&g| desk.active() == Some(g));
     let order = (0..desk.icons.len()).filter(|&k| Some(k) != chosen_at).chain(chosen_at);
     for k in order {
         let g = desk.icons[k];
-        let (x, y) = win31::desktop::picture_at(k, cw, ch);
+        let (x, y) = picture_at(k, cw, ch);
         let chosen = Some(k) == chosen_at;
         if let Some(p) = &group_picture {
-            win31::desktop::paint_icon(fb, x, y, p, &desk.all[g].name, chosen, s, small);
+            win31::desktop::paint_icon(fb, x, y, p, desk.all[g].display_name(), chosen, s, small);
         }
     }
     let open = desk.open();
@@ -501,7 +557,7 @@ fn paint_group(fb: &mut Framebuffer, desk: &Desk, g: usize, active: bool, s: &Sc
     let mut own = Framebuffer::new(r.w, r.h, s.window);
     let local = Rect::new(0, 0, r.w, r.h);
     let buttons = Buttons { minimize: true, maximize: true, ..Default::default() };
-    frame::paint(&mut own, local, &Frame { kind: Kind::Child, title: &group.name, active, buttons, menu: false }, s, win31::system());
+    frame::paint(&mut own, local, &Frame { kind: Kind::Child, title: group.display_name(), active, buttons, menu: false }, s, win31::system());
     let full = group_frame(local, active, false).client;
     let geometry = inside(full, group.extent());
     own.fill(full, s.window);
@@ -608,10 +664,11 @@ pub fn client_hit(desk: &Desk, client: (i32, i32), x: i32, y: i32) -> Option<Cli
     }
     // The chosen icon first: its whole label lies over the others.
     let chosen_at = desk.icons.iter().position(|&g| desk.active() == Some(g));
+    let picture_at = desk.icon_positions();
     for k in chosen_at.into_iter().chain((0..desk.icons.len()).filter(|&k| Some(k) != chosen_at)) {
         let g = desk.icons[k];
-        let (px, py) = win31::desktop::picture_at(k, client.0, client.1);
-        let (_, b) = win31::desktop::label_box_shown(small, &desk.all[g].name, px, py, Some(k) == chosen_at, None);
+        let (px, py) = picture_at(k, client.0, client.1);
+        let (_, b) = win31::desktop::label_box_shown(small, desk.all[g].display_name(), px, py, Some(k) == chosen_at, None);
         if Rect::new(px, py, 32, 32).contains(x, y) || b.contains(x, y) {
             return Some(ClientHit::Icon(g));
         }

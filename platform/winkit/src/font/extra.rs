@@ -9,7 +9,8 @@
 //! font link, `SystemLink` in the registry: for Tahoma on a Western Windows MS UI Gothic, PMingLiU,
 //! SimSun, Gulim, then the newer faces; for Segoe UI the newer faces first), after the face itself and
 //! with a built-in copy of the classic list where the registry has none. For Han characters, which
-//! Chinese and Japanese share, the faces of the person's own East Asian language come first (their
+//! Chinese and Japanese share, the selected Chinese or Japanese language comes first. Otherwise the
+//! faces of the person's own East Asian language come first (their
 //! Windows display language, else the language for programs that are not Unicode, else their region
 //! format); without one, Windows' own order stands (Japanese first on a Western Windows). Of that
 //! list the first font that has the character (its own character map, `GetFontUnicodeRanges`) draws
@@ -20,6 +21,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use bevel_core::language::Language;
 use bevel_core::text::Glyph;
 use bevel_core::text::extra::{Fetched, Smoothing, Source, Want};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, SIZE};
@@ -42,12 +44,21 @@ pub fn install() {
 }
 
 /// The East Asian languages whose fonts Han characters may come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Lang {
     Japanese,
     Simplified,
     Traditional,
     Korean,
+}
+
+fn preference(language: Language, windows: Option<Lang>) -> Option<Lang> {
+    match language {
+        Language::ZhCn => Some(Lang::Simplified),
+        Language::ZhTw => Some(Lang::Traditional),
+        Language::Ja => Some(Lang::Japanese),
+        _ => windows,
+    }
 }
 
 /// The faces Windows' classic font link names for Tahoma on a Western Windows 10 and 11 (the
@@ -133,7 +144,9 @@ fn system_link(face: &str) -> Vec<String> {
 fn order(base: &str, link: Vec<String>, pref: Option<Lang>) -> Vec<String> {
     let link = if link.is_empty() { CLASSIC_LINK.iter().map(|s| s.to_string()).collect() } else { link };
     let mut faces: Vec<String> = Vec::new();
-    for f in std::iter::once(base.to_string()).chain(link).chain(AFTER.iter().map(|s| s.to_string())) {
+    // A local Windows link may omit a different language's face even when it is installed.
+    let missing = CLASSIC_LINK.iter().filter(|f| pref.is_some() && lang_of(f) == pref).map(|s| s.to_string());
+    for f in std::iter::once(base.to_string()).chain(link).chain(missing).chain(AFTER.iter().map(|s| s.to_string())) {
         if !faces.iter().any(|g| g.eq_ignore_ascii_case(&f)) {
             faces.push(f);
         }
@@ -165,11 +178,11 @@ struct State {
     dib: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u32,
-    fonts: HashMap<(String, i32, bool, u8), HFONT>,
+    fonts: HashMap<(String, i32, bool, bool, u8), HFONT>,
     /// Each face's characters (as `GetFontUnicodeRanges` gives them: first and count), `None` for
     /// one that could not be asked.
     maps: HashMap<String, Option<Vec<(u16, u16)>>>,
-    orders: HashMap<String, Vec<String>>,
+    orders: HashMap<(&'static str, Option<Lang>), Vec<String>>,
     failed: bool,
 }
 
@@ -234,8 +247,8 @@ fn make_state() -> Option<State> {
 
 impl State {
     /// `face` at `em` pixels, regular or bold, of `quality` (made once, kept).
-    fn font(&mut self, face: &str, em: i32, bold: bool, quality: u8) -> Option<HFONT> {
-        let key = (face.to_string(), em, bold, quality);
+    fn font(&mut self, face: &str, em: i32, bold: bool, italic: bool, quality: u8) -> Option<HFONT> {
+        let key = (face.to_string(), em, bold, italic, quality);
         if let Some(&f) = self.fonts.get(&key) {
             return Some(f);
         }
@@ -243,7 +256,7 @@ impl State {
         let weight = (if bold { FW_BOLD } else { FW_NORMAL }) as i32;
         // SAFETY: a plain call with a NUL-terminated face name.
         let f = unsafe {
-            CreateFontW(-em, 0, 0, 0, weight, 0, 0, 0, u32::from(DEFAULT_CHARSET), u32::from(OUT_DEFAULT_PRECIS), u32::from(CLIP_DEFAULT_PRECIS), u32::from(quality), u32::from(DEFAULT_PITCH), name.as_ptr())
+            CreateFontW(-em, 0, 0, 0, weight, u32::from(italic), 0, 0, u32::from(DEFAULT_CHARSET), u32::from(OUT_DEFAULT_PRECIS), u32::from(CLIP_DEFAULT_PRECIS), u32::from(quality), u32::from(DEFAULT_PITCH), name.as_ptr())
         };
         if f.is_null() {
             return None;
@@ -255,7 +268,7 @@ impl State {
     /// Whether `face` has `unit` in its own character map (asked once per face).
     fn has(&mut self, face: &str, unit: u16, em: i32) -> bool {
         if !self.maps.contains_key(face) {
-            let map = self.font(face, em, false, NONANTIALIASED_QUALITY).and_then(|f| self.map_of(f, face));
+            let map = self.font(face, em, false, false, NONANTIALIASED_QUALITY).and_then(|f| self.map_of(f, face));
             self.maps.insert(face.to_string(), map);
         }
         self.maps.get(face).and_then(|m| m.as_ref()).is_some_and(|ranges| {
@@ -308,7 +321,7 @@ impl State {
     fn draw(&mut self, face: &str, want: &Want, ch: char) -> Option<Fetched> {
         let smooth = want.smoothing == Smoothing::ClearType;
         let quality = if smooth { CLEARTYPE_QUALITY } else { NONANTIALIASED_QUALITY };
-        let font = self.font(face, want.em, want.bold, quality)?;
+        let font = self.font(face, want.em, want.bold, want.face == "Segoe UI Italic", quality)?;
         let mut unit = [0u16; 2];
         let unit = ch.encode_utf16(&mut unit);
         let base = PEN + want.ascent;
@@ -345,11 +358,12 @@ impl State {
             return Some(Fetched { glyph: Glyph { ch, advance, ink_x: 0, ink_w: 0, ink: Vec::new() }, levels: Vec::new() });
         }
         // Into the look's cell, on its baseline; ink that would stand above or below the cell is
-        // moved in where it fits (a taller face than the look's), else cut.
+        // moved in where it fits. For a taller glyph, try a smaller strike before cutting a stroke.
         let (top, bottom) = (PEN, PEN + want.height - 1);
-        let shift = if y1 - y0 > bottom - top {
-            0
-        } else if y0 < top {
+        if y1 - y0 > bottom - top && want.em > 1 {
+            return self.draw(face, &Want { em: want.em - 1, ..*want }, ch);
+        }
+        let shift = if y0 < top {
             top - y0
         } else if y1 > bottom {
             bottom - y1
@@ -424,7 +438,7 @@ fn level(v: u32) -> u8 {
 /// without a font link) has its TrueType successor's; Segoe UI (7, Vista) its own; everything else
 /// Tahoma's, the classic list.
 fn base_of(want: &Want) -> &'static str {
-    if want.smoothing == Smoothing::ClearType {
+    if want.smoothing == Smoothing::ClearType && !want.face.starts_with("Tahoma") {
         "Segoe UI"
     } else if want.face.eq_ignore_ascii_case("MS Sans Serif") {
         "Microsoft Sans Serif"
@@ -459,12 +473,12 @@ impl Source for Gdi {
         }
         let state = guard.as_mut()?;
         let base = base_of(want);
-        if !state.orders.contains_key(base) {
-            let faces = order(base, system_link(base), self.pref);
-            log(&format!("extra letters: beside {base}, the fonts tried in order: {} (East Asian language first: {:?})", faces.join(", "), self.pref));
-            state.orders.insert(base.to_string(), faces);
-        }
-        let faces = state.orders.get(base).cloned().unwrap_or_default();
+        let pref = preference(want.language, self.pref);
+        let faces = state.orders.entry((base, pref)).or_insert_with(|| {
+            let faces = order(base, system_link(base), pref);
+            log(&format!("extra letters: beside {base}, the fonts tried in order: {} (East Asian language first: {pref:?})", faces.join(", ")));
+            faces
+        }).clone();
         for face in &faces {
             if state.has(face, unit[0], want.em) {
                 let got = state.draw(face, want, ch);
@@ -483,11 +497,34 @@ impl Source for Gdi {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "writes the translated layout measurements from the installed fonts"]
+    fn regenerate_translation_metrics() {
+        bevel_core::text::extra::fixtures::write_metrics(&Gdi::new());
+    }
+
+    #[test]
+    #[ignore = "writes only the extra letters requested by the translated golden pictures"]
+    fn regenerate_translation_glyphs() {
+        bevel_core::text::extra::fixtures::write_glyphs(&Gdi::new());
+    }
+
     fn want(face: &str, bold: bool, smoothing: Smoothing) -> Want<'_> {
-        Want { face, em: 12, height: 13, ascent: 11, bold, smoothing }
+        Want { language: Language::En, face, em: 12, height: 13, ascent: 11, bold, smoothing }
     }
 
     /// The order: the look's face, then Windows' list with the person's language first.
+    #[test]
+    fn chosen_han_forms_override_the_pc_and_survive_a_sparse_font_link() {
+        let pc = Some(Lang::Japanese);
+        assert_eq!(preference(Language::ZhCn, pc), Some(Lang::Simplified));
+        assert_eq!(preference(Language::ZhTw, pc), Some(Lang::Traditional));
+        assert_eq!(preference(Language::Ja, Some(Lang::Korean)), pc);
+        assert_eq!(preference(Language::Ru, pc), pc);
+        let faces = order("Tahoma", vec!["MS UI Gothic".into()], preference(Language::ZhCn, pc));
+        assert_eq!(faces[1], "SimSun");
+    }
+
     #[test]
     fn the_person_s_language_comes_first() {
         let link: Vec<String> = CLASSIC_LINK.iter().map(|s| s.to_string()).collect();

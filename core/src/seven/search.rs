@@ -16,6 +16,7 @@
 use super::menu::{self as sm, Geo, Pic};
 use crate::art::Look;
 use crate::fb::{Framebuffer, Icon, Rect};
+use crate::language::tr;
 use crate::text::Font;
 
 /// A group of results, in Windows 7's order.
@@ -34,13 +35,13 @@ pub enum Kind {
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Programs => "Programs",
-            Kind::ControlPanel => "Control Panel",
-            Kind::Documents => "Documents",
-            Kind::Music => "Music",
-            Kind::Pictures => "Pictures",
-            Kind::Videos => "Videos",
-            Kind::Files => "Files",
+            Kind::Programs => tr("Programs"),
+            Kind::ControlPanel => tr("Control Panel"),
+            Kind::Documents => tr("Documents"),
+            Kind::Music => tr("Music"),
+            Kind::Pictures => tr("Pictures"),
+            Kind::Videos => tr("Videos"),
+            Kind::Files => tr("Files"),
         }
     }
 }
@@ -515,7 +516,7 @@ pub fn paint(fb: &mut Framebuffer, g: &Geo, search: &Search, l: &Layout, hot: Op
             }
             Spot::More => {
                 sm::at_size(fb, MORE_ICON, 0, r.x + s(g, MORE_ICON_AT.0), r.y + s(g, MORE_ICON_AT.1));
-                caps_at(fb, font, r.x + s(g, MORE_TEXT_X), r.y + s(g, MORE_CAPS), MORE, MORE_TEXT);
+                caps_at(fb, font, r.x + s(g, MORE_TEXT_X), r.y + s(g, MORE_CAPS), tr(MORE), MORE_TEXT);
             }
             // (Vista's only: never laid out for 7)
             Spot::Internet => {}

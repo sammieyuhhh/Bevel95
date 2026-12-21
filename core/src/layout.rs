@@ -179,10 +179,17 @@ pub fn row_of(layout: &BarLayout, index: usize) -> usize {
     layout.scroll.map_or(0, |s| index / s.per_row.max(1))
 }
 
+/// Full-cell glyphs in 95 and 98 have virtually no side bearings. Leave a little
+/// room on both sides of the word, keeping the flag in its original position.
+pub(crate) fn start_word_pad(theme: &Theme, word: &str) -> i32 {
+    if theme.era != crate::theme::Era::Win2000 && word.chars().any(crate::text::extra::east_asian) { 2 } else { 0 }
+}
+
 /// The Start button: as wide as its contents (bevel, padding, flag, gap, bold label).
 pub fn start_button(theme: &Theme, fonts: &Fonts) -> Rect {
     let s = &theme.start;
-    let label = fonts.bold.measure(s.label);
+    let word = crate::language::tr(s.label);
+    let label = fonts.bold.measure(word) + 2 * start_word_pad(theme, word);
     let w = 2 + s.pad_x + s.icon + s.icon_gap + label + s.label_margin_right + s.pad_x + 2;
     Rect::new(s.margin_left, theme.bar.item_y(), w, theme.bar.item_h())
 }
@@ -407,6 +414,56 @@ mod tests {
     fn start_menu_sits_on_the_button() {
         let screen = Rect::new(0, 0, 640, 480);
         assert_eq!(place_start_menu(Rect::new(2, 456, 54, 22), 164, 239, screen), (2, 217));
+    }
+
+    #[test]
+    fn translated_start_keeps_its_letters_inside_and_moves_the_next_buttons() {
+        use crate::language::{Language, tr};
+        use crate::paint::{Bar, Task, TaskState, bar_layout};
+        use crate::scale::Scale;
+        use crate::text::{extra::with_metrics, stored};
+        use crate::theme::{BarStyle, WIN98, WIN2000, WINXP};
+
+        for lang in Language::TRANSLATED {
+            with_metrics(lang, || {
+                for theme in [&WIN95, &WIN98, &WIN2000, &WINXP] {
+                    let regular = stored(theme.font_face, theme.font_px, false).unwrap();
+                    let bold = stored(theme.font_face, theme.font_px, true).unwrap();
+                    let fonts = Fonts { regular: &regular, bold: &bold };
+                    let task = Task { title: String::new(), icon: None, state: TaskState::Normal };
+                    let mut bar = Bar { tasks: vec![task], ..Bar::default() };
+                    let plain = bar_layout(theme, &fonts, 640, &bar);
+                    bar.quick_launch = Some(quick_launch::Band { icons: vec![None], ..Default::default() });
+                    let band = bar_layout(theme, &fonts, 640, &bar);
+                    let start = plain.start;
+                    assert_eq!(start, band.start);
+                    for q in [4, 6, 8] {
+                        let s = Scale::from_quarters(q);
+                        let hit = s.rect(start);
+                        let last = hit.right() - 1;
+                        assert!(start.contains(s.old(last), s.old(hit.y)));
+                        assert!(!start.contains(s.old(last + 1), s.old(hit.y)));
+                        assert!(s.rect(plain.tasks[0]).x > last);
+                        assert!(s.rect(band.quick.as_ref().unwrap().buttons[0]).x > last);
+                        if theme.bar_style == BarStyle::Classic {
+                            // The pressed label is closest to the frame. Allow for the dotted focus line.
+                            let m = theme.start;
+                            let pad = start_word_pad(theme, tr("Start"));
+                            let x = start.x + 2 + m.pad_x + m.icon + m.icon_gap + pad + m.pressed_shift.0;
+                            let y = start.y + 2 + m.pad_y + theme.text.label_baseline - bold.ascent + m.pressed_shift.1;
+                            let word = s.rect(Rect::new(x, y, bold.measure(tr("Start")), bold.height));
+                            let inside = s.rect(start.inset(3, 3, 3 + i32::from(m.focus_rect), 3));
+                            assert!(word.right() <= inside.right(), "{lang:?} {} {q}/4", theme.font_face);
+                            if matches!(lang, Language::ZhCn | Language::ZhTw | Language::Ja) && theme.era != crate::theme::Era::Win2000 {
+                                assert_eq!(pad, 2);
+                                assert!(word.right() + s.len(pad) <= inside.right(), "{lang:?} {q}/4");
+                            }
+                            assert!(word.y >= inside.y && word.bottom() <= inside.bottom());
+                        }
+                    }
+                }
+            });
+        }
     }
 
     #[test]

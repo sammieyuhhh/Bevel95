@@ -30,6 +30,7 @@
 use super::Dpi;
 use crate::art::Look;
 use crate::fb::{Framebuffer, Icon, Rect};
+use crate::language::{Language, current, tr};
 use crate::text::Font;
 
 /// The menu's width and its height on the owner's PC at 100% (ten programs, no Games line).
@@ -162,6 +163,54 @@ impl Geo {
     pub const fn shut_widths(&self) -> (i32, i32) {
         (73, 23)
     }
+
+    /// The menu stays the same width when Programs opens or a search covers the
+    /// right column. Fit the fixed entries, excluding the account name.
+    pub(crate) fn fit_labels(&mut self, menu: &SevenMenu) -> (i32, i32) {
+        let (mut shut, arrow) = self.shut_widths();
+        if current() != Language::En {
+            for (i, entry) in menu.right.iter().enumerate() {
+                if let RightEntry::Item(label) = entry {
+                    // The pen starts 15 in, the row ends 6 short, keep 3 beyond
+                    // the name (14 for Vista's Recent Items arrow).
+                    let gap = if menu.arrow_entry == Some(i + 1) { 14 } else { 3 };
+                    self.right_w = self.right_w.max(15 + label_width(label) + gap + 6);
+                }
+            }
+            if !menu.vista {
+                shut = shut.max(8 + label_width(&menu.shut_down) + 8);
+                self.right_w = self.right_w.max(5 + shut + arrow + 6);
+            }
+            self.width = self.left_w + self.right_w;
+        }
+        (shut, arrow)
+    }
+}
+
+/// Room in the 1x layout for a 9 pt Segoe UI name, including drawn-from-master
+/// letters. The five sheets have different advances. As in `seven4::menu` the
+/// first ink stays at its 1x place. Keep the farther of the last ink and the
+/// last advance, rounded out, plus one for snapping the two edges separately.
+pub(crate) fn label_width(label: &str) -> i32 {
+    let start = super::ink(crate::text::segoe(12, false), label).0;
+    let mut width = 0;
+    for px in [12, 15, 18, 21, 24] {
+        let font = crate::text::segoe(px, false);
+        let (left, ink) = super::ink(font, label);
+        let span = ink.max(font.measure(label) - left);
+        width = width.max(start + (span * 12 + px - 1) / px);
+    }
+    width + 1
+}
+
+/// Keep a short translation centred on the original button. When it grows
+/// for a longer name, keep its 8-column inset at every size.
+pub(crate) fn shut_text_x(menu: &SevenMenu, button: Rect) -> i32 {
+    if current() == Language::En || button.w > 73 {
+        button.x + 8
+    } else {
+        button.x + (button.w - menu.dpi.letters(false).measure(&menu.shut_down)) / 2
+    }
 }
 
 /// A program row of the left pane.
@@ -271,14 +320,14 @@ impl Default for SevenMenu {
     fn default() -> SevenMenu {
         SevenMenu {
             programs: Vec::new(),
-            all_programs: "All Programs".into(),
+            all_programs: tr("All Programs").into(),
             list: None,
-            back: "Back".into(),
-            search_hint: "Search programs and files".into(),
+            back: tr("Back").into(),
+            search_hint: tr("Search programs and files").into(),
             user: String::new(),
             user_picture: None,
             right: Vec::new(),
-            shut_down: "Shut down".into(),
+            shut_down: tr("Shut down").into(),
             hot: None,
             pressed: false,
             height: MEASURED_H,
@@ -455,6 +504,7 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
         return crate::vista_start::layout(menu, bar_top);
     }
     let mut g = Geo::of(menu.dpi);
+    let (shut_w, arrow_w) = g.fit_labels(menu);
     g.aero = menu.aero;
     g.top = if menu.aero && menu.tile { g.tile_above() } else { 0 };
     let h = menu.height + g.top;
@@ -473,7 +523,6 @@ pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
     let t = g.tile();
     let tile_y = if menu.aero { 0 } else { (70 - t) / 2 };
     let tile = if menu.tile { Rect::new(g.left_w + (g.right_w - t) / 2, tile_y, t, t) } else { Rect::default() };
-    let (shut_w, arrow_w) = g.shut_widths();
     let shut_x = g.left_w + 5;
     let (list_area, list_rows, list_icons, scroll) = match &menu.list {
         Some(list) => list_layout(&g, list, line_row),
@@ -1035,12 +1084,12 @@ fn paint_shut_down(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
         // same button and arrow pictures): the dark glyph a column further right and black letters,
         // drawn as on any opaque face (the Windows 7 Basic capture `sm-search-c`, every pixel).
         at_size(fb, SEARCH_GLYPH, 0, a.x + (a.w - 3 - GLYPH.w) / 2 + 1, a.y + (a.h - GLYPH.h) / 2);
-        line_in(fb, font, Line::ShutDown, l.shut_down.x + 8, face, &menu.shut_down, SHUT_SEARCH_TEXT);
+        line_in(fb, font, Line::ShutDown, shut_text_x(menu, l.shut_down), face, &menu.shut_down, SHUT_SEARCH_TEXT);
         return;
     }
     at_size(fb, GLYPH, 0, a.x + (a.w - 3 - GLYPH.w) / 2, a.y + (a.h - GLYPH.h) / 2);
     // Its name: in the face below the ring and the button's own top line (the row measured).
-    on_right(fb, font, Line::ShutDown, l.shut_down.x + 8, face, &menu.shut_down, SHUT_TEXT);
+    on_right(fb, font, Line::ShutDown, shut_text_x(menu, l.shut_down), face, &menu.shut_down, SHUT_TEXT);
 }
 
 /// Whether Shut down is drawn dark (the theme's parts 38 and 24) rather than white (37 and 23): while

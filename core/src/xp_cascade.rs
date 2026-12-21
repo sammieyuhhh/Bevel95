@@ -233,7 +233,7 @@ fn shadow(fb: &mut Framebuffer, w: i32, h: i32) {
 pub fn documents_menu(docs: &[crate::programs::Item], mut icon: impl FnMut(&crate::programs::Item) -> Option<Icon>) -> Menu {
     let mut entries: Vec<crate::paint::MenuEntry> = docs.iter().map(|d| crate::paint::MenuEntry::item(&crate::text::escape_access_keys(&d.name), icon(d))).collect();
     if entries.is_empty() {
-        let mut empty = crate::paint::MenuEntry::item("(Empty)", None);
+        let mut empty = crate::paint::MenuEntry::item(crate::language::tr("(Empty)"), None);
         empty.disabled = true;
         entries.push(empty);
     }
@@ -337,5 +337,26 @@ mod tests {
         let m = documents_menu(&[], |_| None);
         assert_eq!(m.entries[0].label, "(Empty)");
         assert!(m.selectable(0, crate::paint::MenuStyle::XpCascade), "XP highlights its (Empty) row");
+    }
+
+    #[test]
+    fn translated_empty_row_fits_the_recent_documents_foldout() {
+        for lang in crate::language::Language::TRANSLATED {
+            crate::text::extra::with_metrics(lang, || {
+                let regular = crate::text::stored("Tahoma", 11, false).unwrap();
+                let fonts = Fonts { regular: &regular, bold: &regular };
+                let m = documents_menu(&[], |_| None);
+                let label = &m.entries[0].label;
+                assert_eq!(label, crate::language::tr("(Empty)"));
+                let l = layout(&fonts, &m, 400);
+                let row = row_box(&l, 0).unwrap();
+                let text = Rect::new(TEXT_X, CAP_Y + 8 - regular.ascent, regular.measure_label(label), regular.height);
+                for q in [4, 6, 8] {
+                    let s = crate::scale::Scale::from_quarters(q);
+                    let (cell, room) = (s.rect(text), s.rect(row));
+                    assert!(cell.right() <= room.right() && cell.bottom() <= room.bottom(), "{lang:?} {s}");
+                }
+            });
+        }
     }
 }

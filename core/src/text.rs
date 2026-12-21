@@ -35,7 +35,7 @@ pub(crate) fn ms_sans_serif_bold() -> &'static Font {
 /// on the PC, by `bevel_winkit::font::gdi`'s tests). Kept in bevel-art (`art/assets/fonts`).
 const STORED: [(&str, i32, bool, crate::art::Pic); 19] = [
     // Windows 3.1's System font (2026-12-10): VGASYS.FON's one font, 16 pixels, bold by its own
-    // drawing, code page 1252's 224 letters only (`core::win31`).
+    // drawing. Also the Russian and Polish letters of VGASYSR.FON and VGASYSE.FON.
     ("System", 16, false, crate::art::pic("letters/system-16px", crate::art::ANY)),
     // Notepad's letters in the 95 and 98 looks (2026-12-01): Fixedsys 8 x 15 from Windows' own
     // vgafix.fon, code page 1252's 224 letters only (`core::notepad::fixedsys`).
@@ -80,27 +80,43 @@ pub(crate) fn composited_share(sum: f64) -> f64 {
     at(k) * (1.0 - t) + at(k + 1) * t
 }
 
-/// Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100, 125, 150, 175 and
-/// 200% (12, 15, 18, 21, 24 px), drawn by the owner's Windows 7 Reference PC itself and stored with
+/// Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100..400% in 25% steps
+/// (12..48 px), drawn by the owner's Windows 7 Reference PC itself and stored with
 /// their coverage levels (`Font::new_smooth`; made by `core/tests/seven_letters.rs`), and the
 /// italic of the search box's hint (printable ASCII only).
-const STORED_CLEARTYPE: [(i32, bool, crate::art::Pic); 10] = [
+const STORED_CLEARTYPE: [(i32, bool, crate::art::Pic); 26] = [
     (12, false, crate::art::pic("letters/segoe-ui-12px-cleartype", crate::art::ANY)),
     (15, false, crate::art::pic("letters/segoe-ui-15px-cleartype", crate::art::ANY)),
     (18, false, crate::art::pic("letters/segoe-ui-18px-cleartype", crate::art::ANY)),
     (21, false, crate::art::pic("letters/segoe-ui-21px-cleartype", crate::art::ANY)),
     (24, false, crate::art::pic("letters/segoe-ui-24px-cleartype", crate::art::ANY)),
+    (27, false, crate::art::pic("letters/segoe-ui-27px-cleartype", crate::art::ANY)),
+    (30, false, crate::art::pic("letters/segoe-ui-30px-cleartype", crate::art::ANY)),
+    (33, false, crate::art::pic("letters/segoe-ui-33px-cleartype", crate::art::ANY)),
+    (36, false, crate::art::pic("letters/segoe-ui-36px-cleartype", crate::art::ANY)),
+    (39, false, crate::art::pic("letters/segoe-ui-39px-cleartype", crate::art::ANY)),
+    (42, false, crate::art::pic("letters/segoe-ui-42px-cleartype", crate::art::ANY)),
+    (45, false, crate::art::pic("letters/segoe-ui-45px-cleartype", crate::art::ANY)),
+    (48, false, crate::art::pic("letters/segoe-ui-48px-cleartype", crate::art::ANY)),
     (12, true, crate::art::pic("letters/segoe-ui-italic-12px-cleartype", crate::art::ANY)),
     (15, true, crate::art::pic("letters/segoe-ui-italic-15px-cleartype", crate::art::ANY)),
     (18, true, crate::art::pic("letters/segoe-ui-italic-18px-cleartype", crate::art::ANY)),
     (21, true, crate::art::pic("letters/segoe-ui-italic-21px-cleartype", crate::art::ANY)),
     (24, true, crate::art::pic("letters/segoe-ui-italic-24px-cleartype", crate::art::ANY)),
+    (27, true, crate::art::pic("letters/segoe-ui-italic-27px-cleartype", crate::art::ANY)),
+    (30, true, crate::art::pic("letters/segoe-ui-italic-30px-cleartype", crate::art::ANY)),
+    (33, true, crate::art::pic("letters/segoe-ui-italic-33px-cleartype", crate::art::ANY)),
+    (36, true, crate::art::pic("letters/segoe-ui-italic-36px-cleartype", crate::art::ANY)),
+    (39, true, crate::art::pic("letters/segoe-ui-italic-39px-cleartype", crate::art::ANY)),
+    (42, true, crate::art::pic("letters/segoe-ui-italic-42px-cleartype", crate::art::ANY)),
+    (45, true, crate::art::pic("letters/segoe-ui-italic-45px-cleartype", crate::art::ANY)),
+    (48, true, crate::art::pic("letters/segoe-ui-italic-48px-cleartype", crate::art::ANY)),
 ];
 
-/// Windows 7's Segoe UI with ClearType at `px` (12, 15, 18, 21 or 24; a size between or beyond
-/// takes the nearest lower one, PROVISIONAL), regular or the italic, read once and kept.
+/// Windows 7's Segoe UI with ClearType at `px` (12 to 48 in steps of three, rounded down
+/// to the nearest stored size), regular or italic, read once and kept.
 pub fn segoe(px: i32, italic: bool) -> &'static Font {
-    static READ: [std::sync::OnceLock<Font>; 10] = [const { std::sync::OnceLock::new() }; 10];
+    static READ: [std::sync::OnceLock<Font>; STORED_CLEARTYPE.len()] = [const { std::sync::OnceLock::new() }; STORED_CLEARTYPE.len()];
     let k = STORED_CLEARTYPE.iter().rposition(|&(p, it, _)| it == italic && p <= px.max(12)).expect("12 px is stored");
     READ[k].get_or_init(|| {
         let (_, italic, bytes) = STORED_CLEARTYPE[k];
@@ -111,24 +127,64 @@ pub fn segoe(px: i32, italic: bool) -> &'static Font {
     })
 }
 
-const STORED_BOLD: [(i32, crate::art::Pic); 5] = [
+const STORED_BOLD: [(i32, crate::art::Pic); 13] = [
     (12, crate::art::pic("letters/segoe-ui-bold-12px-cleartype", crate::art::ANY)),
     (15, crate::art::pic("letters/segoe-ui-bold-15px-cleartype", crate::art::ANY)),
     (18, crate::art::pic("letters/segoe-ui-bold-18px-cleartype", crate::art::ANY)),
     (21, crate::art::pic("letters/segoe-ui-bold-21px-cleartype", crate::art::ANY)),
     (24, crate::art::pic("letters/segoe-ui-bold-24px-cleartype", crate::art::ANY)),
+    (27, crate::art::pic("letters/segoe-ui-bold-27px-cleartype", crate::art::ANY)),
+    (30, crate::art::pic("letters/segoe-ui-bold-30px-cleartype", crate::art::ANY)),
+    (33, crate::art::pic("letters/segoe-ui-bold-33px-cleartype", crate::art::ANY)),
+    (36, crate::art::pic("letters/segoe-ui-bold-36px-cleartype", crate::art::ANY)),
+    (39, crate::art::pic("letters/segoe-ui-bold-39px-cleartype", crate::art::ANY)),
+    (42, crate::art::pic("letters/segoe-ui-bold-42px-cleartype", crate::art::ANY)),
+    (45, crate::art::pic("letters/segoe-ui-bold-45px-cleartype", crate::art::ANY)),
+    (48, crate::art::pic("letters/segoe-ui-bold-48px-cleartype", crate::art::ANY)),
 ];
 
-/// Windows 7's Segoe UI Bold with ClearType at `px` (as `segoe`: 12..24, the nearest lower size),
+/// Windows 7's Segoe UI Bold with ClearType at `px` (as `segoe`: 12..48, the nearest lower size),
 /// printable ASCII only: drawn by the contributor's Windows 7 VM itself (GDI, CreateFont weight 700, white on
-/// black; 2026-12-09) and stored with their coverage levels as the regular ones.
+/// black, 2026-12-09 and 2026-12-20) and stored with their coverage levels as the regular ones.
 pub fn segoe_bold(px: i32) -> &'static Font {
-    static READ: [std::sync::OnceLock<Font>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    static READ: [std::sync::OnceLock<Font>; STORED_BOLD.len()] = [const { std::sync::OnceLock::new() }; STORED_BOLD.len()];
     let k = STORED_BOLD.iter().rposition(|&(p, _)| p <= px.max(12)).expect("12 px is stored");
     READ[k].get_or_init(|| match Font::from_stored_smooth(&STORED_BOLD[k].1, "Segoe UI Bold") {
-        Ok(font) => font,
+        Ok(font) => Font { em: EmPx(STORED_BOLD[k].0), bold: true, ..font },
         Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
     })
+}
+
+/// Windows 7's Start search headings. Keep the existing 15 px layout, rounded
+/// to whole em pixels. The 15, 30 and 45 px sizes already have full sheets.
+/// The other sizes cover the seven headings and counts only. The same GDI
+/// capture as the bold sheets (Windows 7 Reference PC, 2026-12-20).
+pub(crate) fn segoe_search_heading(px: i32) -> &'static Font {
+    const HEADINGS: [(i32, crate::art::Pic); 10] = [
+        (19, crate::art::pic("letters/segoe-ui-header-19px-cleartype", crate::art::ANY)),
+        (23, crate::art::pic("letters/segoe-ui-header-23px-cleartype", crate::art::ANY)),
+        (26, crate::art::pic("letters/segoe-ui-header-26px-cleartype", crate::art::ANY)),
+        (34, crate::art::pic("letters/segoe-ui-header-34px-cleartype", crate::art::ANY)),
+        (38, crate::art::pic("letters/segoe-ui-header-38px-cleartype", crate::art::ANY)),
+        (41, crate::art::pic("letters/segoe-ui-header-41px-cleartype", crate::art::ANY)),
+        (49, crate::art::pic("letters/segoe-ui-header-49px-cleartype", crate::art::ANY)),
+        (53, crate::art::pic("letters/segoe-ui-header-53px-cleartype", crate::art::ANY)),
+        (56, crate::art::pic("letters/segoe-ui-header-56px-cleartype", crate::art::ANY)),
+        (60, crate::art::pic("letters/segoe-ui-header-60px-cleartype", crate::art::ANY)),
+    ];
+    static READ: [std::sync::OnceLock<Font>; HEADINGS.len()] = [const { std::sync::OnceLock::new() }; HEADINGS.len()];
+    let Some(k) = HEADINGS.iter().position(|&(p, _)| p == px) else { return segoe(px, false) };
+    READ[k].get_or_init(|| {
+        let font = Font::from_stored_smooth(&HEADINGS[k].1, "Segoe UI").expect("Windows 7 search heading");
+        Font { em: EmPx(px), ..font }
+    })
+}
+
+/// Pick once, at the final pixel size. Only scale the ink if a sheet is missing.
+pub(crate) fn segoe_at(scale: crate::scale::Scale, px1: i32, stored: impl Fn(i32) -> &'static Font) -> (&'static Font, f64) {
+    let px = (px1 * scale.quarters() + 2) / 4;
+    let font = stored(px);
+    (font, f64::from(px) / f64::from(font.em_pixels()))
 }
 
 /// Windows 7's caption letters: Segoe UI 9 pt with ClearType as the contributor's Windows 7 VM's GDI draws it
@@ -138,7 +194,7 @@ pub fn segoe_caption() -> &'static Font {
     READ.get_or_init(|| {
         const BYTES: crate::art::Pic = crate::art::pic("letters/segoe-ui-12px-gdi-cleartype", crate::art::ANY);
         match Font::from_stored_smooth(&BYTES, "Segoe UI") {
-            Ok(font) => font,
+            Ok(font) => Font { em: EmPx(12), ..font },
             Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
         }
     })
@@ -154,7 +210,7 @@ pub fn tahoma_cleartype(bold: bool) -> &'static Font {
         const BOLD: crate::art::Pic = crate::art::pic("letters/tahoma-11px-bold-cleartype", crate::art::ANY);
         let (bytes, name) = if bold { (BOLD, "Tahoma Bold") } else { (REGULAR, "Tahoma") };
         match Font::from_stored_smooth(&bytes, name) {
-            Ok(font) => Font { dialog: true, ..font },
+            Ok(font) => Font { em: EmPx(11), dialog: true, bold, ..font },
             Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
         }
     })
@@ -413,6 +469,21 @@ pub fn split_access_key(label: &str) -> (String, Option<usize>) {
     (text, key)
 }
 
+/// The marked letter, with the same case folding as a typed character. Use the index
+/// used for drawing the underline, including after a literal "&&" or non-Latin text.
+pub fn access_letter(label: &str) -> Option<char> {
+    if !label.contains('&') {
+        return None;
+    }
+    let (text, key) = split_access_key(label);
+    text.chars().nth(key?).map(fold_char)
+}
+
+/// Whether the character Windows sent matches the label's underlined access key.
+pub fn matches_access_key(label: &str, ch: char) -> bool {
+    access_letter(label) == Some(fold_char(ch))
+}
+
 /// `text` with case taken out, for finding what a person types: lowercase, letter by letter, in
 /// every alphabet the atlases hold (Cyrillic, Greek, Central European, Turkish, Baltic as well
 /// as Latin), with the three letters whose lowercase is not one plain letter made so: Turkish
@@ -625,6 +696,11 @@ impl Font {
         !self.levels.is_empty()
     }
 
+    /// Whether these are smoothed gray letters (`new_gray`: XP's caption), drawn before any other way.
+    pub(crate) fn is_gray(&self) -> bool {
+        !self.gray.is_empty()
+    }
+
     /// The stored form of ClearType letters: b'C', the cell's height and baseline, then per letter
     /// its character (2 bytes, little-endian), advance, ink's start (signed) and width, and its
     /// coverage, 9 bits a pixel (red × 49 + green × 7 + blue), the first in the highest bit, the
@@ -801,7 +877,7 @@ impl Font {
     }
 
     /// The glyph for `ch`. If the font does not have it: nothing for an invisible mark
-    /// (`invisible`); for an East Asian character, the one fetched from today's Windows
+    /// (`invisible`); for an East Asian character or missing ClearType letter, the one fetched from today's Windows
     /// (`extra`); else the glyph of its stand-in if the font has that (`stand_in`); else one
     /// fetched; else '?'. Every width and every drawing goes through here, so labels, menus,
     /// tooltips and text fields all agree, one glyph for each character.
@@ -836,12 +912,11 @@ impl Font {
             return Pick::Nothing;
         }
         let fetched = |font: &Font| font.extra(ch).map(Pick::Extra);
-        // The round dots as the bullet first (Bevel95's own rule), then East Asian characters
-        // fetched before the best fit (a fullwidth letter stays fullwidth), then the best fit
-        // (Windows 95's near letter: Latin letters keep the old fonts), then any other fetched.
+        // Keep a fullwidth letter fullwidth and the accents on e.g. Polish letters missing from
+        // the short ClearType sheets. The classic faces keep their own best-fit rules.
         let dot = matches!(ch, '\u{25CF}' | '\u{2B24}' | '\u{26AB}');
-        if !dot
-            && extra::east_asian(ch)
+        let before_fit = extra::east_asian(ch) || (self.is_smooth() && ch.is_alphabetic());
+        if before_fit
             && let Some(p) = fetched(self)
         {
             return p;
@@ -850,7 +925,7 @@ impl Font {
             return Pick::Own(i);
         }
         if !dot
-            && !extra::east_asian(ch)
+            && !before_fit
             && let Some(p) = fetched(self)
         {
             return p;
@@ -1192,6 +1267,77 @@ impl Font {
 mod stored_tests {
     use super::*;
 
+    const WESTERN: &str = "áéíóúñü¿¡ãõâêôçàÁÉÍÓÚÑÜÃÕÂÊÔÇÀ";
+    /// Swedish's own letters (é is already in WESTERN).
+    const SWEDISH: &str = "åäöÅÄÖ";
+
+    /// Each classic face (3.1's System among them), XP's smoothed letters and the full
+    /// ClearType sheets have these letters already. Keep their own drawing even when a
+    /// source is installed.
+    #[test]
+    fn spanish_portuguese_and_swedish_use_the_stored_letters() {
+        use crate::scale::Scale;
+
+        struct NoFetch;
+        impl extra::Source for NoFetch {
+            fn fetch(&self, want: &extra::Want<'_>, ch: char) -> Option<extra::Fetched> {
+                panic!("asked for a stored {ch} in {want:?}");
+            }
+        }
+
+        fn check(font: &Font, scales: &[Scale]) {
+            for ch in WESTERN.chars().chain(SWEDISH.chars()) {
+                let g = font.glyph(ch);
+                assert_eq!(g.ch, ch, "{} at {} px", font.name, font.em_pixels());
+                assert!(g.advance > 0 && g.ink.iter().any(|&b| b), "{ch} in {}", font.name);
+                let mut cell = Framebuffer::new(g.advance + 8, font.height, 0);
+                assert_eq!(font.draw(&mut cell, 4, 0, &ch.to_string(), 0xFFFFFF), g.advance);
+                for &scale in scales {
+                    let picture = scale.enlarge(&cell);
+                    assert!(picture.pixels.iter().any(|&p| p != 0), "{ch} in {} at {scale}", font.name);
+                }
+            }
+        }
+
+        extra::with_source(std::sync::Arc::new(NoFetch), || {
+            let sizes = [Scale::ONE, Scale::from_quarters(6), Scale::whole(2)];
+            for (face, px, bold) in stored_list() {
+                check(&stored(face, px, bold).unwrap(), &sizes);
+            }
+            for font in [xp_caption(), xp_user_name(), segoe_caption(), tahoma_cleartype(false), tahoma_cleartype(true)] {
+                check(font, &sizes);
+            }
+            // Vista and 7 can enlarge the original letters or draw at the final size.
+            check(segoe(12, false), &sizes);
+            for px in [15, 18, 21, 24] {
+                check(segoe(px, false), &[Scale::ONE]);
+            }
+        });
+    }
+
+    /// Segoe UI Bold and Italic store only printable ASCII. The same face on
+    /// Windows provides the rest. Check the recorded metrics at every native size.
+    #[test]
+    fn spanish_portuguese_and_swedish_keep_their_accents_in_segoe_bold_and_italic() {
+        use crate::language::Language;
+
+        for (lang, letters) in
+            [(Language::Es, WESTERN), (Language::PtBr, WESTERN), (Language::PtPt, WESTERN), (Language::Sv, SWEDISH)]
+        {
+            extra::with_metrics(lang, || {
+                for px in [12, 15, 18, 21, 24] {
+                    for font in [segoe_bold(px), segoe(px, true)] {
+                        for ch in letters.chars() {
+                            let g = font.glyph(ch);
+                            assert_eq!(g.ch, ch, "{lang:?} {} at {px} px", font.name);
+                            assert!(g.advance > 0 && g.ink.iter().any(|&b| b), "{ch} in {} at {px} px", font.name);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     /// Every built-in font reads, with every alphabet's letters (the review of brief 89).
     #[test]
     fn every_stored_font_reads() {
@@ -1202,8 +1348,8 @@ mod stored_tests {
                 assert_eq!(font.glyphs().len(), 224);
                 assert!(font.glyphs().iter().all(|g| g.advance == 8));
             } else if face == "System" {
-                // Windows 3.1's System font: the same 224 bytes, its letters of their own widths.
-                assert_eq!(font.glyphs().len(), 224);
+                // System adds 16 Polish and 66 Russian letters. Ó and ó were already stored.
+                assert_eq!(font.glyphs().len(), 224 + 16 + 66);
                 assert_eq!(font.height, 16);
             } else {
                 assert_eq!(font.glyphs().len(), 468, "{face} {px} {bold}");
@@ -1220,15 +1366,18 @@ mod stored_tests {
     /// the five taking the nearest lower one.
     #[test]
     fn windows_7_letters_read() {
-        for px in [12, 15, 18, 21, 24] {
-            let font = segoe(px, false);
-            assert!(font.is_smooth());
-            assert_eq!(font.glyphs().len(), 468, "{px}");
-            assert_eq!(segoe(px, true).glyphs().len(), 95, "{px} italic");
-            assert_eq!(Font::from_stored_smooth(&font.to_stored_smooth().unwrap(), "Segoe UI").unwrap(), *font);
+        for px in (12..=48).step_by(3) {
+            for italic in [false, true] {
+                let font = segoe(px, italic);
+                assert!(font.is_smooth());
+                assert_eq!(font.em_pixels(), px);
+                assert_eq!(font.glyphs().len(), if italic { 95 } else { 468 }, "{px}");
+                assert_eq!(Font::from_stored_smooth(&font.to_stored_smooth().unwrap(), &font.name).unwrap(), *font);
+            }
         }
         assert_eq!(segoe(17, false).height, segoe(15, false).height);
-        assert_eq!(segoe(40, false).height, segoe(24, false).height);
+        assert_eq!(segoe(40, false).em_pixels(), 39);
+        assert_eq!(segoe(60, false).em_pixels(), 48);
         assert!(Font::from_stored_smooth(&[b'C', 3], "x").is_err());
     }
 
@@ -1410,6 +1559,26 @@ mod tests {    use super::*;
         assert_eq!(split_access_key("Tom && Jerry"), ("Tom & Jerry".to_string(), None));
         assert_eq!(split_access_key(&escape_access_keys("AT&T")), ("AT&T".to_string(), None));
         assert_eq!(split_access_key("plain"), ("plain".to_string(), None));
+    }
+
+    #[test]
+    fn the_underlined_character_is_the_access_key_in_every_alphabet() {
+        for (label, key) in [
+            ("&Программы", 'п'),
+            ("На&стройки", 'С'),
+            ("Zakoń&cz", 'C'),
+            ("&Łącza", 'ł'),
+            ("程序(&P)", 'p'),
+            ("程式集(&P)", 'P'),
+            ("プログラム(&P)", 'p'),
+            ("A && B (&Z)", 'z'),
+        ] {
+            assert!(matches_access_key(label, key), "{label}");
+        }
+        assert!(!matches_access_key("A && B", 'b'));
+        assert!(!matches_access_key("П&оиск", 'п'));
+        assert!(!matches_access_key("&Łącza", 'l'));
+        assert!(!matches_access_key("プログラム(&P)", 'プ'));
     }
 
     #[test]

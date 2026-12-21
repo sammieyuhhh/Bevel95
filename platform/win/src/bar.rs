@@ -17,6 +17,7 @@ use bevel_core::desktop::DesktopCommand;
 use bevel_core::dialog::DialogKind;
 use bevel_core::fb::{Framebuffer, Icon, Rect};
 use bevel_core::flyout::{self, Flyout};
+use bevel_core::language::Language;
 use bevel_core::layout::BarLayout;
 use bevel_core::paint::{self, Bar, ScrollArrow, Task, TaskState};
 use bevel_core::programs::{Folder, Shown};
@@ -301,7 +302,7 @@ pub static WM_TEST_OPEN: Private = Private::new("Bevel95.Bar.TestOpen");
 
 /// Whether this bar answers `WM_TEST_OPEN`: started with `BEVEL95_TEST_OPEN=1` (read once, as
 /// `perf::enabled` reads its switch).
-fn test_open_on() -> bool {
+pub(crate) fn test_open_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| test_open_switch(std::env::var_os("BEVEL95_TEST_OPEN").as_deref()))
 }
@@ -367,8 +368,10 @@ fn register_messages() {
     WM_BAR_WELCOME.id();
     WM_APPWIZ.id();
     bevel_winkit::on_top::WM_RAISE_LINES.id();
-    // Posted by the keyboard hook's thread at Win+E (2026-12-09): registered before the hook runs.
+    // Posted by the keyboard hook's thread at Win+E (2026-12-09) and Win+number (2026-12-19):
+    // registered before the hook runs.
     keys::WM_EXPLORE.id();
+    keys::WM_WIN_NUMBER.id();
 }
 
 /// `WM_TEST_OPEN`: one of the bar's surfaces opened as its click would open it (live tests).
@@ -641,6 +644,8 @@ pub struct App {
     pub desktop: bool,
     /// What the Programs menu shows (Bevel95 Settings, Programs page).
     pub programs_shown: Shown,
+    /// The requested display language, independent of the keyboard indicator in the 7 look.
+    pub ui_language: Language,
     /// What a lone press of the Windows key opens (Bevel95 Settings, Taskbar page).
     pub windows_key: WindowsKey,
     /// What Windows key + E opens (`win_e`; Bevel95 Settings, Taskbar page; 2026-12-09).
@@ -973,8 +978,9 @@ impl App {
         use bevel_core::style_pictures;
         match self.bar_style {
             theme::BarStyle::Xp => style_pictures::xp_window(kind, n),
-            // Vista (2026-12-09): 7's pictures, borrowed (Vista's own not cut yet).
-            theme::BarStyle::Seven | theme::BarStyle::Vista => style_pictures::seven_window(kind, n),
+            // Window titles and stack rows use the small drawing at every scale.
+            theme::BarStyle::Seven => bevel_core::seven4::icons::window_row(kind, n),
+            theme::BarStyle::Vista => style_pictures::seven_window(kind, n),
             theme::BarStyle::Classic | theme::BarStyle::Win31 => window_icons::icon(self.era, kind),
         }
     }
@@ -999,7 +1005,7 @@ impl App {
     fn group_style_picture(&self, group: &Group, side: i32) -> Option<Icon> {
         let kind = self.group_classic(group)?;
         match self.bar_style {
-            theme::BarStyle::Seven => Some(bevel_core::style_pictures::seven_window(kind, side)),
+            theme::BarStyle::Seven => Some(bevel_core::seven4::icons::window_slot(kind, side)),
             theme::BarStyle::Xp if side > 16 && bevel_core::luna::upscaled() => Some(if group.windows.len() > 1 {
                 bevel_core::style_pictures::xp_group(kind, side)
             } else {
@@ -1174,6 +1180,8 @@ pub fn run() -> u32 {
     }
 
     let mut settings = load_settings();
+    bevel_winkit::look::select_language(settings.language);
+    log_start_language(settings.language, log);
     let saved_style = settings.bar_style;
     // The way back after a failure (the review of brief 112): the bar stopped by an error in a
     // style other than the classic one last time: the classic style for this run, said at every
@@ -1386,6 +1394,7 @@ pub fn run() -> u32 {
             start_options: settings.start,
             desktop: settings.desktop,
             programs_shown: settings.programs,
+            ui_language: settings.language,
             windows_key: settings.windows_key,
             win_e: settings.win_e,
             group: settings.group,
@@ -1784,14 +1793,44 @@ fn widest_time(font: &Font) -> String {
         .unwrap_or_default()
 }
 
-/// Bevel95's date in the user's long date format ("Sunday, November 8, 2026"): the clock's
-/// tooltip.
+/// Only the bar's startup reports the choice. Changing looks or opening another program
+/// can also select a language, but must not repeat this line.
+fn log_start_language(requested: Language, write: impl FnOnce(&str)) {
+    if requested == Language::Auto {
+        let code = bevel_core::language::current().code();
+        write(&format!("language: auto = {code}"));
+    }
+}
+
+/// The clock's tooltip uses Windows' long date in the chosen language. The time and the
+/// short date on the bar itself keep the person's regional settings.
 fn long_date(offset: i64) -> String {
+    tooltip_date(&datetime_window::to_systemtime(clock_now(offset)), bevel_core::language::current())
+}
+
+fn tooltip_date(day: &SYSTEMTIME, language: bevel_core::language::Language) -> String {
+    use bevel_core::language::Language;
+    let locale = match language {
+        Language::Ru => Some(wide("ru-RU")),
+        Language::Pl => Some(wide("pl-PL")),
+        Language::Ja => Some(wide("ja-JP")),
+        Language::Es => Some(wide("es-ES")),
+        Language::Sv => Some(wide("sv-SE")),
+        Language::ZhCn | Language::ZhTw | Language::PtBr | Language::PtPt => Some(wide(language.code())),
+        Language::Auto | Language::En => None,
+    };
     let mut buf = [0u16; 128];
-    let day = datetime_window::to_systemtime(clock_now(offset));
-    // SAFETY: the buffer length is passed; null means the user's locale and its format.
-    let n = unsafe { GetDateFormatEx(null(), DATE_LONGDATE, &day, null(), buf.as_mut_ptr(), buf.len() as i32, null()) };
-    if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]).replace(['\u{202F}', '\u{A0}'], " ") } else { String::new() }
+    // English keeps the original user format. It is also the fallback if the locale is unavailable.
+    for name in locale.iter().map(|s| s.as_ptr()).chain([null()]) {
+        // SAFETY: a live nul-terminated locale name or null for the user default, a valid date
+        // and a writable buffer whose length is passed in UTF-16 units.
+        let n = unsafe { GetDateFormatEx(name, DATE_LONGDATE, day, null(), buf.as_mut_ptr(), buf.len() as i32, null()) };
+        if n > 1 {
+            return String::from_utf16_lossy(&buf[..n as usize - 1]).replace(['\u{202F}', '\u{A0}'], " ");
+        }
+        log_win32("GetDateFormatEx(clock tooltip)");
+    }
+    String::new()
 }
 
 /// Bevel95's date in the user's short date format ("11/25/2026"): Windows 7's clock's second line
@@ -2512,8 +2551,15 @@ fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
             let g = app.groups.get(index)?;
             // (drawn sharp: the program's own picture at the Jump List's final size, read by the store
             // ahead, `Asker::Larger`; 2026-12-15)
-            let sharp = jump_side(app).and_then(|side| app.group_style_picture(g, side).or_else(|| crate::seven_store::picture_at(&g.key, side)));
-            let icon = sharp.or_else(|| app.group_style_picture(g, 32)).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
+            let row = app.group_classic(g).filter(|_| app.bar_style == theme::BarStyle::Seven).map(|kind| {
+                let side = if app.seven_upscaled_now() { app.bar_scale().len(16) } else { 16 };
+                bevel_core::seven4::icons::window_row(kind, side)
+            });
+            let icon = row
+                .or_else(|| jump_side(app).and_then(|side| crate::seven_store::picture_at(&g.key, side)))
+                .or_else(|| app.group_style_picture(g, 32))
+                .or_else(|| crate::seven_store::picture(&g.key))
+                .or_else(|| app.group_big_icon(g));
             Some((g.key.clone(), g.label.clone(), g.windows.clone(), app.button_rect(index)?, icon))
         })
         .flatten()?;
@@ -2977,7 +3023,7 @@ fn show_tip(bar: HWND) {
     };
     let text = match target {
         // The speaker's tooltip, as Windows 2000 shows it.
-        Hover::Tray(key) if tray::is_volume(key) => Some("Volume".to_string()),
+        Hover::Tray(key) if tray::is_volume(key) => Some(bevel_core::language::tr("Volume").to_string()),
         Hover::Tray(NETWORK_KEY) => {
             with_app(|app| bevel_core::status::network_tooltip(app.era, &app.network))
         }
@@ -2987,14 +3033,14 @@ fn show_tip(bar: HWND) {
         // "French (France)", as Windows 7 shows it.
         Hover::Language => Some(crate::language::long_name(crate::language::current())),
         Hover::Quick(i) => with_app(|app| app.ql.tooltip(app.band_look(), i)).flatten(),
-        Hover::Start => Some("Start".to_string()),
+        Hover::Start => Some(bevel_core::language::tr("Start").to_string()),
         Hover::Pinned(k) => with_app(|app| {
             let link = app.ql.shortcuts.get(k)?.path.file_name()?.to_string_lossy().into_owned();
             Some(bevel_core::quick_launch::shortcut_tooltip(&link).to_string())
         })
         .flatten(),
-        Hover::ShowDesktop => Some("Show desktop".to_string()),
-        Hover::TrayArrow => Some("Show hidden icons".to_string()),
+        Hover::ShowDesktop => Some(bevel_core::language::tr("Show desktop").to_string()),
+        Hover::TrayArrow => Some(bevel_core::language::tr("Show hidden icons").to_string()),
         // The button's label: its window's title (Windows 7 Basic). shortcut: unmeasured under
         // Basic, a stack's label included; upgrade from Basic captures.
         Hover::Task(t) => with_app(|app| app.groups.get(t).map(|g| g.label.clone())).flatten(),
@@ -3279,6 +3325,138 @@ pub fn set_seven_peek(on: bool) {
 /// Bevel95's own folder windows (the classic looks; XP with `xp_folders = own`; never 7 or Vista).
 pub fn explore_is_ours(win_e: WinE, style: bevel_core::theme::BarStyle, xp_own: bool) -> bool {
     win_e == WinE::Classic && bevel_core::folder::shortcut::own_folder_windows(style, xp_own)
+}
+
+/// Windows key + a number, taken by the keyboard hook (`keys::WM_WIN_NUMBER`): Windows 7's rule on
+/// the bar's slot `slot`, Vista's on Quick Launch's icon `slot`, and in the other looks the task
+/// button's (3.1: the Task List's window's) (`bevel_core::win_number`). A number with nothing behind
+/// it does nothing (the key was taken all the same).
+fn win_number(bar: HWND, slot: usize, mods: bevel_core::win_number::Mods) {
+    use bevel_core::win_number::{Act, Mods, buttons};
+    match with_app(|app| app.bar_style) {
+        Some(theme::BarStyle::Seven) => seven_number(bar, slot, mods),
+        // (The hook takes only the plain keys in these looks: anything else was Windows'.)
+        Some(style @ (theme::BarStyle::Classic | theme::BarStyle::Xp | theme::BarStyle::Win31)) if mods == Mods::Plain => {
+            // The buttons in the bar's order, the whole list (every row, every scrolled-away part);
+            // 3.1: the windows the Task List lists, each its own, in the bar's steady order (the Task
+            // List puts the window in front first, which would move the numbers at every switch).
+            let button = with_app(|app| {
+                if style == theme::BarStyle::Win31 {
+                    app.windows.get(slot).map(|w| vec![w.id])
+                } else {
+                    app.groups.get(slot).map(|g| g.windows.clone())
+                }
+            })
+            .flatten();
+            let front = window_list::foreground() as u64;
+            let front = (front != 0 && !window_list::is_minimized(front as HWND)).then_some(front);
+            match buttons(button.as_deref(), front) {
+                Act::Activate(w) => {
+                    popup::close(false);
+                    window_list::activate(w as HWND);
+                }
+                Act::Minimize(w) => window_list::minimize(w as HWND),
+                _ => log(&format!("Win+number: no button {}; nothing done", slot + 1)),
+            }
+        }
+        Some(theme::BarStyle::Vista) => {
+            let target = with_app(|app| {
+                let icons = if app.quick_launch_on() { app.ql.items.len() } else { 0 };
+                bevel_core::win_number::vista(mods, slot, icons).and_then(|i| app.ql.target(i))
+            })
+            .flatten();
+            match target {
+                Some(target) => {
+                    popup::close(false);
+                    click_quick(&target);
+                }
+                None => log(&format!("Win+number: Quick Launch has no icon {} for these keys; nothing done", slot + 1)),
+            }
+        }
+        _ => log("Win+number: taken, but the look has no such keys any more; nothing done"),
+    }
+}
+
+/// Windows 7's Win+number on the bar's slot `slot` (the whole bar's order, every page).
+fn seven_number(bar: HWND, slot: usize, mods: bevel_core::win_number::Mods) {
+    use bevel_core::win_number::{Act, Slot, seven};
+    // The slot as the bar showed it at its last paint: its id is its shortcut when pinned, else its
+    // program's file (`App::seven_ids`); its windows those of the running program it stands for.
+    let seen = with_app(|app| {
+        let id = app.seven_ids.get(slot)?.clone();
+        let link = app.ql.shortcuts.iter().any(|s| s.path.display().to_string() == id).then(|| id.clone());
+        let program = match &link {
+            Some(l) => crate::seven_store::program_of(l),
+            None => Some(id.clone()),
+        };
+        let windows = program.and_then(|p| app.groups.iter().find(|g| g.key.eq_ignore_ascii_case(&p))).map(|g| g.windows.clone()).unwrap_or_default();
+        // A running program's slot whose last window closed since the last paint is no slot any more
+        // (it must not start the program just closed; the review of 2026-12-19).
+        if link.is_none() && windows.is_empty() {
+            return None;
+        }
+        // What starts it: its shortcut, else its program's file (a Store app's slot has none).
+        let start = link.clone().or_else(|| std::path::Path::new(&id).is_absolute().then(|| id.clone()));
+        Some((id, link, windows, start))
+    })
+    .flatten();
+    let state = seen.as_ref().map(|(_, _, windows, start)| {
+        let front = window_list::foreground() as u64;
+        Slot {
+            windows: windows.clone(),
+            recent: window_list::most_recent_first(windows),
+            front: (windows.contains(&front) && !window_list::is_minimized(front as HWND)).then_some(front),
+            startable: start.is_some(),
+        }
+    });
+    let act = seven(mods, state.as_ref());
+    let Some((id, link, _, start)) = seen else {
+        log(&format!("Win+number: the bar has no slot {}; nothing done", slot + 1));
+        return;
+    };
+    match act {
+        Act::Nothing => log(&format!("Win+number: nothing to do on slot {} with these keys", slot + 1)),
+        Act::Activate(w) => window_list::activate(w as HWND),
+        Act::Minimize(w) => window_list::minimize(w as HWND),
+        Act::Start => {
+            let Some(start) = start else { return };
+            popup::close(false);
+            // A pinned program not running starts as its slot's click starts it (once for two quick
+            // presses, as for a double click); Shift's new copy each time.
+            let plain = mods != bevel_core::win_number::Mods::Shift;
+            if link.is_some() && plain && !pinned_start_due(&start, std::time::Instant::now()) {
+                return;
+            }
+            window_list::launch(&start);
+            if link.is_some() && plain && aero_now() {
+                with_app(|app| app.seven_launch = Some((start, Instant::now())));
+                crate::frame::start(bar, LAUNCH);
+            }
+        }
+        Act::StartAsAdmin => {
+            if let Some(start) = start {
+                popup::close(false);
+                crate::desktop::start_asked(start, bevel_core::elevate::Verb::Admin);
+            }
+        }
+        Act::JumpList => {
+            // Its Jump List over its slot, as a right-click there opens it (a slot on another page
+            // of the bar: not shown, so no list).
+            let at = with_app(|app| {
+                let r = app.seven_drawn.iter().find(|(_, d)| *d == id).map(|(r, _)| *r)?;
+                let s = app.bar_scale();
+                Some((s.len(r.x + r.w / 2), s.len(r.y + r.h / 2)))
+            })
+            .flatten();
+            match at.and_then(|(x, y)| jump_program(x, y)) {
+                Some(program) => {
+                    popup::close(false);
+                    crate::jump_list::open(bar, program);
+                }
+                None => log(&format!("Win+Alt+number: slot {} is not shown on this page of the bar; no Jump List", slot + 1)),
+            }
+        }
+    }
 }
 
 /// Windows key + E was taken by the keyboard hook (`keys::WM_EXPLORE`): Bevel95's own Windows
@@ -3823,6 +4001,8 @@ fn show_windows_taskbar(bar: HWND) {
     crate::peek::end_now();
     crate::preview::close();
     popup::close(false);
+    // A power window and its full-screen gray (2026-12-18): never left over Windows' taskbar.
+    dialogs::close_power_dialog();
     volume_popup::close(false);
     crate::seven_network::close(false);
     crate::tray_box::close(false);
@@ -4079,7 +4259,7 @@ fn reposition_with(bar: HWND, afresh: bool) {
     } else {
         // One step on the registration Windows has: a new height is ABM_QUERYPOS and ABM_SETPOS
         // alone, to Explorer itself (`appbar::reserve`; 2026-12-15).
-        appbar::reserve(bar, WM_APPBAR.id(), monitor, height, afresh)
+        over_side_taskbar(monitor, appbar::reserve(bar, WM_APPBAR.id(), monitor, height, afresh))
     };
     // Changing the auto-hide setting makes Windows send several "settings changed"
     // messages, each of which re-fits the bar; only log real moves. Whatever moved, the work area
@@ -4117,6 +4297,69 @@ fn reposition_with(bar: HWND, afresh: bool) {
     // put on top.
     sync_lines();
     crate::monitor_lines::raise();
+}
+
+/// The strip Windows `granted` the bar on `monitor`, as wide as the screen again where Windows cut it
+/// only for its own taskbar standing at the left or right edge, which Windows 11 cannot hide there
+/// (GitHub issue 76: a hole of desktop in the bar's corner; `bevel_core::bar_place::over_side_taskbar`).
+/// The reservation stays as Windows granted it: that taskbar's strip stays out of the work area, which
+/// only Windows can change (said once a run in the log, numbers only).
+fn over_side_taskbar(monitor: RECT, granted: RECT) -> RECT {
+    use bevel_core::start_failure::Edges;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static NOT_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let tray = explorer::explorer_tray();
+    let mut r = RECT::default();
+    // Only over a taskbar Bevel95 has hidden: a visible one (a moment after Explorer's restart, before
+    // the tick hides it again) is never covered by the bar.
+    // SAFETY: plain queries of another process's window (nothing is sent to it); a stale handle fails.
+    let taskbar = (!tray.is_null() && unsafe { IsWindowVisible(tray) == 0 && GetWindowRect(tray, &mut r) != 0 }).then_some(r);
+    let edges = |r: RECT| Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let out = bevel_core::bar_place::over_side_taskbar(edges(monitor), edges(granted), taskbar.map(edges));
+    let rc = RECT { left: out.left, top: out.top, right: out.right, bottom: out.bottom };
+    if !same_rect(&rc, &granted) && !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let side = if rc.left < granted.left { "left" } else { "right" };
+        log(&format!(
+            "Windows' taskbar stands at the {side} edge and keeps its strip reserved (Windows 11 hides a taskbar by itself only at the bottom) \
+             ({},{} to {},{}); the bar spans the screen over it ({},{} to {},{}; Windows granted {},{} to {},{})",
+            r.left.max(monitor.left),
+            r.top.max(monitor.top),
+            r.right.min(monitor.right),
+            r.bottom.min(monitor.bottom),
+            rc.left,
+            rc.top,
+            rc.right,
+            rc.bottom,
+            granted.left,
+            granted.top,
+            granted.right,
+            granted.bottom
+        ));
+    }
+    // Windows granted a strip narrower than the screen and it stays so (another program's bar at a
+    // side, or a taskbar this rule does not know): said once a run, numbers only.
+    let narrow = rc.left > monitor.left || rc.right < monitor.right;
+    if narrow && !NOT_SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        log(&format!(
+            "Windows granted the bar a strip narrower than the screen ({},{} to {},{} of a screen {},{} to {},{}); Windows' own \
+             taskbar window: {}",
+            rc.left,
+            rc.top,
+            rc.right,
+            rc.bottom,
+            monitor.left,
+            monitor.top,
+            monitor.right,
+            monitor.bottom,
+            match taskbar {
+                Some(t) => format!("hidden, {},{} to {},{}", t.left, t.top, t.right, t.bottom),
+                None if tray.is_null() => "not found".to_string(),
+                None => "visible or not readable".to_string(),
+            }
+        ));
+    }
+    rc
 }
 
 /// Where the bar goes among the windows: behind a fullscreen app; else above every window
@@ -4270,6 +4513,26 @@ pub fn set_programs_shown(shown: Shown) {
         save_setting("programs", shown.setting());
         log(&format!("programs: the menu now shows {}", shown.setting()));
     }
+}
+
+/// Save the choice, even when Auto and an explicit language currently show the same words.
+/// Start builds its menu afresh on opening. Discard the previous button's bounds and tooltip.
+pub fn set_ui_language(language: Language) {
+    if !with_app(|app| std::mem::replace(&mut app.ui_language, language) != language).unwrap_or(false) {
+        return;
+    }
+    save_setting("language", language.code());
+    crate::dialogs::close_power_dialog();
+    bevel_winkit::look::select_language(language);
+    popup::close(false);
+    crate::tray_box::close(false);
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    hide_tip(bar);
+    own_icon::refresh_tip(bar);
+    with_app(|app| app.layout = None);
+    repaint();
+    // Program Manager reads the new language before drawing its menus again.
+    kit::tell_programs_look_changed();
 }
 
 /// Puts what Taskbar Properties or Bevel95 Settings says into effect and into settings.txt
@@ -4672,10 +4935,16 @@ fn look_after_start(bar: HWND, second: bool) {
 fn tick(bar: HWND) {
     // Bevel95's own window resources: logged every ten minutes, warned about past 2,000.
     bevel_winkit::log::watch_gui_resources();
+    // An Aero Peek whose pointer left unnoticed ends (no full-screen surface stays without its cause).
+    crate::peek::guard();
     // Whether Win+E is Bevel95's now (the keyboard hook asks only this; the look, the style and the
     // setting can change at any moment).
     if let Some(ours) = with_app(|app| explore_is_ours(app.win_e, app.bar_style, start_menu::xp_own_folders())) {
         keys::set_explore(ours);
+    }
+    // Windows key + a number in every look (GitHub issue 78): which presses the look takes.
+    if let Some(style) = with_app(|app| app.bar_style) {
+        keys::set_numbers(bevel_core::win_number::numbers_for(style));
     }
     // Under the XP style: an icon went inactive, or the opened notification area closes (GitHub
     // issue 13). The paint works out what holds now.
@@ -5857,7 +6126,11 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
             // (`xp_icons`' rule; at size 1 the band's own, as XP drew it), the person's shortcut's
             // own from the store, as a task button's program file.
             LiveIcon::Quick(i) => match app.ql.items.get(i) {
-                // (Vista's built-in icons are drawn by `vista4::bar`: Show desktop from its master)
+                // (Vista's Windows Explorer: the picture it borrows from 7 at the final size, never its
+                // 16 resampled, 2026-12-17; Show desktop is drawn by `vista4::bar` from its master)
+                Some(bevel_core::quick_launch::Item::Builtin(bevel_core::quick_launch::Builtin::WindowsExplorer)) if app.vista() => {
+                    Some(bevel_core::style_pictures::seven_window(bevel_core::window_icons::ClassicWindow::Folder, side))
+                }
                 Some(bevel_core::quick_launch::Item::Builtin(_)) if app.vista() => None,
                 Some(bevel_core::quick_launch::Item::Builtin(b)) if side > 16 => {
                     Some(bevel_core::xp_icons::icon(bevel_core::quick_launch::xp_picture(*b), side))
@@ -5888,6 +6161,17 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
         if let Some(p) = picture {
             state.drawn_later.push(which);
             out.push((r, p));
+        }
+    }
+    // Vista: every shortcut of Quick Launch at its final size, also those in the "»" list, so the
+    // list has them sharp when it opens (2026-12-17).
+    if app.vista() && app.quick_launch_on() {
+        let side = app.final_scale().len(16);
+        for s in &app.ql.shortcuts {
+            let key = (s.path.display().to_string(), side);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
         }
     }
     seven_store::want_sized(Asker::BarSized, &wanted);
@@ -6680,6 +6964,12 @@ fn on_destroy(bar: HWND) {
 
 unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ours = || with_app(|app| app.ours).unwrap_or(false);
+    // The person's environment changed (an installer set a variable or added to PATH): taken in for
+    // the programs the bar starts from now on, as Explorer takes it in (GitHub issue 82). The message
+    // is handled on below as any other WM_SETTINGCHANGE.
+    if msg == WM_SETTINGCHANGE && bevel_winkit::environment::is_notice(wparam, lparam) {
+        bevel_winkit::environment::heard_change();
+    }
     match msg {
         // Clicking the bar must not take the focus from the app you are using.
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
@@ -6827,6 +7117,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_HOTKEY if wparam as i32 == HOTKEY_TOGGLE => {
             popup::close(false);
+            // A power window and its full-screen gray go first: Ctrl+Win+T is the way back to
+            // Windows from anything of Bevel95's (2026-12-18).
+            dialogs::close_power_dialog();
             toggle(bar);
             return 0;
         }
@@ -7542,6 +7835,15 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return 0;
         }
+        // Windows key + a number, taken by the keyboard hook (GitHub issue 78): the look asked again
+        // here (it may have changed since the press). Under another look the key did nothing.
+        m if m == keys::WM_WIN_NUMBER.id() => {
+            let (slot, mods) = bevel_core::win_number::unpack(wparam);
+            if ours() {
+                win_number(bar, slot, mods);
+            }
+            return 0;
+        }
         // The Windows key or Ctrl+Esc (see keys.rs): open or close the Start menu.
         m if m == keys::WM_START_KEY.id() => {
             if popup::start_open() {
@@ -7670,10 +7972,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_destroy(bar);
             return 0;
         }
-        // Under Aero only, the stand-in tray names the bar as the taskband (`tray::set_taskband`):
-        // a program's progress on its button (ITaskbarList3) comes here, drawn; every other
-        // taskbar-list message is passed on to Explorer's own taskband (`progress::forward`). In
-        // every other case these messages are not the bar's, as before Aero came.
+        // Under Aero the stand-in tray names the bar as the taskband (`tray::set_taskband`): a
+        // program's progress on its button (ITaskbarList3) comes here, drawn; every other
+        // taskbar-list message is passed on to Explorer's own taskband (`progress::forward`). In the
+        // other looks it names Explorer's own taskband (the bar only while Explorer has none); what
+        // still reaches the bar is passed on, nothing drawn (GitHub issue 82; `tray::taskband_named`).
         _ if crate::progress::is_taskband_message(msg) && crate::tray::taskband_named() => {
             if crate::progress::message(msg, wparam, lparam) {
                 if crate::aero_only::progress_drawn(aero_now()) {
@@ -7771,6 +8074,29 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_automatic_start_logs_the_resolved_language_code() {
+        for resolved in Language::ALL.into_iter().filter(|&l| l != Language::Auto) {
+            bevel_core::language::with_language(resolved, || {
+                let mut line = String::new();
+                log_start_language(Language::Auto, |s| line.push_str(s));
+                assert_eq!(line, format!("language: auto = {}", resolved.code()));
+                log_start_language(resolved, |_| panic!("an explicit choice needs no resolution"));
+            });
+        }
+    }
+
+    #[test]
+    fn the_clock_tip_formats_the_same_day_in_each_language() {
+        use bevel_core::language::Language;
+        let day = SYSTEMTIME { wYear: 2026, wMonth: 11, wDay: 8, ..SYSTEMTIME::default() };
+        for lang in Language::TRANSLATED {
+            let date = tooltip_date(&day, lang);
+            assert!(!date.is_empty() && date.contains('8'), "{lang:?}: {date}");
+        }
+        assert_eq!(tooltip_date(&day, Language::En), tooltip_date(&day, Language::Auto));
+    }
 
     /// The larger pictures' list is made again only when what it comes from changed (the review of
     /// 2026-12-16): twenty paints with nothing changed make it once; a group, a shortcut, an icon's

@@ -76,7 +76,12 @@ pub fn profile_folder() -> Option<PathBuf> {
 /// bar, and every program started from Bevel95 without a shortcut of its own, met Bevel95's
 /// files. Nothing of Bevel95 uses the working folder (every path it opens is whole). A program
 /// started from a shortcut still gets the shortcut's "Start in".
+///
+/// Since 2026-12-19 (GitHub issue 82) it also takes out of the program's environment what must not
+/// reach the programs it starts (`environment::leave_out`: Windows' compatibility layer of this
+/// start among them), first, before any thread of the program runs.
 pub fn start_in_profile() {
+    crate::environment::leave_out();
     let Some(profile) = profile_folder() else {
         log("the person's own folder was not found; the working folder stays as it was");
         return;
@@ -96,15 +101,7 @@ pub fn start_in_profile() {
 /// folder is not there, and anything in Bevel95's own folder (its programs never run with
 /// Bevel95's folder as their working folder). Called off every window's thread (it asks the disk).
 pub fn own_folder_of(target: &str) -> Option<PathBuf> {
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    let root = exe_dir.map(|d| if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("programs")) { d.parent().map_or(d.clone(), Path::to_path_buf) } else { d });
-    let installed = crate::log::installed_dir();
-    let mut bevel = vec![installed.join("programs"), installed];
-    if let Some(root) = root {
-        bevel.push(root.join("programs"));
-        bevel.push(root);
-    }
-    own_folder_in(target, &bevel).filter(|dir| dir.is_dir())
+    own_folder_in(target, &crate::open::own_folders()).filter(|dir| dir.is_dir())
 }
 
 /// `own_folder_of` without the disk: `bevel` are Bevel95's own folders.
@@ -147,20 +144,18 @@ pub fn system_program(name: &str) -> String {
 /// (with arguments), a document, a folder or an address, as Windows' Run box does; `minimized`:
 /// shown minimized (3.1's Run Minimized). Returns false if Windows could not start it.
 pub fn run_typed(text: &str, minimized: bool) -> bool {
-    use std::ptr::null;
     let text = text.trim();
     let Some((program, args, home)) = typed_parts(text) else { return false };
-    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
-    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
     let show = if minimized {
         windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
     } else {
         windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
     };
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, folder.as_ptr(), show) };
-    if result as usize <= 32 {
-        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
+    // In the person's own folder, as Windows' Run box starts what is typed (the one way every start
+    // goes: `open`).
+    let start = crate::open::Open { args: Some(&args), folder: crate::open::Folder::Given(&home), show, ..crate::open::Open::new(&program) };
+    if let Err(e) = crate::open::open(&start) {
+        log(&format!("Run: could not start {} (ShellExecuteEx error {e})", crate::log::typed_kind(text)));
         return false;
     }
     log(&format!("Run: started {}", crate::log::typed_kind(text)));

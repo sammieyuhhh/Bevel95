@@ -25,7 +25,8 @@ use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVe
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, ShellExecuteW};
+use bevel_winkit::open::Open;
+use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_NOCLOSE, CascadeWindows, DestroyIcon, EnumWindows, GetWindowPlacement, IsHungAppWindow, SetWindowPlacement, WINDOWPLACEMENT, GA_ROOTOWNER, GCL_STYLE, GCLP_HICON,
     GCLP_HICONSM, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
@@ -33,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ICON_BIG,
     ICON_SMALL, ICON_SMALL2, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MDITILE_HORIZONTAL, MDITILE_VERTICAL, PostMessageW,
     SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE,
-    SHOW_WINDOW_CMD, SW_SHOWNORMAL, SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, TileWindows, WM_GETICON,
+    SHOW_WINDOW_CMD, SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, TileWindows, WM_GETICON,
     WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
@@ -665,6 +666,28 @@ pub fn activate(hwnd: HWND) {
     }
 }
 
+/// `windows` the most recently active first: in Windows' order of the top-level windows (the one
+/// in front first; a window comes to the top of that order when it is activated). Windows not found
+/// in it (closed meanwhile) are left out.
+pub fn most_recent_first(windows: &[u64]) -> Vec<u64> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow};
+    let mut out = Vec::with_capacity(windows.len());
+    // SAFETY: read-only walks of the window order; a window gone meanwhile ends the walk early.
+    let mut h = unsafe { GetTopWindow(null_mut()) };
+    // (At most this many steps: the order can change while it is walked.)
+    for _ in 0..20_000 {
+        if h.is_null() || out.len() == windows.len() {
+            break;
+        }
+        if windows.contains(&(h as u64)) && !out.contains(&(h as u64)) {
+            out.push(h as u64);
+        }
+        // SAFETY: as above.
+        h = unsafe { GetWindow(h, GW_HWNDNEXT) };
+    }
+    out
+}
+
 /// Minimizes a window (clicking the button of the window already in front).
 pub fn minimize(hwnd: HWND) {
     // SAFETY: as above.
@@ -851,48 +874,33 @@ pub fn launch(path: &str) {
 /// One of Windows' own programs with Bevel95's own arguments. A failure logs the program's kind
 /// only, never the arguments (the fifth round, item 7: no part of any argument in the log).
 pub fn launch_with(program: &str, params: &str) {
-    let (verb, file, args) = (wide("open"), wide(program), wide(params));
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) };
-    if result as usize <= 32 {
-        log(&format!("could not start {} with arguments (ShellExecute error {})", crate::log::typed_kind(program), result as usize));
+    let start = Open { args: Some(params), ..Open::new(program) };
+    if let Err(e) = bevel_winkit::open::open(&start) {
+        log(&format!("could not start {} with arguments (ShellExecuteEx error {e})", crate::log::typed_kind(program)));
     }
 }
 
-/// `launch`, telling whether Windows took it.
+/// `launch`, telling whether Windows took it. As Explorer starts it (`bevel_winkit::open`: a
+/// shortcut's "Start in", else its target's folder; a program file in its own folder; GitHub issue
+/// 82).
 pub fn start(path: &str) -> bool {
-    let (verb, file) = (wide("open"), wide(path));
     // One of a portable copy's own programs is told where its data is (`log::flag_for`).
-    let flag = crate::log::flag_for(std::path::Path::new(path)).map(wide);
-    let params = flag.as_ref().map_or(null(), |f| f.as_ptr());
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params, null(), SW_SHOWNORMAL) };
-    if result as usize <= 32 {
-        log(&format!("could not start {} (ShellExecute error {})", crate::log::typed_kind(path), result as usize));
+    let start = Open { args: crate::log::flag_for(std::path::Path::new(path)), ..Open::new(path) };
+    if let Err(e) = bevel_winkit::open::open(&start) {
+        log(&format!("could not start {} (ShellExecuteEx error {e})", crate::log::typed_kind(path)));
         return false;
     }
     true
 }
 
-/// `launch` from a thread that ends right after: ShellExecuteExW with SEE_MASK_NOASYNC, so the call
-/// returns only once Windows has started it (the review of 2026-12-02, finding 9: a plain
-/// ShellExecuteW may hand the start to work that dies with the thread).
+/// `launch` from a thread that ends right after: SEE_MASK_NOASYNC, so the call returns only once
+/// Windows has started it (the review of 2026-12-02, finding 9: a plain ShellExecuteW may hand the
+/// start to work that dies with the thread).
 pub fn launch_and_wait(path: &str) {
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
-    let (verb, file) = (wide("open"), wide(path));
-    let flag = crate::log::flag_for(std::path::Path::new(path)).map(wide);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC,
-        lpVerb: verb.as_ptr(),
-        lpFile: file.as_ptr(),
-        lpParameters: flag.as_ref().map_or(null(), |f| f.as_ptr()),
-        nShow: SW_SHOWNORMAL,
-        ..Default::default()
-    };
-    // SAFETY: a correctly sized structure whose strings live through the call.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        log(&format!("could not start {} (ShellExecuteEx error {})", crate::log::typed_kind(path), std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+    // (Windows' own words on a failure, as ShellExecuteEx showed them here before.)
+    let start = Open { args: crate::log::flag_for(std::path::Path::new(path)), wait: true, quiet: false, ..Open::new(path) };
+    if let Err(e) = bevel_winkit::open::open(&start) {
+        log(&format!("could not start {} (ShellExecuteEx error {e})", crate::log::typed_kind(path)));
     }
 }
 

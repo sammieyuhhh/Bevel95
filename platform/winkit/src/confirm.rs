@@ -140,6 +140,7 @@ impl Place {
     fn again(&self) -> Option<Place> {
         let kind = match self.kind {
             Kind::Tool => Kind::Tool,
+            Kind::ToolOver { owner } => Kind::ToolOver { owner },
             Kind::Dialog { owner } => Kind::Dialog { owner },
             Kind::Owned { owner } => Kind::Owned { owner },
             Kind::Program { .. } | Kind::ResizableProgram { .. } => return None,

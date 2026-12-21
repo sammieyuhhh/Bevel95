@@ -638,6 +638,7 @@ fn cases() -> Vec<Case> {
     calculator_help_cases(&mut out, &f95, &f2k);
     html_help_command_cases(&mut out, &f95, &f2k);
     folder_window_cases(&mut out, &f95);
+    seven_folder_caption(&mut out);
     folder_menu_cases(&mut out, &f95);
     explorer_window_cases(&mut out, &f95, &f2k);
     explorer_toolbar_cases(&mut out, &f95, &f2k);
@@ -5358,6 +5359,111 @@ fn picture_masks(at: (i32, i32), list_at: (i32, i32), cols: i32, which: &[usize]
             Rect::new(at.0 + list_at.0 + c * 75 + 21, at.1 + list_at.1 + r * 75 + 2, 32, 32)
         })
         .collect()
+}
+
+/// Restored Windows 7 Basic, with both travel buttons enabled. The window's rounded
+/// outer corners show the desktop. Compare the caption between them, including
+/// the complete minimize, maximize and close group. Folder data is synthetic.
+fn seven_folder_caption(out: &mut Vec<Case>) {
+    use bevel_core::aero_controls::Glass;
+    use bevel_core::folder::{FolderWindow, Place};
+    use bevel_core::kit::Form;
+    let (w, h) = (800, 600);
+    let mut window = FolderWindow::new(Era::Win2000, "Projects", Icon { width: 16, height: 16, pixels: vec![0; 256] }, true, (w, h));
+    let glass = Glass {
+        glass: Framebuffer::new(w, h, rgb(0xb9d1ea)),
+        at: (122, 74), screen: (1024, 768), basic: true, active: true, vista: false,
+    };
+    window.set_seven(Some(glass), Place::Folder(r"D:\Home\Projects".into()));
+    window.set_history_ends(true, true);
+    let fonts = Fonts { regular: text::segoe(12, false), bold: text::segoe(12, true) };
+    window.layout(&fonts);
+    let mut ours = Framebuffer::new(w, h, rgb(0));
+    window.paint(&mut ours, &bevel_core::theme::WIN7_DIALOGS, &fonts);
+    // Include both levels of icons, the gaps, selection ends and divider.
+    // Leave out the shell labels, which use the PC's ClearType settings.
+    out.push(Case {
+        name: "vm-win7-explorer-pane",
+        file: "vm/win7/explorer/pane-default.png",
+        regions: [(0, 0, 39, 320), (39, 30, 10, 63), (39, 135, 10, 84), (132, 0, 27, 320)]
+            .into_iter().map(|(x, y, w, h)| region((8+x, 96+y), Rect::new(130+x, 170+y, w, h))).collect(),
+        ours: ours.clone(), masks: vec![], vga: false,
+    });
+    window.hover(134, 430);
+    while window.seven_arrows_moving() {
+        window.seven_fade_arrows();
+    }
+    let mut over = ours.clone();
+    window.paint(&mut over, &bevel_core::theme::WIN7_DIALOGS, &fonts);
+    out.push(Case {
+        name: "vm-win7-explorer-expanders",
+        file: "vm/win7/explorer/pane-hover.png",
+        regions: [0, 5, 6, 7, 8, 9, 11, 13].into_iter().map(|slot| {
+            let x = if (6..=9).contains(&slot) { 14 } else { 4 };
+            let y = 11 + slot * 21;
+            region((8+x, 96+y), Rect::new(130+x, 170+y, 16, 16))
+        }).collect(),
+        ours: over, masks: vec![], vga: false,
+    });
+    // Check the 31-row material, the end caps and the Details symbol.
+    // Exclude labels, grayed commands and glyphs supplied by the shell.
+    out.push(Case {
+        name: "vm-win7-explorer-band",
+        file: "vm/win7/explorer/command-windows.png",
+        regions: [(0, 16), (83, 24), (216, 20), (315, 22), (407, 277), (783, 1)]
+            .into_iter().map(|(x, width)| region((8+x, 65), Rect::new(130+x, 139, width, 31))).collect(),
+        ours: ours.clone(), masks: vec![], vga: false,
+    });
+    out.push(Case {
+        name: "vm-win7-explorer-caption",
+        file: "vm/win7/explorer/both-directions.png",
+        regions: vec![region((8, 0), Rect::new(130, 74, w - 16, 30))],
+        ours, masks: vec![], vga: false,
+    });
+    seven_folder_menus(out, &mut window);
+}
+
+/// Windows 7 Basic at 96 dpi. Compare the frames, gutters, separators, row
+/// spacing and active submenu arrows. The emulator's ClearType steps differ,
+/// and a command without a handler in Bevel95 also has a grey arrow.
+fn seven_folder_menus(out: &mut Vec<Case>, window: &mut bevel_core::folder::FolderWindow) {
+    use bevel_core::{
+        desktop::ItemKind::{File, Folder},
+        folder::seven::commands::menus::{self, context},
+        kit::{Button, Form},
+        paint::EntryKind,
+        seven::{Dpi, popup},
+    };
+    let mut state = window.menu_state(false);
+    state.files = true;
+    let blank = context::background(&state, window.view.sorted());
+    let mut items = |kinds, text| {
+        state.kinds = kinds;
+        context::items(&state, Default::default(), text)
+    };
+    window.button(Button::Right, true, 75, 115);
+    window.button(Button::Right, false, 75, 115);
+    let favorites = context::pane(window.seven_context().unwrap().pane().unwrap(), false, false);
+    for (name, file, rows, (x, y)) in [
+        ("vm-win7-explorer-file", "vm/win7/explorer/context-20261220/file-ready.png", items(vec![File], true), (334, 254)),
+        ("vm-win7-explorer-folder", "vm/win7/explorer/context-20261220/folder.png", items(vec![Folder], false), (334, 210)),
+        ("vm-win7-explorer-mixed", "vm/win7/explorer/context-20261220/mixed.png", items(vec![Folder, File], false), (334, 253)),
+        ("vm-win7-explorer-blank", "vm/win7/explorer/context-20261220/blank.png", blank, (414, 328)),
+        ("vm-win7-explorer-favorites", "vm/win7/explorer/context-20261220/favorites.png", favorites, (189, 190)),
+    ] {
+        let m = menus::popup(&rows, false);
+        let l = popup::layout(&m, Dpi::P100);
+        let mut ours = Framebuffer::new(l.width, l.height, 0);
+        popup::paint(&mut ours, &m, &l, Dpi::P100);
+        let mut masks = vec![Rect::new(x, y, 20, 26)];
+        for (r, e) in l.rects.iter().zip(&m.entries) {
+            if e.kind != EntryKind::Separator {
+                let right = if e.disabled && e.kind == EntryKind::Submenu { 10 } else { 22 };
+                masks.push(Rect::new(x + 33, y + r.y + 2, l.width - 33 - right, r.h - 4));
+            }
+        }
+        out.push(Case { name, file, regions: vec![whole(&ours, (x, y))], ours, masks, vga: false });
+    }
 }
 
 /// Whole Windows 95 folder windows against the Reference PC (`vm/win95-truecolor-folder-*`): the

@@ -112,8 +112,7 @@ fn blend(fb: &mut Framebuffer, x: i32, y: i32, p: u32) {
     fb.over_premultiplied(x, y, (a << 24) | (pm(16) << 16) | (pm(8) << 8) | pm(0));
 }
 
-/// The Start button: x 0 to 97, the bar's whole height (its picture is 100 wide with two columns
-/// of the bar behind it).
+/// The English Start button: x 0 to 97, the bar's whole height. Longer words extend it.
 pub const START_W: i32 = 98;
 /// The notification area: the icons from 11 in, 18 apart, 7 down; the clock's part after them,
 /// as wide as the widest time plus `CLOCK_EXTRA` (one icon and "12:00 AM": 93, the survey's).
@@ -172,7 +171,7 @@ fn tray(fonts: &Fonts, width: i32, icons: usize, number: Option<usize>, clock: &
 pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
     let _layout = crate::perf::layout_pass();
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
-    let start = Rect::new(0, 0, START_W, theme.bar.height);
+    let start = Rect::new(0, 0, crate::xp4::label::width(), theme.bar.height);
     let (w, arrow) = tray(fonts, width, bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.xp_arrow.is_some());
     let tasks_right = w.well.x - theme.tray.margin_x;
     let quick = bar.quick_launch.as_ref().map(|q| crate::xp_quick::layout(start, tasks_right, &q.shape(), &theme.task, theme.bar.height));
@@ -207,15 +206,23 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
     // The band: TaskbarBackground tiled, its rows 15 and 16 repeated to the height.
     crate::xp4::paint_part_as(crate::xp4::Master::Taskbar, fb, &luna(TASKBAR_PIC, 50), 1, 0, (0, 0, 15, 11), Rect::new(0, 0, fb.width, h), true);
     // The Start button: StartButton's state (normal, under the pointer, pressed: also while the
-    // menu is open), 99 wide and 32 tall from the bar's top (its last 2 rows below the bar), the
-    // flag and the word as Windows drew them on that state (cut from the owner's captures).
+    // menu is open), one wider than its hit box and 32 tall from the bar's top. Keep the original
+    // pixels under the flag when widening the face (the flag is a cut on its own background).
     let start = match (bar.start_pressed, bar.pointer == Some(PointerPart::Start), bar.pointer_down) {
         (true, ..) | (false, true, true) => 2,
         (false, true, false) => 1,
         _ => 0,
     };
-    crate::xp4::paint_part_as(crate::xp4::Master::StartButton, fb, &luna(START_PIC, 99), 3, start, (6, 52, 13, 14), Rect::new(0, 0, 99, 32), false);
-    crate::xp4::paint_part_as(crate::xp4::Master::StartWord, fb, &luna(WORD_PIC, 72), 3, start, (0, 0, 0, 0), Rect::new(8, 0, 72, 30), false);
+    let face = Rect::new(0, 0, layout.start.w + 1, 32);
+    let left = if layout.start.w > START_W { 30 } else { 6 };
+    crate::xp4::paint_part_as(crate::xp4::Master::StartButton, fb, &luna(START_PIC, 99), 3, start, (left, 52, 13, 14), face, false);
+    let word = luna(WORD_PIC, 72);
+    let translated = crate::xp4::label::translation();
+    if let Some(text) = translated {
+        crate::xp4::label::paint(fb, &word, start, text);
+    } else {
+        crate::xp4::paint_part_as(crate::xp4::Master::StartWord, fb, &word, 3, start, (0, 0, 0, 0), Rect::new(8, 0, 72, 30), false);
+    }
     if let (Some(band), Some(q)) = (&layout.quick, &bar.quick_launch) {
         // (a picture the caller draws at the final size is left out, as the task buttons')
         crate::xp_quick::paint(fb, band, q, |i| bar.drawn_later.contains(&LiveIcon::Quick(i)));
@@ -245,19 +252,21 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
     // flag's cut held it, so a band of it stood over the word alone).
     if start == 2 {
         let mut shadow = luna(SHADOW_PIC, 391);
-        let word = luna(WORD_PIC, 72);
-        for y in 0..shadow.height {
-            for x in 8..80 {
-                // (the flag's and the word's cut pixels hold it already: cut under the open menu)
-                if word.pixels[((2 * 30 + y) * 72 + x - 8) as usize] >> 24 != 0 {
-                    shadow.pixels[(y * shadow.width + x) as usize] = 0;
+        if translated.is_none() {
+            for y in 0..shadow.height {
+                for x in 8..80 {
+                    // The original full cut holds part of the shadow. The flag alone lies below it.
+                    if word.pixels[((2 * 30 + y) * 72 + x - 8) as usize] >> 24 != 0 {
+                        shadow.pixels[(y * shadow.width + x) as usize] = 0;
+                    }
                 }
             }
         }
         // (black, so straight and premultiplied are one; recorded for the upscaled way, which lays
         // the whole shadow at the size over the masters' button and word: brief 121)
-        let r = Rect::new(0, 0, shadow.width, shadow.height.min(h));
-        crate::xp4::paint_part_as(crate::xp4::Master::MenuShadow, fb, &shadow, 1, 0, (0, 0, 0, 0), r, false);
+        let extra = crate::xp_start::width_for(fb.width) - crate::xp_start::WIDTH;
+        let r = Rect::new(0, 0, shadow.width + extra, shadow.height.min(h));
+        crate::xp4::paint_part_as(crate::xp4::Master::MenuShadow, fb, &shadow, 1, 0, (START_W, 16, 0, 0), r, false);
     }
     layout
 }
