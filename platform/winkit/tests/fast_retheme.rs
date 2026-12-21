@@ -49,6 +49,17 @@ fn pump(ms: u64) {
     }
 }
 
+/// The main screen's work area in screen pixels, as the kit reads it.
+fn work_area() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain queries; a correctly sized structure.
+    let ok = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut info) } != 0;
+    let r = info.rcWork;
+    (ok && r.right > r.left && r.bottom > r.top).then_some((r.right - r.left, r.bottom - r.top))
+}
+
 #[test]
 fn a_window_rethemed_quickly_ends_as_its_last_look() {
     let looks = [(Era::Win2000, BarStyle::Classic), (Era::Win95, BarStyle::Classic), (Era::Win98, BarStyle::Classic), (Era::Win2000, BarStyle::Xp)];
@@ -83,6 +94,9 @@ fn a_window_rethemed_quickly_ends_as_its_last_look() {
             let left = GetUpdateRect(hwnd, &mut u, 0) != 0;
             ((kind, b), left)
         };
+        // A window never opens larger than the work area (`Scale::fitting`): on a small screen the
+        // size asked for becomes the largest one that fits, and that is the size to expect.
+        let scale = work_area().map_or(scale, |room| scale.fitting((w, h + dy), room, false));
         assert_eq!((r.right - r.left, r.bottom - r.top), (scale.len(w), scale.len(h + dy)), "{scale}: the size of the last look");
         if last.1 == BarStyle::Xp {
             assert!(dy > 0, "XP's frame above the form");

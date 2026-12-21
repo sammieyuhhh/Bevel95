@@ -28,6 +28,7 @@ pub static STAMP: &str = concat!(
 
 pub mod art_file;
 pub mod bitlocker;
+pub mod blink;
 pub mod clipboard;
 pub mod com;
 pub mod confirm;
@@ -35,6 +36,7 @@ pub mod copy;
 pub mod document;
 pub mod dragdrop;
 pub mod elevate;
+pub mod environment;
 pub mod file_ops;
 pub mod file_props;
 pub mod file_window;
@@ -45,10 +47,12 @@ pub mod change_watch;
 pub mod jobs;
 pub mod kit;
 pub mod log;
+pub mod magnifier;
 pub mod look;
 pub mod menu;
 pub mod off_thread;
 pub mod on_top;
+pub mod open;
 pub mod panic;
 pub mod perf;
 pub mod picture_file;

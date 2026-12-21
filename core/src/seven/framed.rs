@@ -130,13 +130,15 @@ impl<F: Form> Form for SevenFramed<F> {
     /// Windows 7's Aero frame: its round corners show what is behind the window.
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
         match &self.seven {
-            Some(g) if !g.basic => {
+            Some(g) => {
                 let (w, h) = self.size();
-                crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, w, h)
+                aero_controls::corner_cuts(g, w, h)
             }
-            Some(_) => Vec::new(),
             None => self.inner.cut_rows(),
         }
+    }
+    fn frame_glass(&self) -> Option<&Glass> {
+        self.seven.as_ref().or_else(|| self.inner.frame_glass())
     }
     fn drop_rect(&self) -> Option<Rect> {
         let (dx, dy) = self.shift();
@@ -145,9 +147,22 @@ impl<F: Form> Form for SevenFramed<F> {
     fn paint_drop(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         self.inner.paint_drop(fb, theme, fonts);
     }
+    fn list_is_open(&self) -> bool {
+        self.inner.list_is_open()
+    }
+    fn close_open_list(&mut self, take: bool) {
+        self.inner.close_open_list(take);
+    }
     fn hit(&self, x: i32, y: i32) -> Option<F::Part> {
         if self.seven.is_none() {
             return self.inner.hit(x, y);
+        }
+        // An open list reaching past the window (Run's earlier commands, below the field or above it,
+        // at negative rows) takes its rows' and scroll bar's presses before the frame's places (the
+        // outside review of 2026-12-16: a click on a row shown there was thrown away).
+        if self.drop_rect().is_some_and(|r| r.contains(x, y)) {
+            let (cx, cy) = self.classic(x, y);
+            return self.inner.hit(cx, cy);
         }
         if self.close_rect().is_some_and(|r| r.contains(x, y)) {
             return self.classic_close();
@@ -317,5 +332,80 @@ impl<F: Form> Form for SevenFramed<F> {
     }
     fn paint_part(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, part: Rect) -> bool {
         self.seven.is_none() && self.inner.paint_part(fb, theme, fonts, part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialog::{Dialog, DialogWindow, Part};
+    use crate::droplist::ListPart;
+    use crate::kit::Controller;
+
+    fn run(basic: bool, vista: bool, above: bool) -> SevenFramed<DialogWindow> {
+        let history: Vec<String> = (0..12).map(|i| format!("command {i}")).collect();
+        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF40_6080), at: (0, 0), screen: (1920, 1080), basic, active: true, vista };
+        let mut w = SevenFramed::new(DialogWindow::new(Dialog::new_seven_run(), history), Some(glass));
+        w.layout(&Fonts { regular: crate::text::tahoma_cleartype(false), bold: crate::text::tahoma_cleartype(true) });
+        // (a window near the screen's foot: the list opens above the field)
+        w.inner.screen_bottom = if above { 1 } else { i32::MAX };
+        w
+    }
+
+    fn middle(r: Rect) -> (i32, i32) {
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    /// The outside review of 2026-12-16: in Windows 7's and Vista's frame a click on a row of Run's
+    /// open list of earlier commands was thrown away (the list closed, the field stayed empty),
+    /// below the field and above it (at negative rows). Every row shown takes its command now, and
+    /// the list's scroll bar scrolls it both ways.
+    #[test]
+    fn runs_list_rows_take_their_command_in_the_frame() {
+        for (basic, vista) in [(false, false), (true, false), (true, true)] {
+            for above in [false, true] {
+                for row in [0usize, 5, 11] {
+                    let mut w = run(basic, vista, above);
+                    let mut c = Controller::default();
+                    c.key(&mut w, crate::kit::Key::F4, crate::kit::Mods::default());
+                    let d = w.drop_rect().expect("the list is open");
+                    assert_eq!(d.y < 0, above, "basic {basic} vista {vista}: the list {}", if above { "above" } else { "below" });
+                    // Scrolled so the row is shown (the list shows fewer rows than 12 only if it must).
+                    let Some(r) = w.rect(Part::List(ListPart::Row(row))) else { continue };
+                    let (x, y) = middle(r);
+                    assert_eq!(w.hit(x, y), Some(Part::List(ListPart::Row(row))), "basic {basic} vista {vista} above {above} row {row}");
+                    assert!(c.mouse_move(&mut w, x, y) || w.inner.list.and_then(|s| s.selected) == Some(row));
+                    c.mouse_down(&mut w, x, y);
+                    c.mouse_up(&mut w, x, y);
+                    assert_eq!(w.inner.dialog.text, format!("command {row}"), "basic {basic} vista {vista} above {above} row {row}");
+                    assert!(w.inner.list.is_none());
+                }
+            }
+        }
+    }
+
+    /// The scroll bar of a long list (30 commands, more than its rows) answers in the frame, the list
+    /// above the field and below it.
+    #[test]
+    fn runs_list_scroll_bar_answers_in_the_frame() {
+        for above in [false, true] {
+            let history: Vec<String> = (0..30).map(|i| format!("command {i}")).collect();
+            let mut w = run(false, false, above);
+            w.inner.history = history;
+            let mut c = Controller::default();
+            c.key(&mut w, crate::kit::Key::F4, crate::kit::Mods::default());
+            let top = |w: &SevenFramed<DialogWindow>| w.inner.list.map(|s| s.top);
+            let down = w.rect(Part::List(ListPart::Down)).expect("a scroll bar");
+            let (x, y) = middle(down);
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!(top(&w), Some(1), "above {above}: down one row");
+            let up = w.rect(Part::List(ListPart::Up)).unwrap();
+            let (x, y) = middle(up);
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!(top(&w), Some(0), "above {above}: back up");
+            assert!(w.inner.list.is_some(), "the list stays open");
+        }
     }
 }

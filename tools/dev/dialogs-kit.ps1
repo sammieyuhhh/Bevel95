@@ -23,6 +23,18 @@ $aliases = @(Import-Csv -LiteralPath (Join-Path $Kit 'Import.csv') | Where-Objec
 # Left out as well (2026-12-16, the art file's size): V-combo-dropbutton-left is V-combo-dropbutton
 # mirrored left to right, byte for byte (checked), and no control of Bevel95's lays it.
 $aliases += 'V-combo-dropbutton-left'
+# Left out until a window draws them (2026-12-16, the art file's size: 36 masters no code laid, 21.3 MiB
+# of 72): they stay in the delivery folder; to take one in, remove it here and add its line to
+# art\src\seven4.rs or vista4.rs where the code that lays it comes.
+$aliases += @(
+    '7-calendar-arrows', '7-calendar-today', '7-clock-face-small', '7-clock-glass-small', '7-clock-hands', '7-combo-dropbutton',
+    '7-combo-glyph', '7-explorer-tree-glyphs', '7-help-glyph', '7-list-selected', '7-max-glyph', '7-min-glyph', '7-restore-glyph',
+    '7-run-caption-icon', '7-run-caption-icon-aero', '7-spin-down', '7-spin-down-compact', '7-spin-down-glyph', '7-spin-up',
+    '7-spin-up-compact', '7-spin-up-glyph',
+    'V-clock-face', 'V-clock-face-small', 'V-clock-glass', 'V-clock-glass-small', 'V-clock-hands', 'V-combo-button',
+    'V-combo-dropbutton', 'V-explorer-tree-glyphs', 'V-max', 'V-notification-preview-bg', 'V-notification-preview-icons',
+    'V-search-clear', 'V-search-more-glass', 'V-taskbar-preview', 'V-tree-glyphs'
+)
 $sums = @{}
 foreach ($row in Import-Csv -LiteralPath (Join-Path $Kit 'Artwork.csv')) { $sums[$row.filename] = $row }
 $wanted = @(Import-Csv -LiteralPath (Join-Path $Kit 'Integration.csv') | ForEach-Object { $_.preferred_buffer } | Where-Object {

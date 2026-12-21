@@ -19,6 +19,7 @@
 use crate::art::Look;
 use crate::icons::ClassicIcon;
 use crate::fb::Icon;
+use crate::language::{Language, current, tr};
 use crate::paint::{Menu, MenuEntry};
 use crate::theme::Era;
 
@@ -75,15 +76,15 @@ pub fn network_icon(era: Era, n: &Network) -> Icon {
 pub fn network_tooltip(era: Era, n: &Network) -> String {
     match (era, n.connected) {
         (Era::Win2000, true) => format!(
-            "{}\nSpeed: {}\nSent: {} packets\nReceived: {} packets",
+            "{}\n{}\n{}\n{}",
             n.name,
-            speed(n.speed_bps),
-            grouped(n.sent_packets),
-            grouped(n.received_packets)
+            tr("Speed: {speed}").replace("{speed}", &speed(n.speed_bps)),
+            tr("Sent: {count} packets").replace("{count}", &grouped(n.sent_packets)),
+            tr("Received: {count} packets").replace("{count}", &grouped(n.received_packets))
         ),
-        (Era::Win2000, false) if n.cable => format!("{}\nNetwork cable unplugged", n.name),
-        (_, true) => format!("Connected to {}", n.name),
-        (_, false) => "Not connected".to_string(),
+        (Era::Win2000, false) if n.cable => format!("{}\n{}", n.name, tr("Network cable unplugged")),
+        (_, true) => tr("Connected to {network}").replace("{network}", &n.name),
+        (_, false) => tr("Not connected").to_string(),
     }
 }
 
@@ -91,12 +92,12 @@ pub fn network_tooltip(era: Era, n: &Network) -> String {
 /// grayed: Bevel95 does not hang up a connection), Windows 2000's Status and Open Network and
 /// Dial-up Connections. Status (bold) is the double-click's.
 pub fn network_menu(era: Era, show_keys: bool) -> Menu {
-    let mut status = MenuEntry::item("&Status", None);
+    let mut status = MenuEntry::item(tr("&Status"), None);
     status.bold = true;
     let second = if era == Era::Win2000 {
-        MenuEntry::item("&Open Network and Dial-up Connections", None)
+        MenuEntry::item(tr("&Open Network and Dial-up Connections"), None)
     } else {
-        MenuEntry { disabled: true, ..MenuEntry::item("&Disconnect", None) }
+        MenuEntry { disabled: true, ..MenuEntry::item(tr("&Disconnect"), None) }
     };
     Menu { show_keys, ..Menu::new(vec![status, second]) }
 }
@@ -105,7 +106,7 @@ pub fn network_menu(era: Era, show_keys: bool) -> Menu {
 /// problems (`NetworkCommand::Troubleshoot`), Open Network and Sharing Center
 /// (`NetworkCommand::SharingCenter`).
 pub fn seven_network_menu() -> Menu {
-    Menu::new(vec![MenuEntry::item("Troubleshoot problems", None), MenuEntry::item("Open Network and Sharing Center", None)])
+    Menu::new(vec![MenuEntry::item(tr("Troubleshoot problems"), None), MenuEntry::item(tr("Open Network and Sharing Center"), None)])
 }
 
 /// What the network menu's entry `index` does.
@@ -167,19 +168,25 @@ pub fn power_tooltip(era: Era, p: &Power) -> String {
     let percent = p.percent.map(u32::from);
     if era == Era::Win95 {
         return match (p.on_ac, p.charging, percent) {
-            (Some(true), true, Some(n)) => format!("{n}% (charging)"),
-            (Some(true), _, _) => "AC power".to_string(),
-            (_, _, Some(n)) => format!("{n}% remaining"),
-            (_, _, None) => "Battery remaining: unknown".to_string(),
+            (Some(true), true, Some(n)) => tr("{n}% (charging)").replace("{n}", &n.to_string()),
+            (Some(true), _, _) => tr("AC power").to_string(),
+            (_, _, Some(n)) => tr("{n}% remaining").replace("{n}", &n.to_string()),
+            (_, _, None) => tr("Battery remaining: unknown").to_string(),
         };
     }
     match (p.on_ac, p.charging, percent, p.seconds_left) {
-        (Some(true), true, Some(n), _) => format!("{n}% remaining (charging)"),
-        (Some(true), _, _, _) => "On AC power".to_string(),
-        (_, _, Some(n), Some(s)) if s >= 3600 => format!("{}:{:02} hours ({n}%) remaining", s / 3600, s % 3600 / 60),
-        (_, _, Some(n), Some(s)) => format!("{} min ({n}%) remaining", s / 60),
-        (_, _, Some(n), None) => format!("{n}% remaining"),
-        (_, _, None, _) => "Unknown remaining".to_string(),
+        (Some(true), true, Some(n), _) => tr("{n}% remaining (charging)").replace("{n}", &n.to_string()),
+        (Some(true), _, _, _) => tr("On AC power").to_string(),
+        (_, _, Some(n), Some(s)) => {
+            let (line, time) = if s >= 3600 {
+                (tr("{time} hours ({n}%) remaining"), format!("{}:{:02}", s / 3600, s % 3600 / 60))
+            } else {
+                (tr("{time} min ({n}%) remaining"), (s / 60).to_string())
+            };
+            line.replace("{time}", &time).replace("{n}", &n.to_string())
+        }
+        (_, _, Some(n), None) => tr("{n}% remaining").replace("{n}", &n.to_string()),
+        (_, _, None, _) => tr("Unknown remaining").to_string(),
     }
 }
 
@@ -193,27 +200,37 @@ pub fn percent_text(p: &Power) -> Option<String> {
 /// The battery icon's menu: Adjust Power Properties and Open Power Meter (95: Open Battery
 /// Meter). 95's three check items (low battery warning, time or percentage) are left out.
 pub fn power_menu(era: Era, show_keys: bool) -> Menu {
-    let meter = if era == Era::Win95 { "&Open Battery Meter" } else { "&Open Power Meter" };
-    Menu { show_keys, ..Menu::new(vec![MenuEntry::item("&Adjust Power Properties", None), MenuEntry::item(meter, None)]) }
+    let meter = if era == Era::Win95 { tr("&Open Battery Meter") } else { tr("&Open Power Meter") };
+    Menu { show_keys, ..Menu::new(vec![MenuEntry::item(tr("&Adjust Power Properties"), None), MenuEntry::item(meter, None)]) }
 }
 
 /// A link speed as Windows 2000 wrote it ("100.0 Mbps").
 fn speed(bps: u64) -> String {
-    match bps {
-        b if b >= 1_000_000_000 => format!("{:.1} Gbps", b as f64 / 1e9),
-        b if b >= 1_000_000 => format!("{:.1} Mbps", b as f64 / 1e6),
-        b if b >= 1_000 => format!("{:.1} Kbps", b as f64 / 1e3),
-        b => format!("{b} bps"),
-    }
+    let (number, unit) = match bps {
+        b if b >= 1_000_000_000 => (format!("{:.1}", b as f64 / 1e9), tr("Gbps")),
+        b if b >= 1_000_000 => (format!("{:.1}", b as f64 / 1e6), tr("Mbps")),
+        b if b >= 1_000 => (format!("{:.1}", b as f64 / 1e3), tr("Kbps")),
+        b => (b.to_string(), tr("bps")),
+    };
+    let number = match current() {
+        Language::Ru | Language::Pl | Language::Es | Language::PtBr | Language::PtPt | Language::Sv => number.replace('.', ","),
+        _ => number,
+    };
+    format!("{number} {unit}")
 }
 
 /// A count with thousands separators ("12,345"), as Windows wrote counts in English.
 fn grouped(n: u64) -> String {
     let digits = n.to_string();
+    let separator = match current() {
+        Language::Ru | Language::Pl | Language::PtPt | Language::Sv => ' ',
+        Language::Es | Language::PtBr => '.',
+        _ => ',',
+    };
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(separator);
         }
         out.push(c);
     }
@@ -331,6 +348,25 @@ mod tests {
         assert_eq!(grouped(0), "0");
         assert_eq!(grouped(999), "999");
         assert_eq!(grouped(1000), "1,000");
+    }
+
+    #[test]
+    fn spanish_and_portuguese_network_counts_use_local_separators() {
+        for language in [Language::Es, Language::PtBr, Language::PtPt] {
+            crate::language::with_language(language, || {
+                assert_eq!(speed(866_700_000), "866,7 Mbps");
+                let count = if language == Language::PtPt { "1 234 567" } else { "1.234.567" };
+                assert_eq!(grouped(1_234_567), count);
+            });
+        }
+    }
+
+    #[test]
+    fn swedish_network_counts_use_a_decimal_comma_and_spaces() {
+        crate::language::with_language(Language::Sv, || {
+            assert_eq!(speed(866_700_000), "866,7 Mbit/s");
+            assert_eq!(grouped(1_234_567), "1 234 567");
+        });
     }
 
     #[test]

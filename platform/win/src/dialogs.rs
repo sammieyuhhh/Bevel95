@@ -25,13 +25,15 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::SetSuspendState;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, SHTDN_REASON_FLAG_PLANNED};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow, WM_ERASEBKGND,
-    WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    KillTimer, PBT_APMSUSPEND, SW_HIDE, SW_SHOWNA, SetForegroundWindow, SetTimer, ShowWindow, WM_ERASEBKGND, WM_PAINT, WM_TIMER,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::with_app;
@@ -50,12 +52,145 @@ pub struct DialogHost {
     form: SevenFramed<DialogWindow>,
 }
 
-/// Shut Down's dimming: the window over the screen, the picture it shows and, under XP's style,
-/// when its fade began and how many steps it has made.
-type Dim = (HWND, Framebuffer, Option<(Instant, u32)>);
+/// The screen behind a power window (Shut Down's dots in 95, 98 and 2000; XP's gray behind Turn
+/// off computer and Log Off Windows): one full-screen window of the bar's, topmost. Since
+/// 2026-12-18 (a report: a click on XP's gray put the gray above Turn off computer, which vanished
+/// behind it, and the screen took no more clicks until the person signed out) it is a RULE that the
+/// gray can never stand alone:
+/// - its power window is OWNED by it (`kit::open_framed_over`), so Windows keeps the window above
+///   it whatever is clicked, and it never takes the front or the keyboard (`WM_MOUSEACTIVATE`: a
+///   click on it brings its window forward and does nothing else, as XP's modal box did);
+/// - it lives in this value only: taken away (`end_gray`) when its window closes (`closed`,
+///   `close`, `close_power_dialog`), and destroyed in `Drop`, so no path forgets it;
+/// - its watchdog (`WATCH_TIMER`, `watch`) takes it away when its window has been gone or hidden for
+///   `LOST_MS`, and cancels the power window when another program has had the front that long (the
+///   gray would hide what the person turned to): the log says which;
+/// - Esc, Alt+F4 and a WM_CLOSE reaching it cancel the power window; so do a change of the display
+///   and the PC going to sleep.
+struct Gray {
+    hwnd: HWND,
+    /// The picture it shows.
+    shot: Framebuffer,
+    /// Under XP's style: when the fade began and how many steps it has made.
+    fade: Option<(Instant, u32)>,
+    /// The power window it belongs to (null until that opened).
+    window: HWND,
+    /// The power window has had the front at least once.
+    had_front: bool,
+    /// Since when something is wrong (`watch`).
+    lost: Option<Instant>,
+}
+
+impl Drop for Gray {
+    fn drop(&mut self) {
+        if !self.hwnd.is_null() {
+            // SAFETY: our own window (a window already destroyed is refused harmlessly); nothing of
+            // this thread's state is borrowed while a value is dropped (`end_gray`).
+            unsafe { DestroyWindow(self.hwnd) };
+        }
+    }
+}
 
 thread_local! {
-    static DIM: RefCell<Option<Dim>> = const { RefCell::new(None) };
+    static GRAY: RefCell<Option<Gray>> = const { RefCell::new(None) };
+}
+
+/// The watchdog's timer on the gray window, and how long its window may be missing (or another
+/// program in front) before the gray goes.
+const WATCH_TIMER: usize = 2;
+const WATCH_MS: u32 = 200;
+const LOST_MS: u128 = 600;
+
+/// Takes the gray screen away, if one is up, saying `why` in the log when given.
+fn end_gray(why: Option<&str>) {
+    let gray = GRAY.with(|g| g.borrow_mut().take());
+    if let (Some(_), Some(why)) = (&gray, why) {
+        log(&format!("the gray screen behind a power window went: {why}"));
+    }
+    // (dropped here, nothing borrowed: its window is destroyed)
+    drop(gray);
+}
+
+/// Whether a gray screen is up (tests and the watchdog's log).
+#[cfg(test)]
+fn gray_up() -> bool {
+    GRAY.with(|g| g.borrow().as_ref().is_some_and(|g| !g.hwnd.is_null()))
+}
+
+/// What the watchdog decides from what it sees (`watch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Watch {
+    /// All is well (the window shows; the front is ours, or was never ours yet).
+    Fine,
+    /// Something is wrong, not yet for `LOST_MS`.
+    Wait,
+    /// The window has been gone or hidden for `LOST_MS`: the gray goes.
+    Gone,
+    /// Another program (or nothing: a lock screen, Ctrl+Alt+Del) has had the front for `LOST_MS`
+    /// since the power window had it: the power window is cancelled.
+    FrontLost,
+}
+
+/// The watchdog's rule: `shown` the power window exists and shows, `ours` the window in front is
+/// one of this process's, `had_front` the power window has had the front, `lost_ms` how long
+/// something has been wrong (None: it was fine at the last look).
+fn watch_rule(shown: bool, ours: bool, had_front: bool, lost_ms: Option<u128>) -> Watch {
+    let wrong = !shown || (had_front && !ours);
+    match lost_ms {
+        _ if !wrong => Watch::Fine,
+        Some(ms) if ms >= LOST_MS => {
+            if shown {
+                Watch::FrontLost
+            } else {
+                Watch::Gone
+            }
+        }
+        _ => Watch::Wait,
+    }
+}
+
+/// The watchdog's look (every `WATCH_MS`) at the gray window `hwnd`.
+fn watch(hwnd: HWND) {
+    let Some(window) = GRAY.with(|g| g.borrow().as_ref().filter(|g| g.hwnd == hwnd).map(|g| g.window)) else {
+        return;
+    };
+    // SAFETY: plain queries that accept any handle.
+    let (shown, ours, in_front) = unsafe {
+        let shown = !window.is_null() && IsWindow(window) != 0 && IsWindowVisible(window) != 0;
+        let front = GetForegroundWindow();
+        let mut pid = 0;
+        if !front.is_null() {
+            GetWindowThreadProcessId(front, &mut pid);
+        }
+        (shown, pid != 0 && pid == GetCurrentProcessId(), shown && front == window)
+    };
+    let verdict = GRAY.with(|g| {
+        let mut g = g.borrow_mut();
+        let g = g.as_mut().filter(|g| g.hwnd == hwnd)?;
+        // (the power window itself, not any window of Bevel95's: the review of 2026-12-18, 3)
+        g.had_front |= in_front;
+        let lost = g.lost.map(|at| at.elapsed().as_millis());
+        let verdict = watch_rule(shown, ours, g.had_front, lost);
+        match verdict {
+            Watch::Fine => g.lost = None,
+            Watch::Wait => {
+                g.lost.get_or_insert_with(Instant::now);
+            }
+            Watch::Gone | Watch::FrontLost => {}
+        }
+        Some(verdict)
+    });
+    match verdict {
+        Some(Watch::Gone) => {
+            log("the gray screen behind a power window went: its window was gone or hidden (the watchdog)");
+            close();
+        }
+        Some(Watch::FrontLost) => {
+            log("power window: another program had the front; cancelled with its gray screen (the watchdog)");
+            close();
+        }
+        _ => {}
+    }
 }
 
 /// XP's fade behind Turn off computer and Log Off Windows, measured on XP SP3 (2026-12-07): the
@@ -78,10 +213,8 @@ impl Hosted for DialogHost {
         activate(part);
     }
     fn closed(&mut self) {
-        if let Some((dim, ..)) = DIM.with(|d| d.borrow_mut().take()) {
-            // SAFETY: our own window.
-            unsafe { DestroyWindow(dim) };
-        }
+        // The gray goes with its window, in the same place (`Gray`).
+        end_gray(None);
     }
 }
 
@@ -120,9 +253,7 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     // Windows 95, 98 and 2000 dimmed the screen behind Shut Down with black dots; XP turned it gray
     // behind Turn off computer and Log Off Windows.
     let dims = if xp { kind != DialogKind::Run } else { kind == DialogKind::ShutDown };
-    if dims && let Some(dim) = dim_screen(screen, scale, xp) {
-        DIM.with(|d| *d.borrow_mut() = Some(dim));
-    }
+    let gray = if dims { dim_screen(screen, scale, xp) } else { None };
     let history = if kind == DialogKind::Run { history() } else { Vec::new() };
     let seven_run = seven_like && kind == DialogKind::Run;
     let mut dialog = if xp {
@@ -145,7 +276,8 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     // Under the 7 style (only Run comes here then): Windows 7's frame and dialog look.
     let seven = kit::seven_glass();
     let framed = seven.is_some();
-    let opened = kit::open_framed(DialogHost { form: SevenFramed::new(form, seven) }, framed, |w, h| match kind {
+    // The power window opens owned by its gray screen (`Gray`): above it whatever is clicked.
+    let place = move |w: i32, h: i32| match kind {
         // Windows 7's Run: 8 from the screen's left, 4 above the bar (the Reference PC: 8, 512 over
         // the bar's top at 728).
         DialogKind::Run if seven_run => (screen.x + scale.len(8), bar_top - h - scale.len(4)),
@@ -153,25 +285,60 @@ fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
         DialogKind::Run => (screen.x + scale.len(12), bar_top - h - scale.len(12)),
         // Shut Down and Log Off: in the middle of the screen (Toasty Tech's screenshot).
         _ => (screen.x + (screen.w - w) / 2, screen.y + (screen.h - h) / 2),
-    });
-    if opened.is_none()
-        && let Some((dim, ..)) = DIM.with(|d| d.borrow_mut().take())
-    {
-        // SAFETY: our own window.
-        unsafe { DestroyWindow(dim) };
+    };
+    let host = DialogHost { form: SevenFramed::new(form, seven) };
+    open_over_gray(gray, |owner| kit::open_framed_over(host, framed, owner, place));
+}
+
+/// Puts the gray screen `gray` up (when there is one) and opens its power window over it (`open`,
+/// given the gray window as its owner; null without a gray). A window that does not open takes its
+/// gray away at once.
+fn open_over_gray(gray: Option<Gray>, open: impl FnOnce(HWND) -> Option<HWND>) -> Option<HWND> {
+    let owner = gray.as_ref().map_or(null_mut(), |g| g.hwnd);
+    let old = GRAY.with(|g| std::mem::replace(&mut *g.borrow_mut(), gray));
+    drop(old);
+    let opened = open(owner);
+    match opened {
+        Some(window) => GRAY.with(|g| {
+            if let Some(g) = g.borrow_mut().as_mut().filter(|g| g.hwnd == owner) {
+                g.window = window;
+            }
+        }),
+        None => end_gray(Some("its window could not open")),
+    }
+    opened
+}
+
+/// Closes the open dialog (and the dimming), and 7's or Vista's Shut Down Windows with it: another
+/// dialog opening or a change of style never leaves an old Shut Down Windows open whose OK would
+/// still carry out its choice (an outside review of 2026-12-16).
+pub fn close() {
+    kit::close::<DialogHost>();
+    // (already gone with its window; here too, so that no way of closing can leave it)
+    end_gray(None);
+    if kit::hwnd::<crate::seven_shut_down::ShutDownHost>().is_some() {
+        crate::seven_shut_down::close();
     }
 }
 
-/// Closes the open dialog (and the dimming).
-pub fn close() {
-    kit::close::<DialogHost>();
+/// A power dialog keeps its labels and button positions from when it opened.
+/// The Run window is independent and may contain an unfinished command.
+pub fn close_power_dialog() {
+    if kit::with::<DialogHost, _>(|h| h.form.dialog.kind != DialogKind::Run) == Some(true) {
+        kit::close::<DialogHost>();
+    }
+    // (only a power window has a gray screen)
+    end_gray(None);
+    if kit::hwnd::<crate::seven_shut_down::ShutDownHost>().is_some() {
+        crate::seven_shut_down::close();
+    }
 }
 
 /// A copy of the screen with every other pixel (counted in 1× pixels) black, shown over
 /// everything, as Windows dimmed the screen behind Shut Down; under XP's style (`gray`) the copy
 /// fading from its colors to gray (`fade_step`), as XP showed the screen behind Turn off computer
 /// and Log Off Windows.
-fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Option<Dim> {
+fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Option<Gray> {
     let mut shot = capture(screen)?;
     let s = scale;
     let fade = gray.then(|| (Instant::now(), 0));
@@ -184,8 +351,14 @@ fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Opti
             }
         }
     }
+    put_up(screen, shot, fade)
+}
+
+/// The gray window over `screen` showing `shot` (made and shown; not yet anyone's owner), with its
+/// watchdog's timer and, under XP's style (`fade`), the fade's.
+fn put_up(screen: Rect, shot: Framebuffer, fade: Option<(Instant, u32)>) -> Option<Gray> {
     let class = wide(DIM_CLASS);
-    // SAFETY: a registered class; never takes the focus.
+    // SAFETY: a registered class; it never takes the front (`dim_proc`: WM_MOUSEACTIVATE).
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -206,22 +379,29 @@ fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Opti
         log_win32("CreateWindowExW(dim)");
         return None;
     }
-    // SAFETY: our own window.
-    unsafe { ShowWindow(hwnd, SW_SHOWNA) };
-    // SAFETY: our own window; the timer goes with it.
-    if gray && unsafe { SetTimer(hwnd, FADE_TIMER, crate::bar::MOTION_MS, None) } == 0 {
-        log_win32("SetTimer(the gray fade)");
+    let gray = Gray { hwnd, shot, fade, window: null_mut(), had_front: false, lost: None };
+    // SAFETY: our own window; the timers go with it.
+    unsafe {
+        // The watchdog first: without it the gray is not put up at all (dropped: destroyed).
+        if SetTimer(hwnd, WATCH_TIMER, WATCH_MS, None) == 0 {
+            log_win32("SetTimer(the gray screen's watchdog): no gray screen");
+            return None;
+        }
+        ShowWindow(hwnd, SW_SHOWNA);
+        if gray.fade.is_some() && SetTimer(hwnd, FADE_TIMER, crate::bar::MOTION_MS, None) == 0 {
+            log_win32("SetTimer(the gray fade)");
+        }
     }
     // Under the Monitor Lines at once (brief 102).
     crate::monitor_lines::raise();
-    Some((hwnd, shot, fade))
+    Some(gray)
 }
 
 /// The steps of XP's fade that are due on the dimming window `hwnd`; the timer stops after the last.
 fn fade_step(hwnd: HWND) {
-    let (moved, done) = DIM.with(|d| {
-        let mut d = d.borrow_mut();
-        let Some((_, shot, Some((began, made)))) = d.as_mut().filter(|(dim, ..)| *dim == hwnd) else {
+    let (moved, done) = GRAY.with(|g| {
+        let mut g = g.borrow_mut();
+        let Some(Gray { shot, fade: Some((began, made)), .. }) = g.as_mut().filter(|g| g.hwnd == hwnd) else {
             return (false, true);
         };
         let due = began.elapsed().checked_sub(FADE_DELAY).map_or(0, |t| {
@@ -583,19 +763,37 @@ fn browse() {
     });
 }
 
-/// The dimming window: only paints.
+/// The power window the gray window `hwnd` belongs to (null: none known).
+fn window_of(hwnd: HWND) -> HWND {
+    // (`try_with`: a gray dropped as the thread ends is destroyed while its value is going)
+    GRAY.try_with(|g| g.try_borrow().ok().and_then(|g| g.as_ref().filter(|g| g.hwnd == hwnd).map(|g| g.window))).ok().flatten().unwrap_or(null_mut())
+}
+
+/// The power window is cancelled from its gray screen (`why` for the log): as its Cancel, and the
+/// gray goes with it.
+fn cancel_from_gray(why: &str) {
+    log(&format!("power window: cancelled ({why})"));
+    close();
+}
+
+/// The gray window (`Gray`): paints, and never keeps the front: a click on it brings its power
+/// window forward and does nothing else; Esc, Alt+F4 and WM_CLOSE cancel the power window.
 pub unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MA_NOACTIVATEANDEAT, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEACTIVATE,
+        WM_POWERBROADCAST,
+    };
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: paired BeginPaint/EndPaint on our own window.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            DIM.with(|d| {
-                if let Some((dim, shot, _)) = d.borrow().as_ref()
-                    && *dim == hwnd
+            GRAY.with(|g| {
+                if let Some(g) = g.borrow().as_ref()
+                    && g.hwnd == hwnd
                 {
-                    blit(hdc, shot, shot.width);
+                    blit(hdc, &g.shot, g.shot.width);
                 }
             });
             // SAFETY: see above.
@@ -604,6 +802,66 @@ pub unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         }
         WM_TIMER if wparam == FADE_TIMER => {
             fade_step(hwnd);
+            0
+        }
+        WM_TIMER if wparam == WATCH_TIMER => {
+            watch(hwnd);
+            0
+        }
+        // A press on the gray: it never takes the front (and never comes above its window, which it
+        // owns); its power window comes forward with the keyboard, as XP's box stayed in front.
+        WM_MOUSEACTIVATE => {
+            let window = window_of(hwnd);
+            if !window.is_null() {
+                // SAFETY: our own window; a press is the person's input, so Windows lets it.
+                unsafe { SetForegroundWindow(window) };
+            }
+            MA_NOACTIVATEANDEAT as LRESULT
+        }
+        // Should it ever be made active (it is no-activate), the keyboard goes back to its window.
+        WM_ACTIVATE if wparam & 0xFFFF != 0 => {
+            let window = window_of(hwnd);
+            if !window.is_null() {
+                // SAFETY: our own window.
+                unsafe { SetForegroundWindow(window) };
+            }
+            0
+        }
+        WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => {
+            cancel_from_gray("Esc on the gray screen");
+            0
+        }
+        // Alt+F4 on it comes here too, and any program's WM_CLOSE: never the gray alone.
+        WM_CLOSE => {
+            cancel_from_gray("the gray screen was asked to close");
+            0
+        }
+        // The screens changed (a resolution, a screen added or taken away, its size): the gray no
+        // longer fits them; the PC goes to sleep.
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            cancel_from_gray("the display changed");
+            0
+        }
+        WM_POWERBROADCAST if wparam == PBT_APMSUSPEND as usize => {
+            cancel_from_gray("the PC goes to sleep");
+            1
+        }
+        // Destroyed some other way (it never is: `Gray`'s drop does it): its value forgets it.
+        WM_DESTROY => {
+            // (`try_with`, `try_borrow_mut`: destroyed by `Gray`'s drop, also as the thread ends, its
+            // value is already taken or going)
+            let gone = GRAY
+                .try_with(|g| {
+                    let mut g = g.try_borrow_mut().ok()?;
+                    let ours = g.as_ref().is_some_and(|g| g.hwnd == hwnd);
+                    ours.then(|| g.take()).flatten()
+                })
+                .ok()
+                .flatten();
+            if let Some(mut gray) = gone {
+                gray.hwnd = null_mut();
+                log("the gray screen behind a power window was destroyed from outside");
+            }
             0
         }
         // SAFETY: default handling.
@@ -624,6 +882,176 @@ mod tests {
         assert_eq!(in_folder(home, "notes\\a.txt"), home.join("notes\\a.txt"));
         for whole in ["D:\\Tools\\x.exe", "\\\\server\\share", "\\Windows", "C:x.txt", "https://example.com", "shell:startup", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"] {
             assert_eq!(in_folder(home, whole), std::path::PathBuf::from(whole), "{whole}");
+        }
+    }
+
+    /// The watchdog's rule: a window gone or hidden takes the gray away after `LOST_MS`; another
+    /// program in front cancels only once the power window has had the front; all else waits.
+    #[test]
+    fn the_watchdog_takes_the_gray_away_after_a_moment() {
+        assert_eq!(watch_rule(true, true, true, None), Watch::Fine);
+        assert_eq!(watch_rule(true, false, false, Some(5000)), Watch::Fine, "never had the front: a click on the gray brings it");
+        assert_eq!(watch_rule(false, true, true, None), Watch::Wait);
+        assert_eq!(watch_rule(false, true, true, Some(LOST_MS - 1)), Watch::Wait);
+        assert_eq!(watch_rule(false, true, true, Some(LOST_MS)), Watch::Gone);
+        assert_eq!(watch_rule(false, false, false, Some(LOST_MS)), Watch::Gone);
+        assert_eq!(watch_rule(true, false, true, Some(100)), Watch::Wait);
+        assert_eq!(watch_rule(true, false, true, Some(LOST_MS)), Watch::FrontLost);
+        assert_eq!(watch_rule(true, true, true, Some(LOST_MS * 10)), Watch::Fine);
+    }
+
+    mod on_the_host {
+        use std::ptr::{null, null_mut};
+        use std::time::{Duration, Instant};
+
+        use bevel_core::fb::{Framebuffer, Rect};
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDNEXT, GW_OWNER, GetClassNameW,
+            GetWindow, GetWindowThreadProcessId, HWND_TOP, IsWindow, MA_NOACTIVATEANDEAT, MSG, PM_REMOVE, PeekMessageW,
+            PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
+            ShowWindow, WM_CLOSE, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_SYSCOMMAND, SC_CLOSE, WNDCLASSW, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_POPUP,
+        };
+
+        use super::super::*;
+        use crate::util::wide;
+
+        /// Far outside every screen: nothing of the test is seen (as the tooltip's tests).
+        const AWAY: i32 = -30000;
+
+        /// This process's windows of the gray's class, shown or not: none may be left.
+        fn grays_left() -> usize {
+            unsafe extern "system" fn each(hwnd: HWND, count: LPARAM) -> i32 {
+                let mut pid = 0;
+                let mut name = [0u16; 32];
+                // SAFETY: plain queries; `count` is the caller's counter, alive through the walk.
+                unsafe {
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    let n = GetClassNameW(hwnd, name.as_mut_ptr(), 32) as usize;
+                    if pid == GetCurrentProcessId() && String::from_utf16_lossy(&name[..n]) == DIM_CLASS {
+                        *(count as *mut usize) += 1;
+                    }
+                }
+                1
+            }
+            let mut count = 0usize;
+            // SAFETY: the callback only reads, the counter outlives the walk.
+            unsafe { EnumWindows(Some(each), &mut count as *mut usize as LPARAM) };
+            count
+        }
+
+        fn pump(ms: u64) {
+            let end = Instant::now() + Duration::from_millis(ms);
+            let mut msg = MSG::default();
+            while Instant::now() < end {
+                // SAFETY: this thread's own messages.
+                unsafe {
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// The gray (the real window procedure, a blank picture, far away) with a stand-in power
+        /// window opened over it exactly as `open_choosing` opens the real one (`open_over_gray`).
+        fn gray_and_window() -> (HWND, HWND) {
+            let (dim, plain) = (wide(DIM_CLASS), wide("Bevel95TestPowerWindow"));
+            // SAFETY: classes of the test's own (registering twice is refused harmlessly).
+            unsafe {
+                let gray_class = WNDCLASSW { lpfnWndProc: Some(dim_proc), hInstance: GetModuleHandleW(null()), lpszClassName: dim.as_ptr(), ..Default::default() };
+                RegisterClassW(&gray_class);
+                let window_class = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: GetModuleHandleW(null()), lpszClassName: plain.as_ptr(), ..Default::default() };
+                RegisterClassW(&window_class);
+            }
+            let screen = Rect::new(AWAY, AWAY, 200, 150);
+            let gray = put_up(screen, Framebuffer::new(200, 150, 0xFF80_8080), Some((Instant::now(), 0))).expect("the gray");
+            let gray_hwnd = gray.hwnd;
+            let window = open_over_gray(Some(gray), |owner| {
+                // SAFETY: a window of the test's own class, owned as the kit's `ToolOver` owns it.
+                let w = unsafe {
+                    CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, plain.as_ptr(), null(), WS_POPUP, AWAY + 50, AWAY + 40, 100, 60, owner, null_mut(), GetModuleHandleW(null()), null())
+                };
+                // SAFETY: as above.
+                unsafe { ShowWindow(w, SW_SHOWNA) };
+                (!w.is_null()).then_some(w)
+            })
+            .expect("the window");
+            (gray_hwnd, window)
+        }
+
+        /// Every way the gray's window can go, or the gray be asked to go: each ends with no window
+        /// of the gray's class left in this process, and a press on the gray never puts it above its
+        /// window (the report of 2026-12-18; the gray was nobody's owner before and came above).
+        #[test]
+        fn the_gray_never_outlives_its_window() {
+            assert_eq!(grays_left(), 0);
+            // A press on the gray: it never takes the front, and it stays under its window even
+            // when it is put on top (as a press put it before).
+            let (gray, window) = gray_and_window();
+            // SAFETY: plain queries and messages to the test's own windows.
+            unsafe {
+                assert_eq!(GetWindow(window, GW_OWNER), gray, "the power window is owned by its gray");
+                assert_eq!(SendMessageW(gray, WM_MOUSEACTIVATE, window as usize, 0), MA_NOACTIVATEANDEAT as isize);
+                SetWindowPos(gray, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                let mut w = GetWindow(window, GW_HWNDNEXT);
+                let mut below = false;
+                while !w.is_null() {
+                    below |= w == gray;
+                    w = GetWindow(w, GW_HWNDNEXT);
+                }
+                assert!(below, "the gray stays below its window");
+            }
+            pump(300);
+            assert!(gray_up(), "nothing wrong: the gray stays");
+            close();
+            assert_eq!(grays_left(), 0, "closed with its window");
+
+            // The window destroyed behind the kit's back: the watchdog takes the gray away.
+            let (_, window) = gray_and_window();
+            // SAFETY: the test's own window.
+            unsafe { DestroyWindow(window) };
+            pump(LOST_MS as u64 + 600);
+            assert!(!gray_up());
+            assert_eq!(grays_left(), 0, "the window destroyed");
+
+            // The window hidden: the same.
+            let (_, window) = gray_and_window();
+            // SAFETY: the test's own window.
+            unsafe { ShowWindow(window, SW_HIDE) };
+            pump(LOST_MS as u64 + 600);
+            assert_eq!(grays_left(), 0, "the window hidden");
+            // SAFETY: the test's own window (already gone with its owner: refused harmlessly).
+            unsafe { DestroyWindow(window) };
+
+            // WM_CLOSE (any program's), Alt+F4, Esc and a display change reaching the gray: the
+            // power window is cancelled and the gray goes; its window goes with its owner.
+            for (msg, wparam) in [(WM_CLOSE, 0), (WM_SYSCOMMAND, SC_CLOSE as usize), (WM_KEYDOWN, 0x1B), (WM_DISPLAYCHANGE, 32)] {
+                let (gray, window) = gray_and_window();
+                // SAFETY: a message to the test's own window.
+                unsafe { PostMessageW(gray, msg, wparam, 0) };
+                pump(200);
+                assert_eq!(grays_left(), 0, "message {msg:#x}");
+                // SAFETY: a plain query.
+                assert_eq!(unsafe { IsWindow(window) }, 0, "its window went with it ({msg:#x})");
+            }
+
+            // The window that does not open: no gray at all.
+            let gray = put_up(Rect::new(AWAY, AWAY, 50, 50), Framebuffer::new(50, 50, 0), None).expect("the gray");
+            assert!(open_over_gray(Some(gray), |_| None).is_none());
+            assert_eq!(grays_left(), 0, "a window that did not open");
+
+            // About 20 times open and closed: nothing left (the windows and timers go each time).
+            for _ in 0..20 {
+                let _ = gray_and_window();
+                close();
+            }
+            pump(100);
+            assert_eq!(grays_left(), 0, "twenty times");
         }
     }
 

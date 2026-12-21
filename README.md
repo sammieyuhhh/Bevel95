@@ -26,10 +26,11 @@ Bevel95 is an art project for nostalgia / educational purposes only. It is not a
 
 <p align="center">
     <picture>
-      <source media="(min-resolution: 1.9dppx)" srcset="docs/img/bevel95-2x.gif" width="600">
-      <source media="(min-resolution: 1.4dppx)" srcset="docs/img/bevel95-2x.gif" width="800">
-      <source media="(min-resolution: 1.2dppx)" srcset="docs/img/bevel95.gif" width="480">
-      <img src="docs/img/bevel95.gif" width="600" alt="Windows 11 with its own taskbar, then the same desktop turned into the Windows 98 look by Bevel95: the Start menu opened out to Minesweeper, Minesweeper and the Calculator, then the same desktop in the Windows 2000 and Windows 95 looks">
+      <source media="(min-resolution: 1.9dppx)" srcset="docs/img/loop-2x.webp" width="609">
+      <source media="(min-resolution: 1.7dppx)" srcset="docs/img/loop-2x.webp" width="696">
+      <source media="(min-resolution: 1.4dppx)" srcset="docs/img/loop-2x.webp" width="812">
+      <source media="(min-resolution: 1.2dppx)" srcset="docs/img/loop-1x.webp" width="480">
+      <img src="docs/img/loop-1x.webp" width="600" alt="Bevel95 on a Windows 11 desktop. The Windows 95 and 98 Start menus open, a house drawn in Paint reappears on a classic Internet Explorer home page, Windows 2000 opens Explorer, and the XP, Vista and 7 Start menus follow. Program Manager returns to Windows 11.">
     </picture>
 </p>
 
@@ -93,6 +94,12 @@ Everything is under **Bevel95** in the taskbar's right-click menu.
 - **Exiting**: Bevel95 > Exit, or the **Exit Bevel95 - Return to Windows 11** shortcut on your desktop ("Windows 10" on Windows 10).
 - **Updating**: Bevel95 checks for a new version by itself. When there is one, the taskbar's right-click menu shows **Updated version available!** at the top. Download the new installer and run it: it updates your copy and keeps your settings (a portable copy is updated with the new portable zip instead, see below). The check can be switched off in Bevel95 > Settings > General.
 - **Monitor Lines**: Bevel95 > Monitor Lines, at sizes 2x and up.
+
+### Languages
+
+The Start menu, the Start button, the taskbar's menus and the shut down windows can be shown in **English, Russian, Polish, Simplified Chinese, Traditional Chinese, Japanese, Spanish, Portuguese (Brazil), Portuguese (Portugal) and Swedish**. Bevel95 follows your Windows language by itself. To choose another, use the Language list in the welcome window, or Bevel95 > Settings > Theme > Language.
+
+This is a first step: Settings, Help and the programs themselves are still in English. If a word is not the one you remember from your Windows, open an [issue](https://github.com/madkmedia/Bevel95/issues) or edit the [language files](languages) and send a pull request.
 
 ### Files and logging
 

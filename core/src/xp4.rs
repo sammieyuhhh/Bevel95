@@ -39,6 +39,8 @@ use crate::art::{Look, Pic};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::scale::Scale;
 
+pub(crate) mod label;
+
 /// A part that has a master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Master {
@@ -48,6 +50,9 @@ pub enum Master {
     /// The flag and the word on the Start button (the 1x picture is one cut per state; at the size
     /// the flag, the word's shadow and the word are laid at their places).
     StartWord,
+    /// A translated Start button keeps the flag separate from the slanted letters and their shadow.
+    StartFlag,
+    StartLabel { text: &'static str, shadow: bool },
     /// A task button (TaskBand's six states).
     TaskButton,
     TaskFlash,
@@ -349,6 +354,8 @@ fn master_pic(master: Master, state: i32) -> Icon {
         (Master::MenuMoreArrow, _) => (MENU_ARROW, 64),
         (Master::MenuLogoff, _) => (MENU_LOGOFF, 388),
         (Master::StartWord, _) => (WORD, 164),
+        (Master::StartFlag, _) => (FLAG, 100),
+        (Master::StartLabel { text, shadow }, _) => return label::master(text, shadow),
         (Master::MenuShadow, _) => (SHADOW, 391),
         // (not a master: laid by `menu_icon`; its 4x size for completeness)
         (Master::MenuIcon(k) | Master::MenuIconHot(k), _) => return menu_icon(k, 4 * 24),
@@ -477,6 +484,57 @@ fn shrunk_with(master: Master, state: i32, w: i32, h: i32, make: impl FnOnce() -
     p
 }
 
+/// `shrunk` for a part laid with margins (`m`: left, right, top, bottom at 1x, of a part
+/// `one_w` x `one_h` at 1x) at a size between whole numbers: each of the nine pieces of the master
+/// (cut at the margins times its own factor) made on its own to its place in the `w` x `h` picture,
+/// whose margins are `times(scale, m)`. Shrunk whole, the master's edge (the Start menu's frame
+/// column, the orange line under its band) was blended into the picture's middle column and row,
+/// which the laying then stretches across the part: a lilac stripe down the left column and a
+/// second blue under the right column's middle at 1.25, an orange glow over both at 1.5 (2026-12-18,
+/// a report about XP at 1.25). At a whole size the pieces fall on whole pixels and this is the same
+/// as shrinking the whole, so it is used only between them.
+fn sliced(master: Master, state: i32, (w, h): (i32, i32), (one_w, one_h): (i32, i32), m: (i32, i32, i32, i32), scale: Scale) -> Icon {
+    shrunk_with(master, state | 0x100, w, h, || {
+        let full = master_pic(master, state);
+        let (fw, fh) = (full.width, full.height);
+        // The master's own margins (it is a whole multiple of the 1x part: `masters_are_four_times`).
+        let (kx, ky) = (fw / one_w.max(1), fh / one_h.max(1));
+        let xs = [0, m.0 * kx, fw - m.1 * kx, fw];
+        let ys = [0, m.2 * ky, fh - m.3 * ky, fh];
+        let xd = [0, times(scale, m.0), w - times(scale, m.1), w];
+        let yd = [0, times(scale, m.2), h - times(scale, m.3), h];
+        let ordered = |a: &[i32; 4]| a.windows(2).all(|p| p[0] <= p[1]);
+        if !(ordered(&xs) && ordered(&ys) && ordered(&xd) && ordered(&yd)) || kx < 1 || ky < 1 {
+            return resample(&full, w, h);
+        }
+        let mut out = Icon { width: w, height: h, pixels: vec![0; (w * h) as usize] };
+        for j in 0..3 {
+            for i in 0..3 {
+                let (sw, sh, dw, dh) = (xs[i + 1] - xs[i], ys[j + 1] - ys[j], xd[i + 1] - xd[i], yd[j + 1] - yd[j]);
+                if dw <= 0 || dh <= 0 {
+                    continue;
+                }
+                if sw <= 0 || sh <= 0 {
+                    // (a piece the master lacks while the picture has room for it: as before)
+                    return resample(&full, w, h);
+                }
+                let piece = Icon {
+                    width: sw,
+                    height: sh,
+                    pixels: (0..sh).flat_map(|y| (0..sw).map(move |x| (x, y))).map(|(x, y)| full.pixels[((ys[j] + y) * fw + xs[i] + x) as usize]).collect(),
+                };
+                let made = resample(&piece, dw, dh);
+                for y in 0..dh {
+                    for x in 0..dw {
+                        out.pixels[((yd[j] + y) * w + xd[i] + x) as usize] = made.pixels[(y * dw + x) as usize];
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
 /// A 1x length times the size, rounded (the screen pixels a 1x length takes from 0).
 fn times(scale: Scale, v: i32) -> i32 {
     scale.at(v)
@@ -517,7 +575,8 @@ pub fn upscale_on(full: &Framebuffer, under: &Framebuffer, ops: &[Op], scale: Sc
         if op.master == Master::MenuShadow {
             // The whole shadow (over the masters' word too), its 1x share enlarged smoothly.
             let p = shrunk(Master::MenuShadow, 0, times(scale, 391), times(scale, 5));
-            crate::xp::paint_part(&mut big, &p, 1, 0, (0, 0, 0, 0), Rect::new(0, 0, p.width, r.h), false);
+            let margins = (times(scale, op.margins.0), times(scale, op.margins.1), 0, 0);
+            crate::xp::paint_part(&mut big, &p, 1, 0, margins, r, false);
             continue;
         }
         if let Master::MenuIcon(k) = op.master {
@@ -542,10 +601,17 @@ pub fn upscale_on(full: &Framebuffer, under: &Framebuffer, ops: &[Op], scale: Sc
         // The round arrow (no margins, not tiled) is made once at the rectangle it is laid in: 19
         // times the size can be a column more or less than that rectangle at a size between whole
         // numbers, and the stretch then doubled or dropped a column (an outside artist's review,
-        // 2026-12-15). Every other part keeps its master shrunk to its 1x size times the size.
-        let (w, h) = if op.master == Master::TrayChevron { (r.w, r.h) } else { (times(scale, op.pic.width), times(scale, sh)) };
-        let p = shrunk(op.master, op.state, w, h);
+        // 2026-12-15). Size the translated flag and word once at their final places too.
+        let (w, h) = match op.master {
+            Master::TrayChevron | Master::StartFlag | Master::StartLabel { .. } => (r.w, r.h),
+            _ => (times(scale, op.pic.width), times(scale, sh)),
+        };
         let m = op.margins;
+        let p = if !scale.is_whole() && m != (0, 0, 0, 0) && (w, h) == (times(scale, op.pic.width), times(scale, sh)) {
+            sliced(op.master, op.state, (w, h), (op.pic.width, sh), m, scale)
+        } else {
+            shrunk(op.master, op.state, w, h)
+        };
         let margins = (times(scale, m.0), times(scale, m.1), times(scale, m.2), times(scale, m.3));
         crate::xp::paint_part(&mut big, &p, 1, 0, margins, r, op.tile);
     }
@@ -712,7 +778,9 @@ mod tests {
                 let s = Scale::from_quarters(quarters);
                 let big = upscale_on(&fb, &under, &ops, s);
                 let mut want = s.enlarge(&under);
-                let p = shrunk(Master::MenuBand, 0, times(s, 120), times(s, 63));
+                // (between whole sizes the band is made piece by piece: `sliced`)
+                let (w, h) = (times(s, 120), times(s, 63));
+                let p = if s.is_whole() { shrunk(Master::MenuBand, 0, w, h) } else { sliced(Master::MenuBand, 0, (w, h), (120, 63), (59, 60, 62, 0), s) };
                 crate::xp::paint_part(&mut want, &p, 1, 0, (times(s, 59), times(s, 60), times(s, 62), 0), s.rect(at), false);
                 let differ = big.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
                 if differ > 0 {
@@ -721,6 +789,32 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// 2026-12-18 (a report about XP at 1.25): between whole sizes the Start menu's columns keep their
+    /// own middle. The left column's stretched middle column is the master's white, as at 2 (it was a
+    /// lilac mix of the frame at 1.25); the right column's stretched middle rows are one colour per
+    /// column, as at 2 (they were two blues at 1.25, and the orange line's glow at 1.5).
+    #[test]
+    fn the_start_menus_columns_keep_their_middle_between_whole_sizes() {
+        let near = |a: u32, b: u32| (0..4).all(|k| ((a >> (8 * k)) & 255).abs_diff((b >> (8 * k)) & 255) <= 2);
+        for quarters in [5, 6, 7, 9, 10] {
+            let s = Scale::from_quarters(quarters);
+            // The left column: 156 x 4 at 1x, margins 2, 153, 3, 0 (`xp_start`).
+            let (w, h) = (times(s, 156), times(s, 4));
+            let left = sliced(Master::MenuLeft, 0, (w, h), (156, 4), (2, 153, 3, 0), s);
+            let two = shrunk(Master::MenuLeft, 0, 312, 8);
+            let (x, y) = (times(s, 2), h - 1);
+            assert!(near(left.pixels[(y * w + x) as usize], two.pixels[(7 * 312 + 4) as usize]), "{quarters} quarters: the left column's middle {:08X}", left.pixels[(y * w + x) as usize]);
+            // The right column: 180 x 6, margins 172, 7, 3, 1: every middle row the same.
+            let (w, h) = (times(s, 180), times(s, 6));
+            let right = sliced(Master::MenuRight, 0, (w, h), (180, 6), (172, 7, 3, 1), s);
+            let (top, bottom) = (times(s, 3), h - times(s, 1));
+            for x in [10, w / 2, w - times(s, 7) - 1] {
+                let first = right.pixels[(top * w + x) as usize];
+                assert!((top..bottom).all(|y| near(right.pixels[(y * w + x) as usize], first)), "{quarters} quarters: the right column's middle rows differ at {x}");
+            }
+        }
     }
 
     /// An outside artist's review (2026-12-15): the round notification arrow (19 x 20 at 1x, no

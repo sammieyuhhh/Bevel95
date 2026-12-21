@@ -61,6 +61,36 @@ pub fn strip(monitor: Edges, height: i32) -> Edges {
     Edges { left: monitor.left, top: monitor.bottom - height, right: monitor.right, bottom: monitor.bottom }
 }
 
+/// Where the bar's window goes, given the strip Windows `granted` (ABM_QUERYPOS/ABM_SETPOS) on
+/// `monitor` and Windows' own taskbar window `windows_taskbar` (Explorer's, hidden by Bevel95):
+/// the strip, made as wide as the screen again on a side where Windows cut it only for its own
+/// taskbar standing at that side (GitHub issue 76, 2026-12-18). Windows 11 can put its taskbar at the
+/// left or the right edge, and there it cannot hide itself (its Settings: auto-hide "is only
+/// available when the taskbar is at the bottom"; Bevel95's ABM_SETSTATE is refused, measured): its
+/// hidden window keeps its strip reserved, and the bar's bottom strip was granted only beside it,
+/// leaving a hole of desktop in the corner. Only the window is widened, never the reservation (that
+/// stays as Windows granted it), only over a strip that is exactly Windows' own taskbar's (its inner
+/// edge at the cut, its outer edge at the screen's, as tall as the screen), and never when Windows
+/// moved the strip up (another program's bar below it): another program's side bar, a taskbar on
+/// another screen, one at the top or bottom, an auto-hidden one leave the strip as granted.
+pub fn over_side_taskbar(monitor: Edges, granted: Edges, windows_taskbar: Option<Edges>) -> Edges {
+    let Some(t) = windows_taskbar else {
+        return granted;
+    };
+    if granted.bottom != monitor.bottom {
+        return granted;
+    }
+    let full_height = t.top <= monitor.top && t.bottom >= monitor.bottom;
+    let mut out = granted;
+    if full_height && granted.left > monitor.left && t.left <= monitor.left && t.right == granted.left {
+        out.left = monitor.left;
+    }
+    if full_height && granted.right < monitor.right && t.right >= monitor.right && t.left == granted.right {
+        out.right = monitor.right;
+    }
+    out
+}
+
 /// How the bar's window stands under a style and its options (2026-12-10, Windows 3.1): shown and
 /// reserving its strip; shown and reserving nothing (Bevel95's own Auto hide); or not shown and
 /// reserving nothing (3.1 has no taskbar: the whole screen is the work area).
@@ -553,6 +583,54 @@ pub fn clip_region(top: i32, height: i32, width: i32, screen_bottom: i32) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 76, measured on the development PC (2560x1440 at 144 DPI, 2026-12-18): Windows'
+    /// taskbar at the left, 72 wide and as tall as the screen; the XP bar 60 rows at size 2 was granted
+    /// 72,1380..2560,1440 and left a 72x60 hole of desktop in the corner. Each of the four edges, with
+    /// Windows' taskbar reserving and auto-hidden, and two screens.
+    #[test]
+    fn the_bar_spans_the_screen_over_windows_own_taskbar_at_a_side() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        let screen = e(0, 0, 2560, 1440);
+        let whole = e(0, 1380, 2560, 1440);
+        // Left, reserving (the measured case): widened to the screen's left edge.
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(0, 0, 72, 1440))), whole);
+        // Right, reserving.
+        assert_eq!(over_side_taskbar(screen, e(0, 1380, 2488, 1440), Some(e(2488, 0, 2560, 1440))), whole);
+        // Bottom and top: Windows grants the whole width; nothing to do, whatever the taskbar's place.
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(0, 1368, 2560, 1440))), whole, "bottom, reserving");
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(0, 1438, 2560, 1510))), whole, "bottom, auto-hidden");
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(0, 0, 2560, 72))), whole, "top, reserving");
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(0, -70, 2560, 2))), whole, "top, auto-hidden");
+        // Auto-hidden at a side (Windows 10 can): a sliver on the screen; widened only if Windows cut
+        // the strip at exactly its edge.
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(-70, 0, 2, 1440))), whole, "left, auto-hidden, not cut");
+        assert_eq!(over_side_taskbar(screen, e(2, 1380, 2560, 1440), Some(e(-70, 0, 2, 1440))), whole, "left, auto-hidden, cut");
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(2558, 0, 2630, 1440))), whole, "right, auto-hidden");
+        // Another program's bar at the side (Windows' taskbar elsewhere): left as granted.
+        let docked = e(200, 1380, 2560, 1440);
+        assert_eq!(over_side_taskbar(screen, docked, Some(e(0, 1438, 2560, 1510))), docked);
+        assert_eq!(over_side_taskbar(screen, docked, Some(e(0, 0, 72, 1440))), docked, "a dock beside Windows' taskbar");
+        // Another program's bar BELOW the strip: Windows moved it up; left as granted.
+        let raised = e(72, 1340, 2560, 1400);
+        assert_eq!(over_side_taskbar(screen, raised, Some(e(0, 0, 72, 1440))), raised);
+        // No Windows taskbar found: as granted.
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), None), e(72, 1380, 2560, 1440));
+        // A taskbar one pixel off the cut, and one laid out to end at the strip's top: as granted.
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(0, 0, 71, 1440))), e(72, 1380, 2560, 1440));
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(0, 0, 72, 1380))), e(72, 1380, 2560, 1440));
+        // A taskbar not as tall as the screen (not a side taskbar): as granted.
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(0, 0, 72, 700))), e(72, 1380, 2560, 1440));
+        // Two screens, the main one at 0,0 and a second at its left (-1920..0): Windows' main taskbar
+        // on the main screen's left edge is widened over; a taskbar at the second screen's right edge
+        // (touching the main screen) never is, and nothing on the second screen moves the strip.
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(0, 0, 72, 1440))), whole);
+        assert_eq!(over_side_taskbar(screen, whole, Some(e(-72, 0, 0, 1080))), whole);
+        assert_eq!(over_side_taskbar(screen, e(72, 1380, 2560, 1440), Some(e(-72, 0, 0, 1440))), e(72, 1380, 2560, 1440));
+        // A main screen that does not start at 0 (the second at its left is the one at 0).
+        let right = e(1920, 0, 4480, 1440);
+        assert_eq!(over_side_taskbar(right, e(1992, 1380, 4480, 1440), Some(e(1920, 0, 1992, 1440))), e(1920, 1380, 4480, 1440));
+    }
 
     /// An outside review of 2026-12-12, finding 36: a 30-row XP bar on a 1080-row main screen
     /// with a screen below it. Hidden to its 2-row strip, only those 2 rows stay (the 28 below are

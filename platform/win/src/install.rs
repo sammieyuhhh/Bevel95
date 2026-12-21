@@ -1119,7 +1119,25 @@ fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer)
     if was_running { PREPARED_BAR_CLOSED } else { PREPARED }
 }
 
-/// `bevel95.exe --finish-install first|update [--silent] [--bar-was-running]`, run by the installer
+/// The installer's Language page's answer: `--language <code>` (`Language::code`); `Auto` without
+/// one, or with a code Bevel95 does not know (an older or newer installer: the welcome still asks).
+fn language_answer(args: &[String]) -> bevel_core::language::Language {
+    use bevel_core::language::Language;
+    args.iter()
+        .position(|a| a == "--language")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|code| Language::parse(code))
+        .unwrap_or(Language::Auto)
+}
+
+/// A new installed copy's settings.txt (`welcome::installed_file`) with the installer's language in it.
+fn installed_settings(language: bevel_core::language::Language) -> String {
+    let file = bevel_core::welcome::installed_file();
+    if language == bevel_core::language::Language::Auto { file } else { bevel_core::config::with_setting(&file, "language", language.code()) }
+}
+
+/// `bevel95.exe --finish-install first|update [--silent] [--bar-was-running] [--language <code>]`,
+/// run by the installer
 /// with the installed bar once every file is in place: the rest of what Setup's Install and Update
 /// did. No question (since 2026-12-04 the bar's first start shows its welcome, whose OK writes the
 /// person's choices; a new copy gets only the defaults with the welcome's line, `welcome::installed_file`;
@@ -1162,8 +1180,14 @@ pub fn finish_install(args: &[String]) -> u32 {
         // counts a copy as set up only with a settings.txt) sees an installed copy and asks before it
         // changes it, instead of installing over it as on a first run (W9).
         let path = dir.join("settings.txt");
-        match state_file::change_settings(&path, |_| bevel_core::welcome::installed_file()) {
-            Ok(()) => log("setup: no settings.txt yet: the defaults written with the welcome's line; the bar's first start shows its welcome"),
+        // The installer's Language page (2026-12-18): its answer in the new file, only when the person
+        // chose a language there (Automatic leaves the default file's `language = auto`).
+        let language = language_answer(args);
+        match state_file::change_settings(&path, |_| installed_settings(language)) {
+            Ok(()) => log(&format!(
+                "setup: no settings.txt yet: the defaults written with the welcome's line (language {}); the bar's first start shows its welcome",
+                language.code()
+            )),
             Err(e) => {
                 if !state_file::already_logged(&e) {
                     log(&format!("setup: settings.txt could not be written ({e}); the bar's first start shows its welcome all the same"));
@@ -4844,6 +4868,63 @@ mod tests {
         let upper = PathBuf::from(exe.display().to_string().to_uppercase());
         assert!(same_file(&exe, &upper));
         assert!(!same_file(&exe, &exe.with_file_name("surely-not-here.exe")));
+    }
+
+    /// The installer's Language page (2026-12-18): its entries are Bevel95's languages in order,
+    /// Automatic first and chosen, each in its own name (written by numbers in the plain-ASCII
+    /// script), each with its code; the answer goes to --finish-install, which writes it into a new
+    /// copy's settings.txt only, and Automatic (or anything it does not know) leaves `auto`.
+    #[test]
+    fn the_installers_language_page_offers_every_language() {
+        use bevel_core::language::Language;
+        let iss = include_str!("../../../tools/installer/bevel95.iss");
+        assert!(iss.is_ascii(), "the script stays plain ASCII");
+        // A name as the script writes it: plain letters quoted, the others by their numbers.
+        let pascal = |name: &str| {
+            let mut parts: Vec<String> = Vec::new();
+            let mut run = String::new();
+            for ch in name.chars() {
+                if ch.is_ascii() && ch != '\'' {
+                    run.push(ch);
+                } else {
+                    if !run.is_empty() {
+                        parts.push(format!("'{}'", std::mem::take(&mut run)));
+                    }
+                    parts.push(format!("#${:04X}", ch as u32));
+                }
+            }
+            if !run.is_empty() {
+                parts.push(format!("'{run}'"));
+            }
+            parts.join(" + ")
+        };
+        let added: Vec<&str> = iss.lines().filter_map(|l| l.trim().strip_prefix("LanguageBox.Items.Add(")?.strip_suffix(");")).collect();
+        assert_eq!(added.len(), Language::ALL.len());
+        assert_eq!(added[0], "'Automatic (Windows'' language)'");
+        for (i, &language) in Language::ALL.iter().enumerate().skip(1) {
+            assert_eq!(added[i], pascal(language.name()), "{language:?}");
+            assert!(iss.contains(&format!("    {i}: Result := '{}';", language.code())), "{language:?}'s code");
+        }
+        let swedish = bevel_core::language::with_language(Language::Sv, || bevel_core::language::tr("&Language:"));
+        assert!(iss.contains(&format!("    $1D: Result := {};", pascal(swedish))));
+        assert!(iss.contains("LanguageBox.ItemIndex := 0;") && iss.contains("' --language ' + LanguageCode(LanguageBox.ItemIndex)"));
+        // --finish-install's reading of the answer and the file it writes.
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(language_answer(&args("--finish-install first --language es")), Language::Es);
+        assert_eq!(language_answer(&args("--finish-install first --silent --language pt-BR")), Language::PtBr);
+        assert_eq!(language_answer(&args("--finish-install first")), Language::Auto);
+        assert_eq!(language_answer(&args("--finish-install first --language xx")), Language::Auto);
+        assert_eq!(language_answer(&args("--finish-install first --language")), Language::Auto);
+        assert_eq!(installed_settings(Language::Auto), bevel_core::welcome::installed_file());
+        let es = installed_settings(Language::Es);
+        let (settings, warnings) = bevel_core::config::parse(&es);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.language, Language::Es);
+        assert!(bevel_core::welcome::wanted(Some(&es)), "the welcome still shows");
+        // Only the language line differs from the plain new file.
+        let plain = bevel_core::welcome::installed_file();
+        let differ: Vec<_> = es.lines().zip(plain.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(differ, vec![("language = es", "language = auto")]);
     }
 
     /// 0.1.12: the installer's script (tools/installer/bevel95.iss) carries exactly Bevel95's

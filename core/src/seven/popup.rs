@@ -19,9 +19,9 @@
 //! - **Tooltips**: the theme's Tooltip face (881), letters in 575757.
 //!
 //! PROVISIONAL: past 200% every measured length goes on by its last step; the row under the
-//! pointer across the whole entry (no capture shows one); the access keys' underline; a bold entry
-//! drawn in the regular letters (no bold Segoe UI is stored); the menu's shadow (Windows draws it
-//! outside the menu's window) is not drawn; the see-through corners of the list and the tooltip
+//! pointer across the whole entry (no capture shows one); the access keys' underline;
+//! only Explorer has its bold default action; the menu's shadow (Windows draws it outside
+//! the menu's window) is not drawn; the see-through corners of the list and the tooltip
 //! stand over a fixed colour.
 
 use super::Dpi;
@@ -166,12 +166,18 @@ pub(crate) const TEXT_DY: i32 = 0;
 pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
     let g = Geo::of(dpi);
     let font = dpi.letters(false);
+    // The 1x layout is also used above 1. Leave the translated line room for every
+    // Segoe UI sheet, including where the shortcut starts close to it.
+    let translated = crate::language::current() != crate::language::Language::En;
     let widest = menu
         .entries
         .iter()
         .map(|e| {
             let (text, shortcut) = e.parts();
-            let label = font.measure(&split_access_key(text).0);
+            let (name, _) = split_access_key(text);
+            let label = if e.bold && menu.explorer_bold && !menu.vista {
+                crate::text::segoe_bold(dpi.segoe_px()).measure(&name)
+            } else if translated { super::menu::label_width(&name) } else { font.measure(&name) };
             label + shortcut.map_or(0, |s| font.measure(s) + 16)
         })
         .max()
@@ -189,6 +195,26 @@ pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
         })
         .collect();
     MenuLayout { width, height: y + g.border, rects, shortcut_x: 0, frame: g.border, columns: vec![(0, width)], lines: Vec::new(), scroll: None }
+}
+
+/// The 16 x 16 box of an entry's program picture (an entry `r` of a menu at `dpi`): centred in the
+/// gutter, as Windows' themed menus lay an item's bitmap where a check would go. Only Quick Launch's
+/// "»" list under the Vista look has such entries (2026-12-17; PROVISIONAL: no capture of Vista's
+/// chevron list).
+pub fn icon_box(dpi: Dpi, r: Rect) -> Rect {
+    let g = Geo::of(dpi);
+    Rect::new(g.border + (g.gutter - 16) / 2, r.y + (r.h - 16) / 2, 16, 16)
+}
+
+/// The boxes of the program pictures of `menu`'s entries (`icon_box`), by entry.
+pub fn icon_boxes(menu: &Menu, l: &MenuLayout, dpi: Dpi) -> Vec<(usize, Rect)> {
+    menu.entries
+        .iter()
+        .zip(&l.rects)
+        .enumerate()
+        .filter(|(_, (e, _))| e.kind != EntryKind::Separator && e.mark.is_none() && e.glyph.is_none())
+        .map(|(i, (_, r))| (i, icon_box(dpi, *r)))
+        .collect()
 }
 
 /// Paints a popup menu (`fb` as `layout` makes it).
@@ -246,6 +272,10 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             };
             at_size(fb, pic, off, g.border + (g.gutter - pic.w) / 2, r.y + (r.h - pic.h) / 2);
         }
+        if let (Some(icon), None, None) = (&e.icon, e.mark, e.glyph) {
+            let b = icon_box(dpi, *r);
+            fb.draw_icon(icon, b.x + (b.w - icon.width) / 2, b.y + (b.h - icon.height) / 2);
+        }
         // (Vista's unavailable entries in 808080, Menu part 8's; its shortcut texts nearer the
         // right edge: the window menu's "Alt+F4")
         let color = match (e.disabled, menu.vista) {
@@ -254,6 +284,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             _ => TEXT,
         };
         let (text, shortcut) = e.parts();
+        let font = if e.bold && menu.explorer_bold && !menu.vista { crate::text::segoe_bold(dpi.segoe_px()) } else { font };
         let y = text_top(font, r.y, r.h, TEXT_DY);
         draw_label(fb, font, g.text_x, y, text, color, menu.show_keys);
         if let Some(s) = shortcut {
@@ -366,11 +397,26 @@ fn vista_list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout) {
 
 // ---- tooltips ----
 
+/// A network tooltip lists the speed and packet counts on separate lines. Keep the
+/// original single line in English, and use the same rows in both painting paths.
+fn tip_lines(text: &str) -> impl Iterator<Item = &str> {
+    let count = if crate::language::current() == crate::language::Language::En { 1 } else { usize::MAX };
+    text.splitn(count, '\n').map(|s| s.trim_end_matches('\r'))
+}
+
+pub(crate) fn tip_rows<'a>(font: &Font, text: &'a str, h: i32) -> impl Iterator<Item = (i32, &'a str)> {
+    let pitch = font.height;
+    let single = h - (tip_lines(text).count() as i32 - 1) * pitch;
+    let top = text_top(font, 0, single, 0);
+    tip_lines(text).enumerate().map(move |(i, line)| (top + pitch * i as i32, line))
+}
+
 /// A tooltip's size for `text` at `dpi` (measured at 100%: the letters' width and 12, 21 high;
 /// other scales the letters' size and these times the scale, PROVISIONAL).
 pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
     let font = dpi.letters(false);
-    (font.measure(text) + 12, 21)
+    let width = tip_lines(text).map(|s| font.measure(s)).max().unwrap_or(0);
+    (width + 12, 21 + (tip_lines(text).count() as i32 - 1) * font.height)
 }
 
 /// The bar's own tooltips (Start, a pinned program, Show desktop, the hidden icons' arrow) are a
@@ -386,7 +432,7 @@ pub fn bar_tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
 /// Vista's tooltip's size for `text` at 100% (2026-12-09; Quick Launch's "Show desktop" on the
 /// Reference PC): the letters' width and 13, 20 high.
 pub fn tooltip_size_vista(text: &str) -> (i32, i32) {
-    (Dpi::P100.letters(false).measure(text) + 13, 20)
+    bar_tooltip_size(Dpi::P100, text)
 }
 
 /// Paints Vista's tooltip for `text` at 100% (`tooltip_size_vista`): its own picture (771), the
@@ -401,7 +447,9 @@ pub fn tooltip_paint_vista(fb: &mut Framebuffer, text: &str, behind: u32) {
         }
     }
     nine(fb, VISTA_TIP, 0, Rect::new(0, 0, w, h), (4, 4, 4, 4));
-    font.draw(fb, 6, text_top(font, 0, h, 0), text, TIP_TEXT);
+    for (y, line) in tip_rows(font, text, h) {
+        font.draw(fb, 6, y, line, TIP_TEXT);
+    }
 }
 
 pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
@@ -414,7 +462,9 @@ pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
         }
     }
     nine(fb, TIP, 0, Rect::new(0, 0, w, h), (4, 4, 4, 4));
-    font.draw(fb, 6, text_top(font, 0, h, 0), text, TIP_TEXT);
+    for (y, line) in tip_rows(font, text, h) {
+        font.draw(fb, 6, y, line, TIP_TEXT);
+    }
 }
 
 #[cfg(test)]

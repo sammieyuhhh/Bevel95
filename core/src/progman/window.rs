@@ -155,7 +155,7 @@ impl ProgmanWindow {
         }
         let c = l.client;
         if let Some(k) = self.desk.icons.iter().position(|&i| i == g) {
-            let (x, y) = crate::win31::desktop::picture_at(k, c.w, c.h);
+            let (x, y) = self.desk.icon_positions()(k, c.w, c.h);
             return (c.x + x, c.y + y);
         }
         let r = super::group_frame(self.desk.all[g].rect, false, false).system_box;
@@ -233,11 +233,7 @@ impl ProgmanWindow {
 
     /// The title whose access key is `ch`.
     fn title_for(&self, ch: char) -> Option<usize> {
-        let ch = ch.to_ascii_lowercase();
-        menus::TITLES.iter().position(|t| {
-            let (text, key) = crate::text::split_access_key(t);
-            key.and_then(|k| text.chars().nth(k)).is_some_and(|c| c.to_ascii_lowercase() == ch)
-        })
+        menus::titles().iter().position(|title| crate::text::matches_access_key(title, ch))
     }
 
     /// Moves the active group's choice by `dx` columns and `dy` rows, scrolling it into view.
@@ -422,7 +418,9 @@ impl Form for ProgmanWindow {
                 Key::Right => self.chosen = Some((t + 1) % n),
                 Key::Enter | Key::Down | Key::Up => return Some(vec![Effect::Activate(Part::Menu(t))]),
                 Key::Escape => self.leave_bar(),
-                Key::Modifier => {}
+                // Keep the bar selected for the following typed character. Its virtual
+                // key alone does not tell us which letter the keyboard layout produced.
+                Key::Modifier | Key::Other(0x30..=0x5A | 0xBA..=0xE2) => {}
                 _ => self.leave_bar(),
             }
             return Some(Vec::new());

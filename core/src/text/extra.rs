@@ -21,6 +21,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use super::{Font, Glyph};
+use crate::language::Language;
+
+#[cfg(any(test, feature = "builtin-art"))]
+pub mod fixtures;
+#[cfg(any(test, feature = "builtin-art"))]
+pub use fixtures::with_metrics;
 
 /// How the look draws its letters, and so how a fetched glyph must come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,6 +42,9 @@ pub enum Smoothing {
 /// What a fetched glyph must fit: the look's font it stands beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Want<'a> {
+    /// Which interface language to prefer for Han forms. The request and cache key must agree
+    /// even if the setting changes while a glyph is being drawn.
+    pub language: Language,
     /// The look's face ("MS Sans Serif", "Tahoma", "Segoe UI", "Trebuchet MS", "Verdana", ...): the
     /// Windows side picks its list of fonts by it.
     pub face: &'a str,
@@ -388,11 +397,13 @@ impl Font {
 
     fn want(&self) -> Want<'_> {
         Want {
+            language: crate::language::current(),
             face: &self.name,
             em: self.fallback_em(),
             height: self.height,
             ascent: self.ascent,
-            bold: self.bold,
+            // System is a single weight, bold by design, without a separate bold sheet.
+            bold: self.bold || self.name == "System",
             smoothing: if self.is_smooth() { Smoothing::ClearType } else { Smoothing::None },
         }
     }
@@ -407,7 +418,7 @@ impl Font {
         let want = self.want();
         let face = {
             let mut h = std::hash::DefaultHasher::new();
-            (want.face, want.em, want.height, want.ascent, want.bold, want.smoothing, !self.gray.is_empty()).hash(&mut h);
+            (want.language, want.face, want.em, want.height, want.ascent, want.bold, want.smoothing, !self.gray.is_empty()).hash(&mut h);
             h.finish()
         };
         let key = (face, ch);
@@ -603,6 +614,31 @@ mod tests {
             assert_eq!(r.glyph('中').ink_w, 11);
             assert_eq!(b.glyph('中').ink_w, 12);
         });
+    }
+
+    #[test]
+    fn a_language_switch_can_change_the_same_han_glyph() {
+        let src = boxes();
+        with_source(src.clone(), || {
+            for lang in [Language::ZhCn, Language::Ja, Language::ZhTw, Language::ZhCn] {
+                crate::language::with_language(lang, || assert_eq!(sans().glyph('直').ch, '直'));
+            }
+            assert_eq!(src.asked.load(Ordering::SeqCst), 3);
+        });
+    }
+
+    #[test]
+    fn the_extra_letters_keep_the_sheets_size_and_weight() {
+        use super::super::{segoe, segoe_bold, segoe_caption, tahoma_cleartype};
+        for px in (12..=48).step_by(3) {
+            assert_eq!(segoe_bold(px).want().em, px);
+            assert!(segoe_bold(px).want().bold);
+            assert_eq!(segoe(px, true).want().em, px);
+        }
+        assert_eq!(segoe_caption().want().em, 12);
+        assert_eq!(tahoma_cleartype(true).want().em, 11);
+        assert!(tahoma_cleartype(true).want().bold);
+        assert!(crate::win31::system().want().bold);
     }
 
     #[test]

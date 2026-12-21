@@ -1,7 +1,8 @@
 //! The Windows key and Ctrl+Esc open our Start menu instead of Windows' own, while our bar
 //! is showing. Combinations (Win+R, ...) keep working. Win+E opens Bevel95's own Windows Explorer
 //! on My Computer in the looks that have Bevel95's folder windows, unless `win_e = windows`
-//! (`decide_e`, 2026-12-09); Shift+Win+E is always Windows' own.
+//! (`decide_e`, 2026-12-09); Shift+Win+E is always Windows' own. Win+1 ... Win+0 act on the bar's
+//! slots, buttons or Quick Launch icons in every look (`bevel_core::win_number`, GitHub issue 78).
 //!
 //! A low-level keyboard hook watches the keys. When the Windows key is pressed and released
 //! with nothing in between, the release is held back; the hook's thread then sends an
@@ -18,7 +19,7 @@
 //! long (reading a big Programs folder's icons).
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -61,6 +62,16 @@ static E_TAKEN: AtomicBool = AtomicBool::new(false);
 /// release arriving meanwhile is held back and sent after the mask (`WM_RELEASE_WIN`).
 static MASK_PENDING: AtomicBool = AtomicBool::new(false);
 const VK_E: u16 = 0x45;
+
+/// Posted to the bar: Windows key + a number was taken (GitHub issue 78, 2026-12-19): wParam
+/// `bevel_core::win_number::pack` (the slot and the keys held). The hook only posts it; the bar acts.
+/// Registered by name.
+pub static WM_WIN_NUMBER: crate::util::Private = crate::util::Private::new("Bevel95.Bar.WinNumber");
+/// Which Win+number presses are Bevel95's in the look shown (`win_number::Taken`'s code; `set_numbers`,
+/// by the bar on every tick).
+static NUMBERS: AtomicU8 = AtomicU8::new(0);
+/// The number keys whose press was taken and whose release has not come yet (bit n: the key n).
+static NUMBERS_TAKEN: AtomicU32 = AtomicU32::new(0);
 
 /// An unassigned virtual key, sent so the lone Windows key press is not lone any more.
 const MASK_KEY: u16 = 0xE8;
@@ -137,6 +148,16 @@ pub fn set_active(active: bool) {
     WIN_DOWN.store(false, Ordering::SeqCst);
     E_TAKEN.store(false, Ordering::SeqCst);
     MASK_PENDING.store(false, Ordering::SeqCst);
+    // (While the bar does not show the hook passes everything: a taken number's release then reaches
+    // the window in front without its press, which is harmless; its mark must not swallow the next
+    // fresh press.)
+    NUMBERS_TAKEN.store(0, Ordering::SeqCst);
+}
+
+/// Which Windows key + number presses are Bevel95's now (`win_number::numbers_for` the look): the bar
+/// says so on every tick. (While the bar does not show, `ACTIVE` passes them all.)
+pub fn set_numbers(taken: bevel_core::win_number::Taken) {
+    NUMBERS.store(taken.code(), Ordering::Relaxed);
 }
 
 /// Whether a Windows key pressed while the bar showed is REALLY held now (`real`: GetAsyncKeyState of
@@ -321,6 +342,53 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     bevel_winkit::log::counted(&STALE, "Win+E: a taken E's release was never seen; the next E goes on as typed");
                 }
                 EDecision::Pass => {}
+            }
+        }
+        // Windows key + a number (GitHub issue 78): the 7 and Vista looks' own, under the rule of
+        // `win_number::decide`; the bar acts on the slot (`bar::win_number`).
+        if let Some(slot) = bevel_core::win_number::slot_of_key(k.vkCode) {
+            use bevel_core::win_number::{Decision, Mods, Press, Taken, decide, pack};
+            // SAFETY: plain queries (the state from before this key event).
+            let held = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+            let up = matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP);
+            let bit = 1u32 << (k.vkCode - 0x30);
+            let mods = Mods::of(held(VK_SHIFT), held(VK_CONTROL), held(VK_MENU));
+            let press = Press {
+                active: ACTIVE.load(Ordering::Relaxed),
+                numbers: Taken::from_code(NUMBERS.load(Ordering::Relaxed)),
+                plain: mods == Mods::Plain,
+                injected: k.flags & LLKHF_INJECTED != 0,
+                up,
+                win: win_held_now(held),
+                was_down: held(k.vkCode as u16),
+                taken: NUMBERS_TAKEN.load(Ordering::Relaxed) & bit != 0,
+            };
+            match decide(press) {
+                Decision::Take => {
+                    NUMBERS_TAKEN.fetch_or(bit, Ordering::Relaxed);
+                    // As Win+E: the Windows key's release then goes on after the mask key, so neither
+                    // Start menu opens (held back if it comes before the mask is sent).
+                    OTHER_KEY.store(true, Ordering::Relaxed);
+                    MASK_PENDING.store(true, Ordering::Relaxed);
+                    // SAFETY: a message to this thread's own queue, and one to our own bar window.
+                    unsafe {
+                        PostThreadMessageW(GetCurrentThreadId(), WM_MASK, 0, 0);
+                        PostMessageW(BAR.load(Ordering::SeqCst) as HWND, WM_WIN_NUMBER.id(), pack(slot, mods), 0);
+                    }
+                    return 1;
+                }
+                Decision::Swallow => {
+                    if up {
+                        NUMBERS_TAKEN.fetch_and(!bit, Ordering::Relaxed);
+                    }
+                    return 1;
+                }
+                Decision::Stale => {
+                    NUMBERS_TAKEN.fetch_and(!bit, Ordering::Relaxed);
+                    static STALE_NUMBER: AtomicU32 = AtomicU32::new(0);
+                    bevel_winkit::log::counted(&STALE_NUMBER, "Win+number: a taken number's release was never seen; the next one goes on as typed");
+                }
+                Decision::Pass => {}
             }
         }
         if k.flags & LLKHF_INJECTED == 0 {

@@ -30,7 +30,7 @@ use crate::fb::{Framebuffer, Rect};
 const PULSE_MS: u64 = 1000;
 
 /// The milliseconds a part of `aero_controls`' table (its name) takes from state `from` to `to`.
-/// Parts without durations (the tabs, the group box, the scroll bar, the caption's X) change at once.
+/// Parts without durations (the tabs, the group box, the scroll bar) change at once.
 pub fn duration(part: &str, from: i32, to: i32) -> u32 {
     let table = match part {
         "push button" => PUSH_BUTTON,
@@ -71,6 +71,7 @@ pub struct Motion {
     now: u64,
     scene: u64,
     shown: Vec<Shown>,
+    caption: Option<Caption>,
     busy: bool,
     pulse: bool,
     /// Where the default button pulsed in the last paint.
@@ -115,9 +116,63 @@ pub fn with_motion<R>(m: &mut Motion, now: u64, scene: u64, pulse: bool, f: impl
     out
 }
 
+/// The caption is three superimposed parts (glow, face, glyph). All three must use
+/// the same point on the curve, including when the pointer reverses mid-transition.
+#[derive(Clone, Copy, Debug)]
+struct Caption {
+    state: i32,
+    face: i32,
+    start: u64,
+    from: u32,
+    last: u32,
+    ms: u32,
+}
+
+impl Caption {
+    fn at(&mut self, state: i32, now: u64) -> Option<(i32, u32)> {
+        if state != self.state {
+            self.ms = duration("caption close", self.state, state);
+            self.from = self.last;
+            self.start = now;
+            self.state = state;
+            if state != 0 {
+                self.face = state;
+            }
+        }
+        let gone = now.saturating_sub(self.start);
+        let end = if self.state == 0 { 0 } else { 256 };
+        if gone >= u64::from(self.ms) {
+            self.last = end;
+            self.ms = 0;
+            return None;
+        }
+        let t = (gone * 256 / u64::from(self.ms)) as u32;
+        self.last = (self.from * (256 - t) + end * t + 128) >> 8;
+        Some((self.face, self.last))
+    }
+}
+
+pub(crate) fn caption(state: i32) -> Option<(i32, u32)> {
+    MOTION.with_borrow_mut(|m| {
+        let m = m.as_mut()?;
+        let c = m.caption.get_or_insert(Caption {
+            state, face: state, start: m.now, from: 0, last: if state == 0 { 0 } else { 256 }, ms: 0,
+        });
+        let value = c.at(state, m.now);
+        m.busy |= value.is_some();
+        value
+    })
+}
+
 /// Whether control `part` of the window being painted is fading now (its last paint).
 pub fn is_fading(part: &str) -> bool {
-    MOTION.with_borrow(|m| m.as_ref().is_some_and(|m| m.shown.iter().any(|s| s.part == part && s.from.is_some())))
+    MOTION.with_borrow(|m| m.as_ref().is_some_and(|m| {
+        if part == "caption close" {
+            m.caption.is_some_and(|c| c.ms > 0)
+        } else {
+            m.shown.iter().any(|s| s.part == part && s.from.is_some())
+        }
+    }))
 }
 
 fn grab(fb: &Framebuffer, r: Rect) -> Vec<u32> {
@@ -131,7 +186,7 @@ fn put(fb: &mut Framebuffer, r: Rect, px: &[u32]) {
 }
 
 /// `a` to `b` by `t` (0 to 256), each channel, alpha too.
-fn mix(a: u32, b: u32, t: u32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: u32) -> u32 {
     (0..4).fold(0, |out, k| {
         let (ca, cb) = ((a >> (8 * k)) & 255, (b >> (8 * k)) & 255);
         out | ((ca * (256 - t) + cb * t + 128) >> 8) << (8 * k)
@@ -227,6 +282,23 @@ mod tests {
         assert_eq!(duration("drop-down list", 1, 0), 635);
         assert_eq!(duration("tab", 0, 1), 0);
         assert_eq!(duration("push button", 9, 1), 0);
+    }
+
+    #[test]
+    fn caption_reversals_use_the_last_visible_share_and_press_is_immediate() {
+        let mut m = Motion::default();
+        let mut sample = |at, state| with_motion(&mut m, at, 0, true, || caption(state));
+        assert_eq!(sample(0, 0), None);
+        assert_eq!(sample(1, 1), Some((1, 0)));
+        assert_eq!(sample(51, 1), Some((1, 128)));
+        assert_eq!(sample(52, 0), Some((1, 128)));
+        let dimmer = sample(95, 0).unwrap();
+        assert!(dimmer.1 > 0 && dimmer.1 < 128);
+        assert_eq!(sample(96, 1), Some(dimmer));
+        assert_eq!(sample(110, 2), None);
+        assert_eq!(sample(115, 0), Some((2, 256)));
+        assert_eq!(sample(290, 0), None);
+        assert!(!m.busy());
     }
 
     #[test]

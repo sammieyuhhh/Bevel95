@@ -296,7 +296,8 @@ pub fn progman_window() -> Option<windows_sys::Win32::Foundation::HWND> {
 /// `session::should_start_progman` says so, and the look at the style begins (`check`).
 pub fn style_came_up(ours: bool) {
     use std::sync::atomic::Ordering;
-    let present = progman_window().is_some();
+    let running = progman_window();
+    let present = running.is_some();
     let start = bevel_core::win31::session::should_start_progman(true, ours, PROGMAN_STARTED.load(Ordering::SeqCst), present);
     if !ours {
         return;
@@ -307,8 +308,10 @@ pub fn style_came_up(ours: bool) {
     }
     // A Program Manager kept from before (this bar started again while it stayed open) asks for
     // the Notification Area list only when it starts or its look changes: it is taken as asking.
-    if present {
+    if let Some(window) = running {
         crate::notify_group::adopt_running();
+        // The choice in settings.txt may have changed while this bar was away.
+        bevel_winkit::kit::tell_program_look_changed(window);
     }
     if !start {
         return;

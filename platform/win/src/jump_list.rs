@@ -451,17 +451,15 @@ fn off_bar(name: &'static str, job: impl FnOnce() + Send + 'static) {
 /// window): saved for a moment as a file Windows opens, on a thread of its own.
 fn launch_link(bytes: Vec<u8>) {
     off_bar("jump list task", move || {
-        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let file = std::env::temp_dir().join(format!("bevel95-jump-{}-{:?}.lnk", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         if std::fs::write(&file, &bytes).is_err() {
             crate::log::log("jump list: a task's shortcut could not be saved to start it");
             return;
         }
-        let (verb, path) = (wide("open"), wide(&file.to_string_lossy()));
-        let mut info = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, lpVerb: verb.as_ptr(), lpFile: path.as_ptr(), nShow: SW_SHOWNORMAL, ..Default::default() };
-        // SAFETY: a correctly sized structure whose strings live through the call.
-        let done = unsafe { ShellExecuteExW(&mut info) != 0 };
+        // The one way every start goes: the task's own "Start in", else its program's folder (never
+        // the temporary folder the shortcut is saved in for the moment).
+        let path = file.to_string_lossy().into_owned();
+        let done = bevel_winkit::open::open(&bevel_winkit::open::Open { wait: true, quiet: false, ..bevel_winkit::open::Open::new(&path) }).is_ok();
         let _ = std::fs::remove_file(&file);
         if !done {
             crate::log::log("jump list: Windows did not start a task");
@@ -978,9 +976,10 @@ fn choose(i: usize) {
             (None, false, Some(file)) => {
                 let (file, item) = (file.clone(), places[k].parsing.clone());
                 off_bar("jump list item", move || {
-                    let (verb, file, args) = (wide("open"), wide(&file), wide(&format!("\"{item}\"")));
-                    // SAFETY: valid null-terminated strings. The item's path is never logged.
-                    if unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), 1) } as usize <= 32 {
+                    // The program in its own folder (the one way every start goes). The item's path
+                    // is never logged.
+                    let args = format!("\"{item}\"");
+                    if bevel_winkit::open::open(&bevel_winkit::open::Open { args: Some(&args), wait: true, ..bevel_winkit::open::Open::new(&file) }).is_err() {
                         crate::log::log("jump list: Windows did not open a recorded item");
                     }
                 });

@@ -113,17 +113,41 @@ pub(super) const SYSTEM_CELL: u16 = 16;
 /// Its baseline, rows below the cell's top.
 const SYSTEM_ASCENT: u16 = 13;
 
+/// Bytes of the missing Polish and Russian letters in the Central European and Russian System
+/// files. Ó and ó are already in VGASYS.FON. Each file has the same 16-row cell and baseline.
+fn additions() -> impl Iterator<Item = (&'static str, u8, char)> {
+    let polish = [0xA5, 0xC6, 0xCA, 0xA3, 0xD1, 0x8C, 0x8F, 0xAF, 0xB9, 0xE6, 0xEA, 0xB3, 0xF1, 0x9C, 0x9F, 0xBF];
+    let russian = [0xA8, 0xB8].into_iter().chain(0xC0..=0xFF);
+    polish.into_iter().zip("ĄĆĘŁŃŚŹŻąćęłńśźż".chars()).map(|(b, c)| ("vgasyse.fon", b, c))
+        .chain(russian.zip(['Ё', 'ё'].into_iter().chain('А'..='я')).map(|(b, c)| ("vgasysr.fon", b, c)))
+}
+
+pub(super) fn system_charset() -> Vec<char> {
+    fixedsys_charset().into_iter().chain(additions().map(|(_, _, ch)| ch)).collect()
+}
+
 /// The System font, Windows 3.1's own (2026-12-10): the one font of VGASYS.FON, 16 pixels high,
 /// its letters of different widths and bold by their own drawing (the file's weight is 700; GDI
 /// makes nothing up). Windows 11's vgasys.fon is the 3.1 Reference PC's VGASYS.FON byte for byte
 /// (`system_is_windows_31s_own`). Code page 1252's bytes 0x20..=0xFF as Fixedsys's.
-pub(super) fn system_1252() -> Result<Cell1252, String> {
-    let path = windows_font_file("vgasys.fon").ok_or("Windows' folder was not found")?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("vgasys.fon: {e}"))?;
-    system_from(&bytes)
+pub(super) fn system() -> Result<Cell1252, String> {
+    let read = |name: &str| {
+        let path = windows_font_file(name).ok_or("Windows' folder was not found")?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+        system_from(&bytes)
+    };
+    let mut cell = read("vgasys.fon")?;
+    for name in ["vgasyse.fon", "vgasysr.fon"] {
+        let more = read(name)?;
+        for (_, byte, ch) in additions().filter(|&(file, _, _)| file == name) {
+            let source = &more.glyphs[usize::from(byte - 0x20)];
+            cell.glyphs.push(Glyph { ch, ..source.clone() });
+        }
+    }
+    Ok(cell)
 }
 
-/// `system_1252` from a VGASYS.FON's bytes (also Windows 3.1's own file in the tests).
+/// The System letters in byte order (also Windows 3.1's own file in the tests).
 pub(super) fn system_from(bytes: &[u8]) -> Result<Cell1252, String> {
     let fnt = fonts(bytes)?.into_iter().find(|f| f.height == SYSTEM_CELL).ok_or("vgasys.fon holds no 16-pixel font")?;
     if fnt.ascent != SYSTEM_ASCENT || fnt.first > 0x20 || fnt.last != 0xFF {

@@ -11,6 +11,7 @@
 //! its way between the two programs (`encode`, `decode`).
 
 use crate::fb::{Icon, Rect};
+use crate::language::tr;
 
 use super::state::{self, SavedGroup};
 use super::{Desk, Item};
@@ -96,7 +97,7 @@ pub fn label(tip: &str, program: &str) -> String {
         Some(dot) if file[dot..].eq_ignore_ascii_case(".exe") => &file[..dot],
         _ => file,
     };
-    if name.is_empty() { "Notification icon".to_string() } else { name.to_string() }
+    if name.is_empty() { tr("Notification icon").to_string() } else { name.to_string() }
 }
 
 /// An icon's picture as an item's: brought to 32 x 32 (a 16 x 16 one doubled pixel for pixel, any

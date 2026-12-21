@@ -256,6 +256,7 @@ pub fn open(trial: bool) {
             start_with_windows: crate::autostart::is_on(),
             update_check: crate::update_check::enabled(),
             pointers: bevel_core::properties::PointerChoice::new(crate::pointers::setting(), crate::pointers::facts()),
+            language: settings.language,
         };
         let pointers = crate::pointers::setting();
         // A size the row does not list shows none chosen and is kept unless another is clicked.
@@ -279,13 +280,18 @@ pub fn open(trial: bool) {
         let mut answers = Answers { era: if style.is_later() { welcome::START_ERA } else { era }, style, desktop, ..Answers::default() };
         // The pointers box shows what holds on this PC (Windows' pointer settings, read only).
         answers.pointers.facts = crate::pointers::facts();
+        // The Language list shows what the held settings say (`auto` for a new copy).
+        if let Some(text) = held_text().clone() {
+            answers.language = config::parse(&text).0.language;
+        }
         (Welcome::new(answers, scale).with_sizes(listed), None)
     };
     // The line about the desktop's exit shortcut (2026-12-06): only when this copy's exit shortcut
     // is on the desktop now, for the installed copy as for a portable one (the review of
     // 2026-12-06, finding 10); the window is laid out for the lines it shows either way.
     let exit_shortcut = std::env::current_exe().is_ok_and(|exe| crate::install::exit_link_on_desktop(&exe));
-    let welcome = welcome.with_exit_shortcut(exit_shortcut);
+    // The Language row's words while Automatic is chosen: what `auto` means on this PC.
+    let welcome = welcome.with_exit_shortcut(exit_shortcut).with_windows_language(bevel_winkit::look::windows_language());
     let Some(form) = with_app(|app| WelcomeWindow::new(welcome, &app.fonts().regular.clone())) else {
         return;
     };
@@ -368,12 +374,13 @@ fn finish(ok: bool) {
     }
     match write_held(&path, &answers) {
         Ok(_) => log(&format!(
-            "welcome: OK; settings.txt written (look {}, style {}, desktop {}, Windows key {}, update check {})",
+            "welcome: OK; settings.txt written (look {}, style {}, desktop {}, Windows key {}, update check {}, language {})",
             answers.era.setting(),
             answers.style.setting(),
             if answers.desktop { "yes" } else { "no" },
             answers.windows_key.setting(),
-            if answers.update_check { "yes" } else { "no" }
+            if answers.update_check { "yes" } else { "no" },
+            answers.language.code()
         )),
         Err(e) => {
             // The hold and the window stay; OK tries again (W3). A bar that ends meanwhile has
@@ -394,6 +401,10 @@ fn finish(ok: bool) {
         }
     }
     kit::close::<WelcomeHost>();
+    // The language chosen goes to the bar once settings.txt holds it (a write that failed shows
+    // nothing new: the review of 2026-12-18, F2); Automatic left chosen changes nothing. Its own save
+    // finds the line already there.
+    crate::bar::set_ui_language(answers.language);
     // What settings.txt says now; a look was chosen and saved: the mark of a failed style goes.
     crate::bar::set_saved_style(answers.style);
     crate::failsafe::clear();

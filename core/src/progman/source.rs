@@ -64,6 +64,20 @@ fn flatten(folder: &Folder, above: &mut Vec<String>, out: &mut Vec<(String, Stri
     }
 }
 
+/// The group name is its key in progman.txt, including the front and icon lists.
+/// Preserve the old keys except for folders that would alias a built-in group.
+/// A literal prefix in a folder's display name is escaped with one more prefix.
+pub(super) const FOLDER_PREFIX: &str = "folder:";
+
+fn folder_key(name: &str) -> String {
+    let reserved = [MAIN, APPLICATIONS, super::notify::GROUP].iter().any(|n| name.eq_ignore_ascii_case(n));
+    if reserved || name.get(..FOLDER_PREFIX.len()).is_some_and(|s| s.eq_ignore_ascii_case(FOLDER_PREFIX)) {
+        format!("{FOLDER_PREFIX}{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// The groups: `main`, `accessories` and `games` are Bevel95's own entries for those groups; the
 /// rest comes from `tree` as `shown` (and `ticked`, with `Shown::Ticked`) lets it.
 pub fn plan(tree: &Folder, main: Vec<Entry>, accessories: Vec<Entry>, games: Vec<Entry>, shown: Shown, ticked: Option<&Ticked>) -> Vec<(String, Vec<Entry>)> {
@@ -106,7 +120,7 @@ pub fn plan(tree: &Folder, main: Vec<Entry>, accessories: Vec<Entry>, games: Vec
         }
         let entries = found(Some(folder), &[name], &[]);
         if !entries.is_empty() {
-            groups.push((name.to_string(), entries));
+            groups.push((folder_key(name), entries));
         }
     }
     let loose: Vec<Entry> = tree

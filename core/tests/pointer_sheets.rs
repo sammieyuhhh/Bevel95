@@ -61,7 +61,9 @@ fn sheet(set: Set) -> Framebuffer {
         for back in BACKS {
             fb.fill(bevel_core::fb::Rect::new(0, y, width, cell(k)), back);
             for (i, &role) in Role::ALL.iter().enumerate() {
-                let p = picture(set, role, k);
+                // (since 2026-12-17 Windows 7's at size 2 drawn sharp from its masters, as the bar
+                // makes them by default: `grade`)
+                let p = picture(set, role, bevel_core::system_pointers::grade(set, 4 * k, true));
                 draw(&mut fb, &p, 0, i as i32 * cell(2) + k, y + k);
             }
             y += cell(k);

@@ -5,8 +5,9 @@
 //! lParam done of 65534) to the window its "TaskbandHWND" property names, as ManagedShell's
 //! TasksService reads them. Explorer's own taskbar window names its "MSTaskSwWClass" so (seen on
 //! Windows 11, 2026-12-09); Bevel95's stand-in tray is the first "Shell_TrayWnd"
-//! (`tray::start`), and under Aero only it names the bar (`tray::set_taskband`; in every other look
-//! and under Windows 7 Basic it names none, as before Aero came), so the messages come here. Each
+//! (`tray::start`), and under Aero it names the bar (`tray::set_taskband`; in every other look and
+//! under Windows 7 Basic it names Explorer's own taskband since 2026-12-19, GitHub issue 82: before,
+//! it named none and every program's ITaskbarList::HrInit failed), so the messages come here. Each
 //! is passed on to Explorer's taskband, posted (`forward`: the bar never waits for Explorer), and
 //! so is every other taskbar-list message (WM_USER to WM_APP - 1) Bevel95 does not handle, so
 //! nothing is dropped and Explorer's taskbar stays up to date for a switch back to Windows'
@@ -19,10 +20,9 @@ use std::ptr::null;
 
 use bevel_core::seven::{Flash, Progress};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, ISMEX_NOTIFY, ISMEX_SEND, InSendMessageEx, IsWindow, PostMessageW, WM_APP, WM_USER};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ISMEX_NOTIFY, ISMEX_SEND, InSendMessageEx, IsWindow, PostMessageW, WM_APP, WM_USER};
 
 use crate::log::log;
-use crate::util::wide;
 
 /// The window property the in-process TaskbarList reads off the first "Shell_TrayWnd".
 pub const PROP: &str = "TaskbandHWND";
@@ -41,7 +41,8 @@ thread_local! {
 
 /// Takes a progress message sent to the bar (true), or says it is none (false).
 pub fn message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
-    if msg != SET_VALUE && msg != SET_STATE {
+    // Drawn only where the bar draws programs' progress (Aero); anywhere else the caller passes it on.
+    if (msg != SET_VALUE && msg != SET_STATE) || !crate::tray::progress_handled_here() {
         return false;
     }
     SHOWN.with(|shown| {
@@ -82,19 +83,15 @@ pub fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) {
 /// Posts `msg` on to Explorer's own taskband, if there is one.
 fn post_to_band(msg: u32, wparam: WPARAM, lparam: LPARAM) {
     note_how(msg);
-    let explorer = crate::explorer::explorer_tray();
-    if explorer.is_null() {
+    // Explorer's own taskband by the stand-in's rule (`tray::explorer_band`: its property, else its
+    // MSTaskSwWClass; a window of Explorer's process only).
+    let band = crate::tray::explorer_band();
+    if band.is_null() {
         return;
     }
-    let prop = wide(PROP);
-    // SAFETY: a plain query of Explorer's window; a message meant for another process carries no
-    // pointer (Windows does not carry data for these numbers), so it is posted on without waiting.
-    unsafe {
-        let band = GetPropW(explorer, prop.as_ptr());
-        if !band.is_null() {
-            PostMessageW(band as HWND, msg, wparam, lparam);
-        }
-    }
+    // SAFETY: a message meant for another process carries no pointer (Windows does not carry data
+    // for these numbers), so it is posted on without waiting.
+    unsafe { PostMessageW(band, msg, wparam, lparam) };
 }
 
 thread_local! {

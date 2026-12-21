@@ -438,9 +438,11 @@ pub fn start(bar: HWND, bar_rect: RECT) {
         // The mark goes on before any program can find the window.
         SetPropW(tray, mark.as_ptr(), 1 as HANDLE);
         TRAY.store(tray as usize, Ordering::SeqCst);
-        // Under Aero only, programs' progress on their buttons comes to the bar (`set_taskband`).
-        TASKBAND.store(false, Ordering::SeqCst);
-        set_taskband(TASKBAND_WANTED.load(Ordering::SeqCst));
+        // A taskband named before any program can find the window: the bar under Aero, else
+        // Explorer's own (`refresh_taskband`; GitHub issue 82).
+        PUBLISHED.store(0, Ordering::SeqCst);
+        LOOKED.with(|l| l.set(None));
+        refresh_taskband();
         let notify = CreateWindowExW(
             0,
             notify_class.as_ptr(),
@@ -487,7 +489,7 @@ pub fn stop() {
     if tray != 0 {
         // SAFETY: our own window (its child goes with it) and a property of our own on it.
         unsafe {
-            if TASKBAND.swap(false, Ordering::SeqCst) {
+            if PUBLISHED.swap(0, Ordering::SeqCst) != 0 {
                 RemovePropW(tray as HWND, wide(crate::progress::PROP).as_ptr());
             }
             DestroyWindow(tray as HWND);
@@ -497,33 +499,141 @@ pub fn stop() {
     changed();
 }
 
-/// The stand-in names the bar as the taskband now ("TaskbandHWND": programs' ITaskbarList calls
-/// come to the bar), and whether it should (Aero on, as last told by the bar).
-static TASKBAND: AtomicBool = AtomicBool::new(false);
-static TASKBAND_WANTED: AtomicBool = AtomicBool::new(false);
+/// The window the stand-in's "TaskbandHWND" names now (0: none: no stand-in).
+///
+/// GitHub issue 82 (2026-12-19, found by an outside investigation and repeated here): a program's
+/// in-process TaskbarList (ITaskbarList::HrInit) reads this property off the first "Shell_TrayWnd",
+/// which is the stand-in. Until 0.3.2 the stand-in named a taskband only under 7's Aero; in every
+/// other look HrInit failed with E_NOTIMPL, and every WPF program that sets taskbar item information
+/// (progress, an overlay, thumbnail buttons) threw at its start: one launcher told its users their
+/// .NET Framework was broken. Now the stand-in ALWAYS names a live window: the bar where Bevel95
+/// draws programs' progress itself (7 with Aero: `LOCAL`), otherwise Explorer's own taskband (read
+/// off Explorer's taskbar window, never changed there), so the calls reach Explorer as if the
+/// stand-in were not there; while Explorer has no taskband (it restarts), the bar, which passes the
+/// messages on to Explorer's taskband once there is one again (`progress::forward`).
+static PUBLISHED: AtomicUsize = AtomicUsize::new(0);
+/// Bevel95 draws programs' progress itself (Aero on, as last told by the bar).
+static LOCAL: AtomicBool = AtomicBool::new(false);
+/// The process of Explorer's band named (0: the bar is named).
+static BAND_OWNER: AtomicU32 = AtomicU32::new(0);
 
-/// Under Aero (`on`, the bar's `App::aero_glass`) the stand-in names the bar as the taskband, so
-/// that programs' progress comes to the bar (`progress`); otherwise it names none, as before Aero
-/// came, and the calls of a program that asks find no taskband here. Changed only when it differs.
-pub fn set_taskband(on: bool) {
-    TASKBAND_WANTED.store(on, Ordering::SeqCst);
+/// The process of window `w` (0: none: the window is gone).
+fn owner_of(w: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: a plain query; a gone window gives 0.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(w, &mut pid) };
+    pid
+}
+thread_local! {
+    /// When the bar was last named for want of Explorer's taskband: Explorer's is looked for again
+    /// at most once a second meanwhile.
+    static LOOKED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Which window the stand-in names: the bar when Bevel95 draws the progress itself (`local`) or
+/// Explorer has no live taskband (`explorer_band` null), else Explorer's taskband.
+fn taskband_for(local: bool, bar: HWND, explorer_band: HWND) -> HWND {
+    if local || explorer_band.is_null() { bar } else { explorer_band }
+}
+
+/// Under Aero (`local`, the bar's `App::aero_glass`) programs' progress comes to the bar to be drawn
+/// (`progress`); otherwise the stand-in names Explorer's taskband (`PUBLISHED`).
+pub fn set_taskband(local: bool) {
+    LOCAL.store(local, Ordering::SeqCst);
+    refresh_taskband();
+}
+
+/// Names the right window on the stand-in (`taskband_for`), changing the property only when it
+/// differs. Cheap when nothing changed: Explorer's taskband named and still a window, or the bar
+/// named for want of it and looked for less than a second ago. Called at the stand-in's start
+/// (before any program is told of it), at every change of Aero, and with `keep_first`.
+pub fn refresh_taskband() {
     let (tray, bar) = (TRAY.load(Ordering::SeqCst) as HWND, ON_CHANGE.load(Ordering::SeqCst) as HWND);
-    if tray.is_null() || TASKBAND.load(Ordering::SeqCst) == on {
+    if tray.is_null() {
+        return;
+    }
+    let local = LOCAL.load(Ordering::SeqCst);
+    let now = PUBLISHED.load(Ordering::SeqCst) as HWND;
+    if !local && !now.is_null() {
+        // Explorer's band still a window of the process it was found in (a dead band's number taken
+        // by another program's window meanwhile is not trusted; the review of 2026-12-19).
+        if now != bar && owner_of(now) == BAND_OWNER.load(Ordering::SeqCst) && BAND_OWNER.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        if now == bar && LOOKED.with(|l| l.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))) {
+            return;
+        }
+    }
+    let explorer = if local { null_mut() } else { explorer_band() };
+    let want = taskband_for(local, bar, explorer);
+    LOOKED.with(|l| l.set((want == bar && !local).then(Instant::now)));
+    if want == now {
         return;
     }
     let prop = wide(crate::progress::PROP);
     // SAFETY: a property of our own on our own window.
-    let done = unsafe { if on { SetPropW(tray, prop.as_ptr(), bar as HANDLE) != 0 } else { !RemovePropW(tray, prop.as_ptr()).is_null() } };
-    if done {
-        TASKBAND.store(on, Ordering::SeqCst);
+    if unsafe { SetPropW(tray, prop.as_ptr(), want as HANDLE) } != 0 {
+        PUBLISHED.store(want as usize, Ordering::SeqCst);
+        BAND_OWNER.store(if want == bar { 0 } else { owner_of(want) }, Ordering::SeqCst);
+        let what = if want == bar && local {
+            String::from("the bar (it draws programs' progress itself)")
+        } else if want == bar {
+            String::from("the bar for now (Explorer has no taskband: it passes the messages on once there is one)")
+        } else {
+            format!("Explorer's own taskband (window {})", want as usize)
+        };
+        log(&format!("taskbar list: the stand-in names {what}"));
     } else {
-        log_win32(if on { "SetPropW(TaskbandHWND)" } else { "RemovePropW(TaskbandHWND)" });
+        log_win32("SetPropW(TaskbandHWND)");
     }
 }
 
-/// Whether the stand-in names the bar as the taskband now (`set_taskband`).
+/// Explorer's own taskband: what Explorer's taskbar window names in its "TaskbandHWND", else its
+/// "MSTaskSwWClass" (inside its "ReBarWindow32"); only a live window of Explorer's own process. Null
+/// when Explorer has none (it is restarting). Only read: nothing is sent, nothing of Explorer changed.
+pub fn explorer_band() -> HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetPropW, GetWindowThreadProcessId};
+    let explorer = explorer::explorer_tray();
+    if explorer.is_null() {
+        return null_mut();
+    }
+    let (prop, rebar, band) = (wide(crate::progress::PROP), wide("ReBarWindow32"), wide("MSTaskSwWClass"));
+    // SAFETY: plain queries of Explorer's windows (a gone one fails harmlessly).
+    unsafe {
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(explorer, &mut owner);
+        let of_explorer = |w: HWND| {
+            let mut pid = 0u32;
+            !w.is_null() && IsWindow(w) != 0 && GetWindowThreadProcessId(w, &mut pid) != 0 && pid == owner && owner != 0
+        };
+        let named = GetPropW(explorer, prop.as_ptr()) as HWND;
+        if of_explorer(named) {
+            return named;
+        }
+        let bar = FindWindowExW(explorer, null_mut(), rebar.as_ptr(), null());
+        let found = if bar.is_null() { null_mut() } else { FindWindowExW(bar, null_mut(), band.as_ptr(), null()) };
+        if of_explorer(found) { found } else { null_mut() }
+    }
+}
+
+/// Whether a taskbar-list message (WM_USER to WM_APP - 1) that reaches the bar is the bar's to take:
+/// always since 2026-12-19 (GitHub issue 82). The bar has no messages of its own in that range, and a
+/// program keeps the window it was given at its start: one given the bar earlier (Aero since turned
+/// off, Explorer back since a restart) still sends there, and is passed on to Explorer's taskband
+/// (`progress::message` draws only where `progress_handled_here`; the review of 2026-12-19).
 pub fn taskband_named() -> bool {
-    TASKBAND.load(Ordering::SeqCst)
+    true
+}
+
+/// Whether programs' taskbar-list messages come to the bar now (the stand-in names it).
+pub fn taskband_is_bar() -> bool {
+    let p = PUBLISHED.load(Ordering::SeqCst);
+    p != 0 && p == ON_CHANGE.load(Ordering::SeqCst)
+}
+
+/// Whether the bar draws the progress those messages carry (Aero), rather than only passing them on.
+pub fn progress_handled_here() -> bool {
+    taskband_is_bar() && LOCAL.load(Ordering::SeqCst)
 }
 
 /// Asks every program to add its icons (again) to whatever "Shell_TrayWnd" it finds first.
@@ -557,6 +667,10 @@ pub fn keep_first() {
     let tray = (stand.window)();
     if tray.is_null() || ASIDE_DEPTH.with(std::cell::Cell::get) > 0 {
         return;
+    }
+    // Explorer's taskband replaced (Explorer restarted): the stand-in names the new one.
+    if tray == stand_in_now() {
+        refresh_taskband();
     }
     let due = ASK_AGAIN.with(|a| a.get().is_some_and(|t| t.elapsed() >= ASK_AGAIN_AFTER));
     if due {
@@ -1094,31 +1208,57 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 mod tests {
     use super::*;
 
-    /// The stand-in names the bar as the taskband only while told Aero is on, and names none
-    /// again when told it is off (as before Aero came); only the taskbar-list range is the bar's.
+    /// GitHub issue 82: the stand-in always names a taskband (a program's ITaskbarList::HrInit fails
+    /// without one). The rule: the bar when it draws the progress (Aero), Explorer's band otherwise,
+    /// the bar while Explorer has none; a replaced band is named afresh.
     #[test]
-    fn the_taskband_is_named_under_aero_only() {
+    fn a_taskband_is_always_named() {
+        let (bar, band, other) = (1usize as HWND, 2usize as HWND, 3usize as HWND);
+        assert_eq!(taskband_for(true, bar, band), bar, "Aero: the bar draws it");
+        assert_eq!(taskband_for(false, bar, band), band, "every other look: Explorer's own");
+        assert_eq!(taskband_for(false, bar, null_mut()), bar, "Explorer restarting: the bar passes on, never none");
+        assert_eq!(taskband_for(true, bar, null_mut()), bar);
+        assert_eq!(taskband_for(false, bar, other), other, "a replaced band");
+    }
+
+    /// The same with real windows: the property set at once in both modes, changed when Aero
+    /// changes, Explorer's band (a stand-in for it here: `explorer_band` finds none in a test, so the
+    /// bar is named, as while Explorer restarts) and the bar passing on only outside Aero; taken away
+    /// with the stand-in.
+    #[test]
+    fn the_property_follows_the_mode_and_goes_with_the_stand_in() {
         let class = wide("STATIC");
-        // SAFETY: a window of a system class, never shown, destroyed at the end.
-        let w = unsafe { CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
-        assert!(!w.is_null());
+        // SAFETY: windows of a system class, never shown, destroyed at the end.
+        let make = || unsafe { CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
+        let (w, bar) = (make(), make());
+        assert!(!w.is_null() && !bar.is_null());
         let prop = wide(crate::progress::PROP);
         // SAFETY: a plain query of the test's own window.
         let named = || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(w, prop.as_ptr()) } as usize;
         // No stand-in yet: only remembered.
         set_taskband(true);
-        assert!(!taskband_named());
+        assert!(!taskband_is_bar());
         TRAY.store(w as usize, Ordering::SeqCst);
-        ON_CHANGE.store(w as usize, Ordering::SeqCst);
+        ON_CHANGE.store(bar as usize, Ordering::SeqCst);
         set_taskband(true);
-        assert!(taskband_named() && named() == w as usize);
+        assert!(named() == bar as usize && taskband_is_bar() && progress_handled_here(), "Aero: the bar, drawn");
+        LOOKED.with(|l| l.set(None));
         set_taskband(false);
-        assert!(!taskband_named() && named() == 0);
-        TRAY.store(0, Ordering::SeqCst);
+        // (In a test there may be an Explorer: then its band is named, else the bar passing on.)
+        assert_ne!(named(), 0, "never none");
+        assert!(!progress_handled_here(), "outside Aero nothing is drawn here");
+        let explorer = explorer_band();
+        assert_eq!(named(), if explorer.is_null() { bar as usize } else { explorer as usize });
+        set_taskband(true);
+        assert!(named() == bar as usize && progress_handled_here());
+        // The stand-in goes: its property with it.
+        TRAY.store(w as usize, Ordering::SeqCst);
+        stop();
+        assert_eq!(PUBLISHED.load(Ordering::SeqCst), 0);
         ON_CHANGE.store(0, Ordering::SeqCst);
-        TASKBAND_WANTED.store(false, Ordering::SeqCst);
-        // SAFETY: the test's own window.
-        unsafe { DestroyWindow(w) };
+        LOCAL.store(false, Ordering::SeqCst);
+        // SAFETY: the test's own window (stop destroyed the other).
+        unsafe { DestroyWindow(bar) };
         assert!(crate::progress::is_taskband_message(WM_USER + 64) && crate::progress::is_taskband_message(WM_USER + 87));
         assert!(!crate::progress::is_taskband_message(WM_USER - 1) && !crate::progress::is_taskband_message(windows_sys::Win32::UI::WindowsAndMessaging::WM_APP));
     }

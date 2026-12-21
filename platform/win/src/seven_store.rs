@@ -47,6 +47,9 @@ pub enum Asker {
     /// size (`bevel_core::larger`: a larger one only when provably the same picture), and the
     /// programs' pictures for their Jump Lists at the final size.
     Larger = 5,
+    /// Quick Search's rows drawn sharp above size 1 (2026-12-19): the programs' and Windows' own
+    /// pictures at the final size, while it is open.
+    QuickSearch = 6,
 }
 
 /// The 1x pictures' size.
@@ -105,7 +108,7 @@ pub fn menus_told() {
 
 type Key = (String, i32);
 
-static WANTED: Mutex<[Vec<Key>; 6]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+static WANTED: Mutex<[Vec<Key>; 7]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
 static KNOWN: Mutex<Option<HashMap<Key, Entry>>> = Mutex::new(None);
 /// Shortcuts just made by "Pin this program to taskbar" and the program each points at, until the
 /// store has read them (`pinned_now`).
@@ -327,6 +330,27 @@ fn retry_owed(asker: Asker) -> bool {
         let s = state(k);
         picture_store::needs_read(s) && s != State::Unread
     })
+}
+
+/// Whether `file`'s picture at `size` may still be had from the store by an asker that wants it:
+/// read already (to be taken), not read yet, or read without one and to be tried again
+/// (`picture_store::TRIES`). False once every try is spent, and under the classic style (the store
+/// takes no wish): an asker that looks for it on a timer may let its timer rest (2026-12-20: Quick
+/// Search's 50 ms timer ran for as long as it was open, for a row whose picture never came).
+pub fn may_come(file: &str, size: i32) -> bool {
+    if !LATER.load(Ordering::SeqCst) {
+        return false;
+    }
+    let state = known(file, size, |e| Some(e.state())).unwrap_or(State::Unread);
+    may_come_in(state)
+}
+
+/// `may_come` for a picture known to be in `state`.
+fn may_come_in(state: State) -> bool {
+    match state {
+        State::Unread | State::Have => true,
+        State::Missing { tries, .. } => tries < picture_store::TRIES,
+    }
 }
 
 fn known<T>(file: &str, size: i32, f: impl FnOnce(&Entry) -> Option<T>) -> Option<T> {
@@ -577,6 +601,19 @@ mod tests {
         println!("{} Store-style apps tried: {at48} with a picture at 48, {big} with a 32x32", some.len());
         assert!(!some.is_empty() && at48 + big > 0);
         assert!(crate::window_list::read_default_program_icon(32).is_some() && crate::window_list::read_default_program_icon(48).is_some());
+    }
+
+    /// 2026-12-20: a picture may still come while it is unread, read (to be taken) or tried fewer
+    /// than `TRIES` times; never once every try is spent (Quick Search's timer then rests).
+    #[test]
+    fn a_picture_with_every_try_spent_is_not_waited_for() {
+        use std::time::Duration;
+        let missing = |tries| State::Missing { tries, since: Duration::from_secs(9) };
+        assert!(may_come_in(State::Unread));
+        assert!(may_come_in(State::Have));
+        assert!(may_come_in(missing(1)));
+        assert!(may_come_in(missing(picture_store::TRIES - 1)));
+        assert!(!may_come_in(missing(picture_store::TRIES)));
     }
 
     #[test]

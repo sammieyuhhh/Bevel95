@@ -24,7 +24,7 @@ use crate::quick::{self, Action, Command};
 use crate::scroll::ScrollBar;
 use crate::start::StartEntry;
 use crate::text::{Fonts, fold};
-use crate::theme::{Era, Theme, rgb};
+use crate::theme::{BarStyle, Era, Theme, rgb};
 use crate::window::{self, ButtonLook, Frame, TitleButton};
 
 /// One program the window can find: its name, its folder as the window shows it ("Programs",
@@ -162,10 +162,36 @@ pub fn listed(programs: Vec<Program>, everything: bool) -> Vec<Program> {
 /// The programs and, after them, every command of `quick::commands()` but those
 /// that only repeat one of Bevel95's own programs of the same name (Windows Explorer: the
 /// program's row starts the very same window).
-pub fn with_commands(mut programs: Vec<Program>) -> Vec<Program> {
+///
+/// While Windows Explorer is Windows' own File Explorer (`quick::explorer_is_windows`: the 7 and
+/// Vista looks, XP with its folders sent to Windows'), the Windows Explorer command and every
+/// "Windows Explorer" row that starts Windows' explorer.exe (the Programs menu's Accessories entry)
+/// are left out: Windows' own row for it ("File Explorer", from Windows' list of apps) is the one row
+/// (the person, 2026-12-20: three rows, all opening Windows' own).
+pub fn with_commands(programs: Vec<Program>) -> Vec<Program> {
+    with_commands_where(programs, quick::explorer_is_windows())
+}
+
+/// `with_commands`, Windows Explorer being Windows' own (`windows_explorer`) or Bevel95's.
+pub fn with_commands_where(mut programs: Vec<Program>, windows_explorer: bool) -> Vec<Program> {
+    if windows_explorer {
+        programs.retain(|p| !(p.command.is_none() && starts_windows_explorer(p)));
+    }
     let own: Vec<String> = programs.iter().filter(|p| p.own && p.command.is_none()).map(|p| p.name.to_lowercase()).collect();
-    programs.extend(quick::commands_under(quick::style()).iter().filter(|c| !own.contains(&c.name.to_lowercase())).map(Program::of_command));
+    programs.extend(
+        quick::commands_under(quick::style())
+            .iter()
+            .filter(|c| !own.contains(&c.name.to_lowercase()))
+            .filter(|c| !(windows_explorer && c.action == quick::Action::Bar(crate::bar_menu::BarCommand::Explorer)))
+            .map(Program::of_command),
+    );
     programs
+}
+
+/// A "Windows Explorer" row that starts Windows' own explorer.exe (not one of Bevel95's).
+fn starts_windows_explorer(p: &Program) -> bool {
+    let file = p.target.rsplit(['\\', '/']).next().unwrap_or("");
+    !p.own && p.name.eq_ignore_ascii_case("Windows Explorer") && file.eq_ignore_ascii_case("explorer.exe")
 }
 
 /// The name of the Programs menu itself, the first part of every folder shown.
@@ -337,6 +363,18 @@ const PAGE_31: usize = 8;
 const RUN_31: Rect = Rect::new(294, 34, 70, 23);
 const CANCEL_31: Rect = Rect::new(294, 61, 70, 23);
 
+/// Where Quick Search opens, `w` x `h` screen pixels, in the work area `work` (the bar's screen less
+/// the bar; 2026-12-19, the person: "I would also like to make quick search in the center of the
+/// screen"): in the middle of the work area, across and down (first tried with its middle at 45% of
+/// the height; the person, the same day: "feels a bit high"), its top left kept inside the work
+/// area. In every look and at every size; it never moves after (its size never changes while it is
+/// open).
+pub fn centred(work: Rect, w: i32, h: i32) -> (i32, i32) {
+    let x = work.x + (work.w - w) / 2;
+    let y = work.y + (work.h - h) / 2;
+    (x.min(work.right() - w).max(work.x), y.min(work.bottom() - h).max(work.y))
+}
+
 /// The parts of the window that the mouse and the keyboard act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -421,6 +459,25 @@ pub struct FindWindow {
     /// the list box's border and the light blue chosen row over its whole width; the status line
     /// flat on the face.
     pub plain_list: bool,
+    /// Drawn sharp above size 1 (2026-12-19, the person: "the app icons look low res there"): the
+    /// rows' pictures' side at the final size and the bar's style (`set_sharp`); `None`: the 16 px
+    /// pictures enlarged with the window, as before.
+    pub sharp: Option<(i32, BarStyle)>,
+    /// Each program's picture at the final size (`set_sharp`).
+    finals: Vec<Final>,
+}
+
+/// A row's picture at the final size (`FindWindow::set_sharp`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Final {
+    /// What the row shows: the picture at the final size, or meanwhile its small one enlarged
+    /// smoothly (never in blocks).
+    shown: Option<Icon>,
+    /// `shown` is the final one: nothing more to read.
+    done: bool,
+    /// What Windows' own picture is read of at that size (a program's entry; a command's
+    /// `quick::Sharp::Windows`), by the host off the window's thread (`wanted_finals`).
+    key: Option<String>,
 }
 
 impl FindWindow {
@@ -473,9 +530,83 @@ impl FindWindow {
             shift: false,
             win31: false,
             plain_list: false,
+            sharp: None,
+            finals: Vec::new(),
         };
+        w.finals = vec![Final::default(); w.programs.len()];
         w.refind();
         w
+    }
+
+    /// Drawn sharp above size 1 (`sharp`: the pictures' side at the final size and the bar's style;
+    /// the host sets it as the window opens): each command's picture at that size at once
+    /// (`quick::sharp_picture`), each program's (and a command's of Windows' own) read by the host
+    /// (`wanted_finals`, `set_final`), its 16 px one enlarged smoothly until then.
+    pub fn set_sharp(&mut self, sharp: Option<(i32, BarStyle)>) {
+        self.sharp = sharp;
+        self.finals = (0..self.programs.len()).map(|i| self.final_of(i)).collect();
+    }
+
+    /// Program `i`'s picture at the final size as far as it is known without reading.
+    fn final_of(&self, i: usize) -> Final {
+        let Some((n, style)) = self.sharp else {
+            return Final::default();
+        };
+        let smooth = |icon: Option<&Icon>| icon.map(|icon| crate::xp4::resample(icon, n, n));
+        let p = &self.programs[i];
+        match p.command {
+            Some(action) => match quick::sharp_picture(self.era, style, action, n) {
+                quick::Sharp::Own(icon) | quick::Sharp::Smooth(icon) => Final { shown: Some(icon), done: true, key: None },
+                quick::Sharp::Windows(file) => {
+                    let classic = quick::picture_in(self.era, style == BarStyle::Xp, action);
+                    Final { shown: smooth(classic.as_ref()), done: false, key: Some(file.to_string()) }
+                }
+            },
+            None => Final { shown: smooth(self.icons[i].as_ref().and_then(Option::as_ref)), done: false, key: Some(p.target.clone()) },
+        }
+    }
+
+    /// The rows that show whose picture at the final size is still to be read: each program's place
+    /// and what to read (its entry, or Windows' file or app for a command).
+    pub fn wanted_finals(&self) -> Vec<(usize, String)> {
+        if self.sharp.is_none() || self.win31 {
+            return Vec::new();
+        }
+        self.found
+            .iter()
+            .skip(self.top)
+            .take(PAGE)
+            .filter_map(|&i| {
+                let f = self.finals.get(i)?;
+                (!f.done).then(|| f.key.clone().map(|k| (i, k))).flatten()
+            })
+            .collect()
+    }
+
+    /// Whether the window's timer has work (2026-12-20: it ran every 50 ms for as long as Quick
+    /// Search was open, also still, for a row whose picture never came): a scroll bar button held
+    /// (or `held_ticks` to set back), a row that shows without its small picture, or a row whose
+    /// picture at the final size may still come (`may_come`, asked of each wanted file: read and not
+    /// taken yet, not read yet, or to be tried again). Otherwise the timer rests until a message or a
+    /// change makes it needed again.
+    pub fn tick_needed(&self, held_ticks: u32, may_come: impl Fn(&str) -> bool) -> bool {
+        held_ticks > 0
+            || matches!(self.pressed, Some(Part::ScrollUp | Part::ScrollDown))
+            || !self.wanted_icons().is_empty()
+            || self.wanted_finals().iter().any(|(_, key)| may_come(key))
+    }
+
+    /// Program `i`'s picture at the final size, read.
+    pub fn set_final(&mut self, i: usize, icon: Icon) {
+        if let Some(f) = self.finals.get_mut(i) {
+            f.shown = Some(icon);
+            f.done = true;
+        }
+    }
+
+    /// Program `i`'s picture at the final size as the row shows it now (for the tests).
+    pub fn final_shown(&self, i: usize) -> Option<&Icon> {
+        self.finals.get(i).and_then(|f| f.shown.as_ref())
     }
 
     /// Rows start this far below the list's inside: under the header, or at once without it.
@@ -525,6 +656,9 @@ impl FindWindow {
                 known.insert(p.target.clone(), icon.clone());
             }
         }
+        // (the pictures at the final size already read stay too)
+        let finals: HashMap<String, Final> =
+            self.programs.iter().zip(&self.finals).filter(|(p, f)| p.command.is_none() && f.done).map(|(p, f)| (p.target.clone(), f.clone())).collect();
         let selected = self.selected().map(|p| (p.target.clone(), p.folder.clone()));
         let programs = with_commands(programs);
         let era = self.era;
@@ -533,6 +667,12 @@ impl FindWindow {
             .map(|p| p.command.map(|a| quick::picture(era, a)).or_else(|| known.get(&p.target).cloned()))
             .collect();
         self.programs = programs;
+        self.finals = (0..self.programs.len())
+            .map(|i| match finals.get(&self.programs[i].target).filter(|_| self.programs[i].command.is_none()) {
+                Some(f) => f.clone(),
+                None => self.final_of(i),
+            })
+            .collect();
         self.loaded = true;
         self.refind();
         if let Some((target, folder)) = selected
@@ -568,6 +708,14 @@ impl FindWindow {
     pub fn set_icon(&mut self, i: usize, icon: Option<Icon>) {
         if let Some(slot) = self.icons.get_mut(i) {
             *slot = Some(icon);
+        }
+        // (drawn sharp: the small one enlarged smoothly until the one at the final size is read)
+        if let Some((n, _)) = self.sharp
+            && let Some(f) = self.finals.get_mut(i)
+            && !f.done
+            && self.programs[i].command.is_none()
+        {
+            f.shown = self.icons[i].as_ref().and_then(Option::as_ref).map(|icon| crate::xp4::resample(icon, n, n));
         }
     }
 
@@ -801,7 +949,8 @@ impl kit::Form for FindWindow {
         edit.caret = self.caret.min(edit.len());
         edit.anchor = self.anchor.min(edit.len());
         edit.scroll.set(self.edit.scroll.get());
-        crate::edit::paint_line(&mut field, font, &edit, x0, 1, inside.w - x0 - 1, true, self.caret_on, c);
+        let room = Rect::new(0, 0, inside.w, inside.h);
+        crate::edit::paint_line_in(&mut field, font, &edit, x0, 1, inside.w - x0 - 1, room, true, self.caret_on, c);
         self.edit.scroll.set(edit.scroll.get());
         fb.blit(&field, inside.x, inside.y);
 
@@ -837,7 +986,20 @@ impl kit::Form for FindWindow {
                 // (laid in the list's own picture: its master is noted at the list's place)
                 crate::luna_masters::within((inside.x, inside.y), None, || crate::aero_controls::selected_row(&mut list, Rect::new(0, y, w, ROW_H)));
             }
-            if let Some(Some(icon)) = &self.icons[i] {
+            // Drawn sharp above size 1 (`set_sharp`): the picture at the final size laid over the
+            // enlarged window, nothing drawn at 1x under it (the 7 and Vista dress, `kit_letters`); XP's
+            // way at a whole size (`luna::note_xp_icon`: the 1x one drawn, then replaced).
+            let big = self.sharp.and_then(|_| self.finals.get(i)).and_then(|f| f.shown.as_ref());
+            let laid = big.is_some_and(|big| crate::kit_letters::note_picture(&list, ICON_X, y, 16, 16, big));
+            if let Some(big) = big.filter(|_| !laid)
+                && crate::luna::noting_icons().is_some_and(|w| big.width == 16 * w && big.height == 16 * w)
+            {
+                let small = self.icons[i].clone().flatten().unwrap_or(Icon { width: 16, height: 16, pixels: vec![0; 256] });
+                crate::luna::note_xp_icon(&list, (inside.x, inside.y), &small, ICON_X, y, |_| Some(big.clone()));
+            }
+            if let Some(Some(icon)) = &self.icons[i]
+                && !laid
+            {
                 crate::colors16::draw_picture(&mut list, theme, icon, ICON_X, y);
             }
             // The name, highlighted when selected (as a list's chosen label is).
@@ -1389,6 +1551,57 @@ mod tests {
         assert_eq!(w.selected().unwrap().command, Some(Action::Windows(quick::Place::RecycleBin)));
     }
 
+    /// 2026-12-20 (the person under 7: "File Explorer", "Windows Explorer" and "Windows Explorer",
+    /// all opening Windows' own): one row per thing. While Explorer is Windows' own, Windows' "File
+    /// Explorer" stays and neither the command nor the Accessories row that starts Windows' explorer.exe
+    /// is listed (another program merely named so, or a "Windows Explorer" of Bevel95's, stays); where
+    /// Explorer is Bevel95's, its one row (the Accessories entry, the command left out as a repeat) and
+    /// Windows' "File Explorer" are two things and both stay.
+    #[test]
+    fn explorer_is_listed_once_per_thing() {
+        let row = |name: &str, folder: &str, target: &str, own: bool| Program {
+            name: name.into(),
+            folder: folder.into(),
+            target: target.into(),
+            own,
+            command: None,
+            words: &[],
+            kind: Target::Program,
+        };
+        let explorer_rows = |list: &[Program]| -> Vec<(String, String, bool)> {
+            list.iter().filter(|p| p.name.to_lowercase().contains("explorer")).map(|p| (p.name.clone(), p.folder.clone(), p.command.is_some())).collect()
+        };
+        // Under 7 and Vista: Windows' File Explorer and the Accessories row to Windows' explorer.exe.
+        let seven = vec![
+            row("File Explorer", "Programs", r"shell:AppsFolder\Microsoft.Windows.Explorer", false),
+            row("Windows Explorer", r"Programs\Accessories", r"D:\Home\Windows\explorer.exe", false),
+            row("Internet Explorer", "Programs", r"D:\Home\Bevel95\programs\explorer-web.exe", true),
+            row("Notepad", r"Programs\Accessories", r"D:\Home\Windows\System32\notepad.exe", false),
+        ];
+        let listed = with_commands_where(seven.clone(), true);
+        assert_eq!(
+            explorer_rows(&listed),
+            [("File Explorer".into(), "Programs".into(), false), ("Internet Explorer".into(), "Programs".into(), false)],
+            "one row for Windows' own Explorer, none of Bevel95's"
+        );
+        assert_eq!(listed.iter().filter(|p| p.name == "Notepad").count(), 1, "other programs untouched");
+        // Where Explorer is Bevel95's (the classic looks, XP's own folders): its Accessories row (Bevel95's
+        // folders.exe) once, the command left out as its repeat, and Windows' File Explorer.
+        let classic = vec![
+            row("File Explorer", "Programs", r"shell:AppsFolder\Microsoft.Windows.Explorer", false),
+            row("Windows Explorer", r"Programs\Accessories", r"D:\Home\Bevel95\programs\folders.exe", true),
+        ];
+        let listed = with_commands_where(classic, false);
+        assert_eq!(
+            explorer_rows(&listed),
+            [("File Explorer".into(), "Programs".into(), false), ("Windows Explorer".into(), r"Programs\Accessories".into(), false)]
+        );
+        // Explorer Bevel95's but the program not listed (Bevel95's own programs hidden): the command is the one row.
+        let listed = with_commands_where(vec![row("File Explorer", "Programs", r"shell:AppsFolder\X", false)], false);
+        assert_eq!(listed.iter().filter(|p| p.name == "Windows Explorer").count(), 1);
+        assert!(listed.iter().any(|p| p.name == "Windows Explorer" && p.command.is_some()));
+    }
+
     #[test]
     fn programs_and_commands_rank_together() {
         // "ex": both Explorers' names have a word beginning with it, and Exit Bevel95's name
@@ -1829,5 +2042,82 @@ mod tests {
         assert!(w.loaded);
         assert_eq!((w.text.as_str(), w.selected().unwrap().name.as_str()), ("1", "Program 11"));
         assert_eq!(w.wanted_icons(), [10, 11, 12, 13, 14, 15], "Program 1A is new; 01 was fetched");
+    }
+
+    /// Quick Search opens in the middle of the work area, across and down, inside it at every size
+    /// (2026-12-19): on a 2560 x 1440 screen less a 60-pixel bar at the bottom, on a work area that
+    /// starts right of a bar at the left and below a bar at the top, and for a window larger than
+    /// the work area (its top left kept in it).
+    #[test]
+    fn it_opens_in_the_middle_of_the_work_area() {
+        let work = Rect::new(0, 0, 2560, 1380);
+        for (w, h) in [(330, 264), (660, 528), (495, 396), (990, 792)] {
+            let (x, y) = centred(work, w, h);
+            assert_eq!(x, (2560 - w) / 2, "{w} x {h}");
+            assert_eq!(y, (1380 - h) / 2, "{w} x {h}");
+            assert!(y >= 0 && y + h <= 1380);
+        }
+        assert_eq!(centred(Rect::new(80, 0, 1840, 1080), 330, 264), (80 + (1840 - 330) / 2, 540 - 132));
+        assert_eq!(centred(Rect::new(0, 60, 800, 540), 330, 264), (235, 60 + (540 - 264) / 2), "below a bar at the top");
+        assert_eq!(centred(Rect::new(0, 40, 800, 560), 990, 792), (0, 40), "larger than the work area: its top left in it");
+        assert_eq!(centred(Rect::new(0, 0, 800, 300), 330, 264), (235, 18), "a low work area: inside it");
+    }
+
+    /// Drawn sharp (`set_sharp`): every command's picture at the final size at once; a program's
+    /// small one enlarged smoothly (never in blocks) until its picture at the final size is read; the
+    /// rows that show want theirs, once; a new reading keeps those read.
+    #[test]
+    fn sharp_rows_show_pictures_at_the_final_size() {
+        let mut tree = Folder::default();
+        tree.add(&[], Item { name: "Program A".into(), target: "C:\\a.lnk".into() });
+        let mut w = FindWindow::new(Era::Win2000, programs(&tree), true);
+        w.set_sharp(Some((32, BarStyle::Seven)));
+        let a = w.programs.iter().position(|p| p.name == "Program A").unwrap();
+        for (i, p) in w.programs.iter().enumerate().filter(|(_, p)| p.command.is_some()) {
+            let shown = w.final_shown(i).unwrap_or_else(|| panic!("{}", p.name));
+            assert_eq!((shown.width, shown.height), (32, 32), "{}", p.name);
+        }
+        assert_eq!(w.final_shown(a), None, "no small picture yet");
+        let small = Icon { width: 16, height: 16, pixels: (0..256u32).map(|i| 0xFF00_0000 | ((i % 16) * 16 * 0x0001_0101)).collect() };
+        w.set_icon(a, Some(small.clone()));
+        let standin = w.final_shown(a).unwrap().clone();
+        assert_eq!(standin, crate::xp4::resample(&small, 32, 32), "smoothly enlarged");
+        // (not in blocks: neighbouring pixels of one 1x pixel differ somewhere)
+        assert!((0..32).any(|y| (0..31).step_by(2).any(|x| standin.pixels[y * 32 + x] != standin.pixels[y * 32 + x + 1])));
+        assert!(w.wanted_finals().contains(&(a, "C:\\a.lnk".to_string())));
+        let read = Icon { width: 32, height: 32, pixels: vec![0xFF12_3456; 1024] };
+        w.set_final(a, read.clone());
+        assert!(!w.wanted_finals().iter().any(|&(i, _)| i == a));
+        assert_eq!(w.final_shown(a), Some(&read));
+        w.set_programs(programs(&tree));
+        let a = w.programs.iter().position(|p| p.name == "Program A").unwrap();
+        assert_eq!(w.final_shown(a), Some(&read), "kept on a new reading");
+        // Not sharp: nothing wanted, nothing shown at the final size.
+        w.set_sharp(None);
+        assert!(w.wanted_finals().is_empty() && w.final_shown(a).is_none());
+    }
+
+    /// 2026-12-20: the timer rests when a still window has nothing to wait for; a held scroll button,
+    /// a row without its small picture or a picture that may still come keep it.
+    #[test]
+    fn the_timer_rests_when_nothing_may_come() {
+        let mut tree = Folder::default();
+        tree.add(&[], Item { name: "Program A".into(), target: "C:\\a.lnk".into() });
+        let mut w = FindWindow::new(Era::Win2000, programs(&tree), true);
+        let a = w.programs.iter().position(|p| p.name == "Program A").unwrap();
+        assert!(w.tick_needed(0, |_| false), "its small picture not fetched yet");
+        for i in w.wanted_icons() {
+            w.set_icon(i, None);
+        }
+        assert!(!w.tick_needed(0, |_| true), "not sharp: nothing more to fetch");
+        assert!(w.tick_needed(1, |_| false), "a held count to set back");
+        w.pressed = Some(Part::ScrollDown);
+        assert!(w.tick_needed(0, |_| false), "a scroll button held");
+        w.pressed = None;
+        w.set_sharp(Some((32, BarStyle::Seven)));
+        assert!(w.tick_needed(0, |key| key == "C:\\a.lnk"), "its picture at the size may come");
+        assert!(!w.tick_needed(0, |_| false), "every try spent: the timer rests");
+        w.set_final(a, Icon { width: 32, height: 32, pixels: vec![0xFF12_3456; 1024] });
+        assert!(!w.tick_needed(0, |key| key == "C:\\a.lnk"), "taken: nothing more");
     }
 }

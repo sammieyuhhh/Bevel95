@@ -215,6 +215,29 @@ mod tests {
             outcome(Some("https://github.com/madkmedia/Bevel95/releases/tag/v0.2.0"), "0.1.14"),
             Outcome::Newer("0.2.0".into())
         );
+        // 0.3.0 follows 0.2.0, and a running 0.2.0 finds a release tagged v0.3.0 newer.
+        assert!(is_newer("0.3.0", "0.2.0"));
+        assert!(!is_newer("0.2.0", "0.3.0"));
+        assert_eq!(
+            outcome(Some("https://github.com/madkmedia/Bevel95/releases/tag/v0.3.0"), "0.2.0"),
+            Outcome::Newer("0.3.0".into())
+        );
+        // 0.3.1 follows 0.3.0 (the third number counts), and a running 0.3.0 finds v0.3.1 newer.
+        assert!(is_newer("0.3.1", "0.3.0"));
+        assert!(!is_newer("0.3.0", "0.3.1"));
+        assert!(!is_newer("0.3.1", "0.3.1"));
+        assert_eq!(
+            outcome(Some("https://github.com/madkmedia/Bevel95/releases/tag/v0.3.1"), "0.3.0"),
+            Outcome::Newer("0.3.1".into())
+        );
+        // 0.3.2 follows 0.3.1, and a running 0.3.1 finds v0.3.2 newer.
+        assert!(is_newer("0.3.2", "0.3.1"));
+        assert!(!is_newer("0.3.1", "0.3.2"));
+        assert!(!is_newer("0.3.2", "0.3.2"));
+        assert_eq!(
+            outcome(Some("https://github.com/madkmedia/Bevel95/releases/tag/v0.3.2"), "0.3.1"),
+            Outcome::Newer("0.3.2".into())
+        );
         for bad in ["", ".", "1.", ".1", "1..2", "v1.2", "1.2-beta", "1.2 ", " 1.2", "1,2", "1.2.3.4.5", "1234567", "１.２", "+1", "-1"] {
             assert_eq!(parse(bad), None, "{bad:?}");
             assert!(!is_newer(bad, "0.0.1"), "{bad:?}");

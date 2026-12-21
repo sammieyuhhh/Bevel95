@@ -468,8 +468,9 @@ fn paint_start(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, r: Rect, pres
     let (dx, dy) = if pressed { s.pressed_shift } else { (0, 0) };
     let content = r.inset(2 + s.pad_x + dx, 2 + s.pad_y + dy, 2 + s.pad_x - dx, 2 + s.pad_y - dy);
     fb.draw_icon(&start_flag(), content.x, content.y);
-    let x = content.x + s.icon + s.icon_gap;
-    label(fb, fonts.bold, x, content.y, theme.text.label_baseline, s.label, c.text);
+    let word = crate::language::tr(s.label);
+    let x = content.x + s.icon + s.icon_gap + layout::start_word_pad(theme, word);
+    label(fb, fonts.bold, x, content.y, theme.text.label_baseline, word, c.text);
     if pressed && s.focus_rect {
         focus_rect(fb, r.inset(3, 3, 3, 3));
     }
@@ -932,7 +933,7 @@ fn item_width(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle) -> i3
             let pad = if arrows { items.pad_right } else { items.pad_right_no_arrows };
             items.icon_x + items.icon + items.text_gap + widest + pad
         }
-        MenuStyle::XpStart => crate::xp_start::WIDTH,
+        MenuStyle::XpStart => crate::xp_start::width_for(i32::MAX),
         MenuStyle::SevenStart => crate::seven_start::layout(menu).width,
         MenuStyle::SevenPopup => crate::seven::popup::layout(menu, menu.seven_dpi.unwrap_or_default()).width,
         MenuStyle::SevenList => crate::seven::popup::list_layout(menu, menu.seven_dpi.unwrap_or_default()).width,

@@ -5,6 +5,7 @@
 
 use crate::config::StartOptions;
 use crate::fb::Icon;
+use crate::language::tr;
 use crate::paint::{Menu, MenuEntry};
 use crate::programs::Item;
 use crate::text::escape_access_keys;
@@ -68,17 +69,19 @@ pub fn entries(era: Era, opts: StartOptions) -> Vec<Option<StartEntry>> {
 /// The label of an entry (`user` appears in "Log Off <user>...").
 pub fn label(entry: StartEntry, era: Era, user: &str) -> String {
     match (entry, era) {
-        (WindowsUpdate, _) => "Windows Update".into(),
-        (Programs, _) => "&Programs".into(),
-        (Favorites, _) => "F&avorites".into(),
-        (Documents, _) => "&Documents".into(),
-        (Settings, _) => "&Settings".into(),
-        (Find, Era::Win95 | Era::Win98) => "&Find".into(),
-        (Find, Era::Win2000) => "Sear&ch".into(),
-        (Help, _) => "&Help".into(),
-        (Run, _) => "&Run...".into(),
-        (LogOff, _) => format!("&Log Off {user}..."),
-        (ShutDown, _) => "Sh&ut Down...".into(),
+        (WindowsUpdate, _) => tr("Windows Update").into(),
+        (Programs, _) => tr("&Programs").into(),
+        (Favorites, _) => tr("F&avorites").into(),
+        (Documents, _) => tr("&Documents").into(),
+        (Settings, _) => tr("&Settings").into(),
+        (Find, Era::Win95 | Era::Win98) => tr("&Find").into(),
+        (Find, Era::Win2000) => tr("Sear&ch").into(),
+        (Help, _) => tr("&Help").into(),
+        (Run, _) => tr("&Run...").into(),
+        (LogOff, _) => tr("&Log Off {user}...").replace("{user}", &escape_access_keys(user)),
+        (ShutDown, Era::Win95) => tr("95: Sh&ut Down...").into(),
+        (ShutDown, Era::Win98) => tr("Sh&ut Down...").into(),
+        (ShutDown, Era::Win2000) => tr("2000: Sh&ut Down...").into(),
     }
 }
 
@@ -131,11 +134,11 @@ pub fn documents_menu(
 ) -> Menu {
     let mut entries = Vec::new();
     if has_my_documents(era) {
-        entries.extend([MenuEntry::item("My Documents", my_documents), MenuEntry::separator()]);
+        entries.extend([MenuEntry::item(tr("My Documents"), my_documents), MenuEntry::separator()]);
     }
     entries.extend(docs.iter().map(|d| MenuEntry::item(&escape_access_keys(&d.name), icon(d))));
     if docs.is_empty() && era != Era::Win98 {
-        let mut empty = MenuEntry::item("(Empty)", None);
+        let mut empty = MenuEntry::item(tr("(Empty)"), None);
         empty.disabled = true;
         entries.push(empty);
     }
@@ -237,7 +240,7 @@ pub fn fixed_menu(entry: StartEntry, era: Era) -> Menu {
     let entries = fixed_submenu(entry, era)
         .iter()
         .map(|e| match *e {
-            Some((label, target)) => MenuEntry::item(label, crate::icons::target_icon(era, target)),
+            Some((label, target)) => MenuEntry::item(tr(label), crate::icons::target_icon(era, target)),
             None => MenuEntry::separator(),
         })
         .collect();
@@ -396,7 +399,7 @@ pub fn layout_root(
     use crate::paint::{self, MenuStyle};
     let screen_h = scale.old_fit(screen.h);
     if style == MenuStyle::XpStart {
-        return crate::xp_start::layout(menu);
+        return crate::xp_start::layout_in(menu, scale.old_fit(screen.w));
     }
     if style == MenuStyle::SevenStart {
         return crate::seven_start::layout(menu);
@@ -452,6 +455,96 @@ pub fn place_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The label, its underline and the following arrow all share the entry. Check the
+    /// actual menu widths, including the 300-pixel limit on a cascading menu.
+    #[test]
+    fn translated_classic_menus_fit_and_have_distinct_keys() {
+        use crate::language::Language;
+        use crate::paint::{EntryKind, MenuStyle};
+        use crate::programs::{Folder, OWN_PROGRAMS, add_own_programs};
+        use crate::scale::Scale;
+        use crate::text::{self, Fonts};
+        for era in Era::ALL {
+            let theme = crate::theme::theme(era);
+            let m = theme.start_menu;
+            let font = |bold| text::stored(theme.font_face, theme.font_px, bold).unwrap();
+            let fonts = Fonts { regular: &font(false), bold: &font(true) };
+            for lang in Language::TRANSLATED {
+                text::extra::with_metrics(lang, || {
+                    let check = |menu: &Menu, style| {
+                        let (item, arrow) = match style {
+                            MenuStyle::Start => (m.large, m.arrow),
+                            MenuStyle::StartSmall => (m.start_small, m.start_small_arrow),
+                            _ => (m.small, m.arrow),
+                        };
+                        let mut keys = std::collections::BTreeSet::new();
+                        let layout = crate::paint::layout_menu(theme, &fonts, menu, style, 768);
+                        for (e, r) in menu.entries.iter().zip(&layout.rects) {
+                            if e.kind == EntryKind::Separator {
+                                continue;
+                            }
+                            let (plain, key) = text::split_access_key(&e.label);
+                            let width = fonts.regular.measure(&plain);
+                            if let Some(i) = key {
+                                let letter = text::fold_char(plain.chars().nth(i).unwrap());
+                                assert!(keys.insert(letter), "{lang:?} {era:?} repeats {letter} in {plain}");
+                                assert!(fonts.regular.key_underline(&e.label, width).is_some());
+                            }
+                            if style == MenuStyle::Cascade {
+                                assert!(width <= m.max_label_w, "{lang:?} {era:?} elides {plain}");
+                            }
+                            let x = r.x + item.icon_x + item.icon + item.text_gap;
+                            let right = r.right() - if e.kind == EntryKind::Submenu { arrow.right + 4 } else { 0 };
+                            for q in [4, 6, 8] {
+                                let s = Scale::from_quarters(q);
+                                assert!(s.at(x + width) <= s.at(right), "{lang:?} {era:?} {s} {plain}");
+                                assert!(s.len(fonts.regular.height) < s.len(r.h), "{lang:?} {era:?} {s} {plain}");
+                            }
+                        }
+                    };
+                    let opts = StartOptions { favorites: true, ..StartOptions::default() };
+                    let root = menu(era, opts, "A&B", |_| None);
+                    let scale = Scale::whole(2);
+                    let screen = crate::fb::Rect::new(0, 0, 1366, 768);
+                    let mut button = scale.rect(crate::layout::start_button(theme, &fonts));
+                    button.y += screen.h - scale.len(theme.bar.height);
+                    let long = long_rule(era, LongKind::Other, false);
+                    let (shown, x, y) = place_start(theme, &fonts, era, &root, MenuStyle::Start, long, 0, scale, screen, button);
+                    assert!(x >= 0 && x + scale.len(shown.width) <= screen.w, "{lang:?} {era:?}");
+                    assert!(y >= 0 && y + scale.len(shown.height) <= button.y, "{lang:?} {era:?}");
+                    for (entry, row) in entries(era, opts).iter().zip(&root.entries) {
+                        let expected = !matches!(entry, None | Some(WindowsUpdate));
+                        assert_eq!(text::split_access_key(&row.label).1.is_some(), expected, "{lang:?} {era:?} {}", row.label);
+                    }
+                    check(&root, MenuStyle::Start);
+                    check(&root, MenuStyle::StartSmall);
+                    if era != Era::Win95 {
+                        assert!(text::split_access_key(&label(LogOff, era, "A&B")).0.contains("A&B"));
+                    }
+                    for entry in [Settings, Find] {
+                        let submenu = fixed_menu(entry, era);
+                        for (source, row) in fixed_submenu(entry, era).iter().zip(&submenu.entries) {
+                            let expected = source.is_some_and(|(s, _)| text::split_access_key(s).1.is_some());
+                            assert_eq!(text::split_access_key(&row.label).1.is_some(), expected, "{lang:?} {era:?} {}", row.label);
+                        }
+                        check(&submenu, MenuStyle::Cascade);
+                    }
+                    check(&documents_menu(era, &[], None, |_| None), MenuStyle::Cascade);
+                    let mut programs = Folder::default();
+                    add_own_programs(&mut programs, era, |p| Some(p.file.into()));
+                    programs.localize_start(|file| OWN_PROGRAMS.iter().find(|p| p.file == file).map(|p| p.name));
+                    check(&programs.menu(None, |_| None), MenuStyle::Cascade);
+                    for sub in &programs.folders {
+                        check(&sub.menu(None, |_| None), MenuStyle::Cascade);
+                        for games in &sub.folders {
+                            check(&games.menu(None, |_| None), MenuStyle::Cascade);
+                        }
+                    }
+                });
+            }
+        }
+    }
 
     /// The fault of 2026-11-26 (the owner's bar at 1.5 under 7: the Bevel95 submenu squeezed): a
     /// Windows 7 menu with a submenu, shortcuts, a greyed entry and separators is laid out the same

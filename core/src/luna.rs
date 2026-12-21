@@ -334,7 +334,7 @@ pub enum Part {
     Seven(u8),
 }
 
-pub use crate::luna_masters::{Op, corner_insets, lay_icon_part, lay_masters, lay_masters_of, lay_part, master, parts, use_folder_masters, within};
+pub use crate::luna_masters::{Op, corner_insets, lay_icon_part, Known, lay_masters, lay_masters_of, lay_masters_over, lay_part, master, parts, use_folder_masters, within};
 
 /// Whether XP's pictures are drawn upscaled above size 1 (`xp_drawn`).
 pub fn upscaled() -> bool {

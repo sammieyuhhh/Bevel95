@@ -41,7 +41,7 @@ pub const GLYPH_DISABLED: u32 = 0xFFAF_AFAF;
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub name: &'static str,
-    bytes: crate::art::Pic,
+    pub(crate) bytes: crate::art::Pic,
     pub width: i32,
     pub states: i32,
     pub margins: (i32, i32, i32, i32),
@@ -59,8 +59,10 @@ pub struct Row {
 // again over the enlarged picture from its 4x master (`art` `seven4/...`, the hand-off's `caption`,
 // `dialog`, `checks`, `scroll` and Basic's `chrome`), sampled straight to the part's final size and
 // its slices (`seven4::nine_slice_px`), premultiplied over the picture; the 1x pixels the parts do not
-// explain (letters, the drop-down glyph, the pane's line, DWM's glass frame) stay as the exact way
-// enlarged them. Size 1, `seven_drawn = exact` and Vista never come here.
+// explain (the drop-down glyph, the pane's line) stay as the exact way enlarged them. The letters are
+// drawn at the final size (`kit_letters`) and, in a layered window, the whole frame (DWM's glass frame
+// under Aero, Basic's four parts) from its masters (`sharp_frame`, 2026-12-17). Size 1 and
+// `seven_drawn = exact` never come here.
 
 /// One part's 4x master: its art, one state's size in the master's pixels, how many states, and its
 /// slice margins at 1x (the master's are four times them).
@@ -104,6 +106,9 @@ const H_BASIC_BOTTOM: u8 = 18;
 const H_BASIC_CLOSE: u8 = 19;
 const H_BASIC_CLOSE_GLYPH: u8 = 20;
 const H_ICON: u8 = 21;
+/// The property sheet's caption picture (Windows 7's Taskbar and Start Menu Properties): Quick
+/// Search's Taskbar Properties row above size 1 (`quick::sharp_picture`).
+pub const H_SHEET_ICON: u8 = H_ICON;
 const H_BASIC_ICON: u8 = 22;
 /// Windows 7's Date and Time clock: its face and its glass (the dialog masters of 2026-12-16).
 pub const H_CLOCK_FACE: u8 = 23;
@@ -174,6 +179,15 @@ pub const HD: [Hd; 36] = [
     hdv!("vista4/dialogs/V-list-selected", 28, 296, 4, (3, 3, 3, 3)),
 ];
 
+/// Registered only by folder windows. A reference here to the actual table would
+/// put Explorer's entire set of masters into every program using dialog controls.
+pub(crate) static FOLDER_MASTERS: std::sync::OnceLock<&'static [Hd]> = std::sync::OnceLock::new();
+
+pub(crate) fn master(i: u8) -> Option<&'static Hd> {
+    let n = usize::from(i);
+    HD.get(n).or_else(|| FOLDER_MASTERS.get()?.get(n.checked_sub(HD.len())?))
+}
+
 static UPSCALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// `seven_drawn` as the program read it (the bar at its start and when it changes; another program
@@ -198,6 +212,22 @@ pub fn set_vista_upscaled(upscaled: bool) {
 /// Whether Vista's dress is laid from its masters above size 1 (`vista_drawn = upscaled`).
 pub fn vista_upscaled() -> bool {
     VISTA_UPSCALED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static SMOOTH_LETTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static VISTA_SMOOTH_LETTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `seven_letters` and `vista_letters` as the program read them: whether the letters of a window in
+/// the 7 or Vista dress drawn from its masters are Windows 7's Segoe UI at the final size
+/// (`kit_letters`), or the 100% letters enlarged.
+pub fn set_smooth_letters(seven: bool, vista: bool) {
+    SMOOTH_LETTERS.store(seven, std::sync::atomic::Ordering::Relaxed);
+    VISTA_SMOOTH_LETTERS.store(vista, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a window in the 7 (`vista` false) or Vista dress draws its letters at the final size.
+pub fn smooth_letters(vista: bool) -> bool {
+    if vista { VISTA_SMOOTH_LETTERS.load(std::sync::atomic::Ordering::Relaxed) } else { SMOOTH_LETTERS.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// Notes `row`'s part laid at `r` in `state` (before it is painted: what lies under it is kept) while
@@ -408,14 +438,8 @@ pub fn picture(fb: &mut Framebuffer, pic: &Icon, hd: u8, at: (i32, i32)) {
 /// The push button's room for its focus rectangle (ContentMargins 3).
 pub const FOCUS_INSET: i32 = 3;
 
-fn lay(fb: &mut Framebuffer, row: &Row, state: i32, r: Rect) {
+pub(crate) fn lay(fb: &mut Framebuffer, row: &Row, state: i32, r: Rect) {
     lay_fading(fb, row, state, r, None);
-}
-
-/// `lay` shown only within `clip` (the caption X's pieces), noted so.
-fn lay_within(fb: &mut Framebuffer, row: &Row, state: i32, r: Rect, clip: Rect) {
-    note(fb, row, state, r, Some(clip));
-    crate::xp::paint_part(fb, &row.picture(), row.states, state, row.margins, r, row.tile);
 }
 
 /// `lay`, cross-fading from what the part showed when its state changed (`aero_motion`); `pulse`:
@@ -454,6 +478,10 @@ pub fn push_button(fb: &mut Framebuffer, font: &Font, r: Rect, label: &str, defa
 /// The focus rectangle round `r`: DrawFocusRect's dots, every other pixel from the one after its
 /// corner, each what was under it XOR F0F0F0 (measured: 0F0F0F on the white page).
 pub fn focus(fb: &mut Framebuffer, r: Rect) {
+    // (above size 1 drawn again at the final size with one-pixel dots: `kit_letters`)
+    if crate::kit_letters::note_focus(fb, r, 0x00F0_F0F0) {
+        return;
+    }
     let mut dot = |x: i32, y: i32| {
         if (x - r.x + y - r.y) % 2 == 1 {
             fb.set(x, y, fb.get(x, y) ^ 0x00F0_F0F0);
@@ -746,8 +774,28 @@ pub fn frame_no_icon(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (R
 const PLAIN_TITLE_X: i32 = 8;
 
 fn frame_with(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, close: Option<(Rect, bool)>) {
+    draw_frame(fb, glass, title, title_x, close, client(fb.width, fb.height));
+}
+
+/// Explorer extends the caption's glass down behind the navigation row.
+pub(crate) fn folder_frame(fb: &mut Framebuffer, glass: &Glass, inside: Rect) {
+    draw_frame(fb, glass, "", PLAIN_TITLE_X, None, inside);
+}
+
+/// Explorer supplies the face that joins Maximize. Reuse the dialog's X, glow and timing.
+pub(crate) fn folder_close(fb: &mut Framebuffer, glass: &Glass, r: Rect, held: bool, end: &Row) {
+    let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) };
+    if glass.basic {
+        let n = state + 4 * i32::from(!glass.active);
+        lay(fb, &BASIC_CLOSE, n, r);
+        lay(fb, &BASIC_CLOSE_GLYPH, n, Rect::new(r.x + 9, r.y + 2, 13, 13));
+    } else {
+        close_x(fb, end, r, state);
+    }
+}
+
+fn draw_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, close: Option<(Rect, bool)>, inside: Rect) {
     let (w, h) = (fb.width, fb.height);
-    let inside = client(w, h);
     if glass.basic {
         basic_frame(fb, glass, title, title_x, close);
         return;
@@ -766,7 +814,14 @@ fn frame_with(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, cl
         }
     }
     let font = crate::text::segoe_caption();
-    glow(fb, title_x, TITLE_Y, title);
+    // (above size 1 the whole frame and the glow are drawn again at the final size: `sharp_frame`)
+    if crate::luna_masters::noting() {
+        let note = FrameNote { client_top: inside.y, title: title.to_string(), at: (title_x, TITLE_Y), color: TEXT, aero: true, letters: crate::kit_letters::noting() };
+        FRAME_NOTE.with(|n| *n.borrow_mut() = Some(note));
+    }
+    if !title.is_empty() {
+        glow(fb, title_x, TITLE_Y, title);
+    }
     // ClearType over the glow, colour fringes and all (the contributor's VM's caption; not composited grey).
     caption_title(fb, font, title, (title_x, TITLE_Y));
     let Some((r, held)) = close else {
@@ -775,7 +830,32 @@ fn frame_with(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, cl
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) };
     let row = if glass.active { &CLOSE } else { &CLOSE_INACTIVE };
     // DWM fades the X, its glow and all (`aero_motion`).
-    crate::aero_motion::fade(fb, "caption close", state, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15), None, |fb, s| close_x(fb, row, r, s));
+    close_x(fb, row, r, state);
+}
+
+/// Keep the recorded master and its 1x coverage identical throughout a fade. If just
+/// the final 1x composite is faded, coverage restoration alternates between the master
+/// and enlarged pixels, especially over the X's white strokes.
+fn caption_part(fb: &mut Framebuffer, row: &Row, r: Rect, clip: Option<Rect>, state: i32, fade: Option<(i32, u32)>) {
+    let picture = row.picture();
+    note(fb, row, state, r, clip);
+    let draw = |fb: &mut Framebuffer, s| crate::xp::paint_part(fb, &picture, row.states, s, row.margins, r, row.tile);
+    if let Some((hot, t)) = fade {
+        let (a, b) = if row.hd == H_CLOSE_GLOW { (-1, 0) } else { (0, hot) };
+        crate::luna_masters::blend_last_seven(row.hd, (a, b, t));
+        let mut rest = crate::luna_masters::snapshot(fb, r);
+        if a >= 0 {
+            crate::xp::paint_part(&mut rest, &picture, row.states, a, row.margins, Rect::new(0, 0, r.w, r.h), row.tile);
+        }
+        draw(fb, b);
+        for y in r.y.max(0)..r.bottom().min(fb.height) {
+            for x in r.x.max(0)..r.right().min(fb.width) {
+                fb.set(x, y, crate::aero_motion::mix(rest.get(x - r.x, y - r.y), fb.get(x, y), t));
+            }
+        }
+    } else {
+        draw(fb, state);
+    }
 }
 
 /// The caption's X over `r` in `state` (normal, hot, pressed) with its glow while hot.
@@ -785,8 +865,13 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     // DPI, 2026-12-10: row 0 is the frame's dark line, rows 1 on the picture's).
     // The glow under the button, hot and held (the contributor's VM's X matched within 7 levels on average
     // both ways, its top line the glow over the frame's).
-    if state != 0 {
-        lay(fb, &CLOSE_GLOW, 0, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15));
+    let (state, fade) = match crate::aero_motion::caption(state) {
+        Some((_, 0)) => (0, None),
+        Some((face, 256)) => (face, None),
+        fade => (state, fade),
+    };
+    if state != 0 || fade.is_some() {
+        caption_part(fb, &CLOSE_GLOW, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15), None, 0, fade);
     }
     let outside: Vec<(i32, i32, u32)> = (r.y..=r.bottom())
         .flat_map(|y| (r.x - 1..=r.right()).map(move |x| (x, y)))
@@ -795,8 +880,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
         .collect();
     // (above size 1 noted as what shows: the button below the frame's top line, within its bounds)
     let button = Rect::new(r.x - 1, r.y, r.w + 2, r.h + 1);
-    note(fb, row, state, button, Some(Rect::new(r.x, r.y + 1, r.w, r.h - 1)));
-    crate::xp::paint_part(fb, &row.picture(), row.states, state, row.margins, button, row.tile);
+    caption_part(fb, row, button, Some(Rect::new(r.x, r.y + 1, r.w, r.h - 1)), state, fade);
     for (x, y, c) in outside {
         fb.set(x, y, c);
     }
@@ -804,7 +888,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     // DPI, 2026-12-10: the X's ink from column 20 to 30 of the button).
     let g = Rect::new(r.x + 19, r.y + 3, CLOSE_GLYPH.width, CLOSE_GLYPH.picture().height / CLOSE_GLYPH.states);
     let edges: Vec<(i32, i32, u32)> = (g.y..g.bottom()).flat_map(|y| [(g.x, y), (g.right() - 1, y)]).map(|(x, y)| (x, y, fb.get(x, y))).collect();
-    lay_within(fb, &CLOSE_GLYPH, state, g, Rect::new(g.x + 1, g.y, g.w - 2, g.h));
+    caption_part(fb, &CLOSE_GLYPH, g, Some(Rect::new(g.x + 1, g.y, g.w - 2, g.h)), state, fade);
     for (x, y, c) in edges {
         fb.set(x, y, c);
     }
@@ -816,6 +900,332 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
 fn paler(p: u32) -> u32 {
     let ch = |s: u32, k: f32, c: f32| ((((p >> s) & 255) as f32 * k + c + 0.5) as u32).min(255) << s;
     0xFF00_0000 | ch(16, 0.777, 1.8) | ch(8, 0.884, 21.1) | ch(0, 1.104, 12.1)
+}
+
+/// The rows of a window `w` x `h` in this frame whose ends show what is behind it, as (row, first
+/// column shown, last column shown + 1) at 1x (`Form::cut_rows`; the host shapes the window by them,
+/// following their round at the final size above 1: `kit::smooth_cuts`). Aero: DWM's round corners
+/// (`seven::flyout::cut_rows`). Basic (Windows 7's and Vista's): the caption's own round top corners,
+/// where its picture is less than half covered (the person's report of 2026-12-16: Vista's Shut Down
+/// Windows showed square corners of the glass colour round its caption; until then a Basic frame was
+/// not cut at all, at any size).
+pub fn corner_cuts(glass: &Glass, w: i32, h: i32) -> Vec<(i32, i32, i32)> {
+    if !glass.basic {
+        return crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, w, h);
+    }
+    let pic = BASIC_CAPTION.picture();
+    let (pw, (ml, mr, mt, _)) = (pic.width, BASIC_CAPTION.margins);
+    let covered = |x: i32, y: i32| (pic.pixels[(y * pw + x) as usize] >> 24) >= 128;
+    (0..mt.min(h))
+        .filter_map(|v| {
+            let left = (0..ml).find(|&x| covered(x, v)).unwrap_or(ml);
+            let right = (pw - mr..pw).rev().find(|&x| covered(x, v)).map_or(pw - mr, |x| x + 1);
+            let (x0, x1) = (left, w - (pw - right));
+            (x0 > 0 || x1 < w).then_some((v, x0, x1))
+        })
+        .collect()
+}
+
+/// What a window's frame noted while it was painted at 1x for its drawing at the final size
+/// (`sharp_frame`): its caption title, where its pen starts (1x, the window's), its colour, whether it
+/// was laid letter by letter at Windows 7's unrounded pen (Aero's `caption_title`) or as one line
+/// (Basic's), whether it has Aero's glow, and whether its letters were noted to be drawn at the final
+/// size (`kit_letters`; else they are the 1x letters, enlarged, laid again over the frame here).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameNote {
+    pub client_top: i32,
+    pub title: String,
+    pub at: (i32, i32),
+    pub color: u32,
+    pub aero: bool,
+    pub letters: bool,
+}
+
+thread_local! {
+    static FRAME_NOTE: std::cell::RefCell<Option<FrameNote>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The frame's note of the last window painted on this thread while its parts were noted (and
+/// forgets it): None when no Aero frame was painted since the last call.
+pub fn take_frame_note() -> Option<FrameNote> {
+    FRAME_NOTE.with(|n| n.borrow_mut().take())
+}
+
+/// A window's frame above size 1 from its frame's masters at `scale` (`kit_corners`; the person's
+/// enlarged corner of 2026-12-17, "a staircase", and the same day: "Seems like a weird thing to mix
+/// after all of that work"), a window `w` x `h` (1x) whose top-left is at `origin` (1x) in the
+/// picture, its right and bottom ends there `ends` (final pixels: one past `Scale::at` of its edge
+/// where the picture's last pixel is only partly the window's): each pixel (x, y) in the picture's
+/// final pixels that the masters give here, what lies there under the parts laid again from their
+/// masters, over black (0xFF alpha byte), and the pixel's share (0 see-through, 255 opaque).
+/// - Basic's and Vista Basic's: the WHOLE frame outside the client from its four parts' masters
+///   (`basic_frame_at`: the caption with its round top corners, the sides, the bottom, by area on the
+///   window's 1x plan, so they meet without a seam), each pixel's share the masters' alpha, the
+///   window's last screen column and row between whole sizes partly see-through; those parts are then
+///   not laid again one by one (`drawn_with_the_frame`). The X, its glyph and a sheet's icon are parts
+///   laid over it.
+/// - Aero's: the WHOLE frame outside the client from DWM's frame field at the final size
+///   (`seven4::frame::kit_frame`: sides, bottom, round corners, outer and inner lines, the caption's
+///   glass, the white glow and band, the glass behind and the reflection), paler when the window is
+///   not in front, as at 1x; the title's white glow drawn at the final size round the title (`note`;
+///   its letters drawn after at the final size by `kit_letters`, or, with original letters, the 1x
+///   letters' levels laid over each final pixel of their 1x pixel). The caption's X, its glow and a
+///   sheet's icon are parts laid over it.
+pub fn sharp_frame(glass: &Glass, w: i32, h: i32, scale: crate::scale::Scale, origin: (i32, i32), ends: (i32, i32), note: Option<&FrameNote>) -> Vec<(i32, i32, u32, u8)> {
+    if scale.quarters() <= 4 {
+        return Vec::new();
+    }
+    // (Explorer extends the glass down behind its navigation row. The inner bevel belongs below the
+    // row at every scale, including fractional sizes.)
+    let inside = frame_inside(glass, w, h, note);
+    if glass.basic {
+        let caption_end = scale.at(origin.1 + inside.y);
+        // (original letters: each 1x pixel's ClearType levels of the title, laid over its final pixels
+        // as at 1x; with smooth letters they are drawn after at the final size, `kit_letters`)
+        let levels = note.filter(|n| !n.letters).map(title_levels);
+        let lay_title = |x: i32, y: i32, mut c: u32, color: u32| {
+            if let Some(list) = levels.as_ref().filter(|_| y < caption_end).and_then(|l| l.get(&(scale.old(x) - origin.0, scale.old(y) - origin.1))) {
+                for &k in list {
+                    c = crate::cleartype::blend(c, color, k);
+                }
+            }
+            c
+        };
+        let color = note.map_or(TEXT, |n| n.color);
+        return basic_frame_at(glass, w, h, scale, origin, ends).iter().map(|&(x, y, c, a)| (x, y, if a == 255 { lay_title(x, y, c, color) } else { c }, a)).collect();
+    }
+    aero_frame(glass, w, h, scale, origin, ends, note, inside, None)
+}
+
+/// `sharp_frame`'s pixels numbered `which` (their places in its list) alone, over the glass `glass`:
+/// equal, byte for byte, to those of `sharp_frame` over the same glass. Aero's frame only (Basic's
+/// and Vista's have no glass that changes: empty), above size 1.
+#[allow(clippy::too_many_arguments)]
+pub fn sharp_frame_some(glass: &Glass, w: i32, h: i32, scale: crate::scale::Scale, origin: (i32, i32), ends: (i32, i32), note: Option<&FrameNote>, which: &[u32]) -> Vec<(i32, i32, u32, u8)> {
+    if scale.quarters() <= 4 || glass.basic {
+        return Vec::new();
+    }
+    aero_frame(glass, w, h, scale, origin, ends, note, frame_inside(glass, w, h, note), Some(which))
+}
+
+/// The part of a window `w` x `h` in `glass`'s frame inside its frame (`Glass::client`), Explorer's
+/// carried down to the row its note gives (`FrameNote::client_top`).
+pub fn frame_inside(glass: &Glass, w: i32, h: i32, note: Option<&FrameNote>) -> Rect {
+    let mut inside = glass.client(w, h);
+    if let Some(note) = note {
+        inside.h += inside.y - note.client_top;
+        inside.y = note.client_top;
+    }
+    inside
+}
+
+/// Aero's frame at the final size (`sharp_frame`), all its pixels or those numbered `which`.
+#[allow(clippy::too_many_arguments)]
+fn aero_frame(glass: &Glass, w: i32, h: i32, scale: crate::scale::Scale, origin: (i32, i32), ends: (i32, i32), note: Option<&FrameNote>, inside: Rect, which: Option<&[u32]>) -> Vec<(i32, i32, u32, u8)> {
+    let caption_end = scale.at(origin.1 + inside.y);
+    let levels = note.filter(|n| !n.letters).map(title_levels);
+    let lay_title = |x: i32, y: i32, mut c: u32, color: u32| {
+        if let Some(list) = levels.as_ref().filter(|_| y < caption_end).and_then(|l| l.get(&(scale.old(x) - origin.0, scale.old(y) - origin.1))) {
+            for &k in list {
+                c = crate::cleartype::blend(c, color, k);
+            }
+        }
+        c
+    };
+    let behind = crate::seven4::frame::Behind { glass: &glass.glass, at: glass.at, screen: glass.screen };
+    let k = crate::seven4::frame::KitWindow { w, h, client: (inside.x, inside.y, inside.w, inside.h), origin, ends };
+    let pixels = match which {
+        None => crate::seven4::frame::kit_frame(k, scale, behind),
+        Some(which) => crate::seven4::frame::kit_frame_some(k, scale, behind, which),
+    };
+    let f = scale.quarters() as f32 / 4.0;
+    let (x0, y0) = (scale.at(origin.0), scale.at(origin.1));
+    let shine = note.filter(|n| n.aero && !n.title.is_empty()).map(|n| glow_share(&n.title, n.at.0, n.at.1));
+    pixels
+        .into_iter()
+        .map(|(x, y, c, share)| {
+            if share == 0 {
+                return (x, y, 0xFF00_0000, 0);
+            }
+            let mut c = if glass.active { c } else { paler(c) };
+            if y < caption_end {
+                if let Some(shine) = &shine {
+                    let alpha = shine((x - x0) as f32 / f + 0.5 / f, (y - y0) as f32 / f + 0.5 / f);
+                    if alpha > 0.0 {
+                        let mix = |s: u32| (((c >> s) & 255) as f32 * (1.0 - alpha) + 255.0 * alpha + 0.5) as u32;
+                        c = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
+                    }
+                }
+                c = lay_title(x, y, c, TEXT);
+            }
+            let a = u32::from(share);
+            let over_black = [16, 8, 0].iter().fold(0xFF00_0000, |acc, &s| acc | ((((c >> s) & 255) * a + 127) / 255) << s);
+            (x, y, over_black, share)
+        })
+        .collect()
+}
+
+/// The parts of Basic's and Vista Basic's frame (`basic_frame`), drawn whole at the final size by
+/// `sharp_frame` where the window is shown layered: not laid again one by one from their masters
+/// (`luna_masters::lay_masters_over` with the frame's pixels known).
+pub fn drawn_with_the_frame(hd: u8) -> bool {
+    matches!(hd, H_BASIC_CAPTION | H_BASIC_LEFT | H_BASIC_RIGHT | H_BASIC_BOTTOM)
+}
+
+/// Where one 1x coordinate `t` of a part `n` 1x pixels long with margins `a` and `b` (1x) falls in its
+/// master `m` source pixels long (four a 1x pixel): the margins at their own size (squeezed in
+/// proportion where they do not fit, as `seven4::snapped_edges` squeezes them), the middle stretched.
+fn sliced_at(t: f64, n: f64, a: f64, b: f64, m: f64) -> f64 {
+    let (a1, b1) = if a + b > n && a + b > 0.0 { (a * n / (a + b), n - a * n / (a + b)) } else { (a, b) };
+    if t <= a1 {
+        if a1 > 0.0 { t * 4.0 * a / a1 } else { 0.0 }
+    } else if t >= n - b1 {
+        if b1 > 0.0 { m - (n - t) * 4.0 * b / b1 } else { m }
+    } else {
+        4.0 * a + (t - a1) * (m - 4.0 * a - 4.0 * b) / (n - a1 - b1)
+    }
+}
+
+/// The premultiplied colour and alpha of master `hd` in `state` over its source rectangle [x0, x1) x
+/// [y0, y1) (fractional), each source pixel weighted by the part of it covered, times `area`.
+fn master_area(hd: &Hd, state: i32, (x0, x1): (f64, f64), (y0, y1): (f64, f64), area: f64) -> [f64; 4] {
+    let bytes = hd.pic.bytes();
+    let mut sum = [0f64; 4];
+    let mut weight = 0.0;
+    let (x0, x1) = (x0.clamp(0.0, f64::from(hd.w)), x1.clamp(0.0, f64::from(hd.w)));
+    let (y0, y1) = (y0.clamp(0.0, f64::from(hd.h)), y1.clamp(0.0, f64::from(hd.h)));
+    // (a span thinner than a source pixel at the master's edge: that edge pixel)
+    let (x0, x1) = if x1 - x0 < 1e-9 { ((x0 - 0.5).max(0.0).min(f64::from(hd.w) - 1.0), (x0 - 0.5).max(0.0).min(f64::from(hd.w) - 1.0) + 1.0) } else { (x0, x1) };
+    let (y0, y1) = if y1 - y0 < 1e-9 { ((y0 - 0.5).max(0.0).min(f64::from(hd.h) - 1.0), (y0 - 0.5).max(0.0).min(f64::from(hd.h) - 1.0) + 1.0) } else { (y0, y1) };
+    for y in y0.floor() as i32..(y1.ceil() as i32).min(hd.h) {
+        let wy = (y1.min(f64::from(y) + 1.0) - y0.max(f64::from(y))).max(0.0);
+        let row = ((state * hd.h + y) * hd.w) as usize;
+        for x in x0.floor() as i32..(x1.ceil() as i32).min(hd.w) {
+            let wx = (x1.min(f64::from(x) + 1.0) - x0.max(f64::from(x))).max(0.0);
+            let i = (row + x as usize) * 4;
+            for (k, s) in sum.iter_mut().enumerate() {
+                *s += f64::from(bytes[i + k]) * wx * wy;
+            }
+            weight += wx * wy;
+        }
+    }
+    if weight <= 0.0 { sum } else { sum.map(|s| s * area / weight) }
+}
+
+/// One frame of Basic's drawn at a size: its window and state, and its pixels.
+type BasicKey = (i32, i32, i32, i32, (i32, i32), (i32, i32), i32);
+
+/// A frame's pixels: (x, y, colour over black, share).
+type FramePixels = std::rc::Rc<Vec<(i32, i32, u32, u8)>>;
+
+thread_local! {
+    static BASIC: std::cell::RefCell<Vec<(BasicKey, FramePixels)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Basic's and Vista Basic's whole frame at the final size (`sharp_frame`): its four parts (the
+/// caption, the sides, the bottom: `basic_frame`'s pictures) from their masters, each final pixel the
+/// area of the parts its own square covers on the window's 1x plan (each part's margins at their own
+/// size, its middle stretched), so where two parts meet between whole sizes a pixel is each one's by
+/// area and the lines go on across (before 2026-12-17 each part was laid in slices snapped to the
+/// screen's pixels on its own, and at 1.25 a side's line stepped by 51 levels where it met the
+/// caption). Its share the parts' alpha, the window's outside see-through; the client left out.
+fn basic_frame_at(glass: &Glass, w: i32, h: i32, scale: crate::scale::Scale, origin: (i32, i32), ends: (i32, i32)) -> FramePixels {
+    let state = i32::from(!glass.active);
+    let top = glass.top();
+    let key = (w, h, top, scale.quarters(), origin, ends, state);
+    if let Some(found) = BASIC.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone())) {
+        return found;
+    }
+    let parts = [
+        (H_BASIC_CAPTION, Rect::new(0, 0, w, top)),
+        (H_BASIC_LEFT, Rect::new(0, top, BORDER, h - top - BORDER)),
+        (H_BASIC_RIGHT, Rect::new(w - BORDER, top, BORDER, h - top - BORDER)),
+        (H_BASIC_BOTTOM, Rect::new(0, h - BORDER, w, BORDER)),
+    ];
+    let s = f64::from(scale.quarters()) / 4.0;
+    let (x0, y0) = (scale.at(origin.0), scale.at(origin.1));
+    let (fw, fh) = (scale.at(origin.0 + w) - x0, scale.at(origin.1 + h) - y0);
+    // A final pixel's square in the window's 1x pixels, from the window's nearer end (so the frame's
+    // lines meet the enlarged client's edges, which lie on `Scale::at` of them).
+    let span = |p: i32, full: i32, n: i32| -> (f64, f64) {
+        if 2 * p < full { (f64::from(p) / s, f64::from(p + 1) / s) } else { (f64::from(n) - f64::from(full - p) / s, f64::from(n) - f64::from(full - p - 1) / s) }
+    };
+    let inside = glass.client(w, h);
+    let client = Rect::new(scale.at(origin.0 + inside.x) - x0, scale.at(origin.1 + inside.y) - y0, scale.at(origin.0 + inside.right()) - scale.at(origin.0 + inside.x), scale.at(origin.1 + inside.bottom()) - scale.at(origin.1 + inside.y));
+    let (wr, hb) = (ends.0 - x0, ends.1 - y0);
+    let mut out = Vec::new();
+    for v in 0..hb {
+        let (b0, b1) = span(v, fh, h);
+        for u in 0..wr {
+            if client.contains(u, v) {
+                continue;
+            }
+            let (a0, a1) = span(u, fw, w);
+            let mut sum = [0f64; 4];
+            // (the window's outside counts as see-through; the client's part of the square is not the frame's)
+            let mut counted = (a1 - a0) * (b1 - b0);
+            let ix = |lo: f64, hi: f64, r0: i32, r1: i32| (lo.max(f64::from(r0)), hi.min(f64::from(r1)));
+            let (cx, cy) = (ix(a0, a1, inside.x, inside.right()), ix(b0, b1, inside.y, inside.bottom()));
+            if cx.1 > cx.0 && cy.1 > cy.0 {
+                counted -= (cx.1 - cx.0) * (cy.1 - cy.0);
+            }
+            for &(hd, r) in &parts {
+                let (px, py) = (ix(a0, a1, r.x, r.right()), ix(b0, b1, r.y, r.bottom()));
+                if px.1 <= px.0 || py.1 <= py.0 {
+                    continue;
+                }
+                let hd = HD[usize::from(hd)];
+                let (ml, mr, mt, mb) = hd.margins;
+                let along = |t: f64| sliced_at(t - f64::from(r.x), f64::from(r.w), f64::from(ml), f64::from(mr), f64::from(hd.w));
+                let down = |t: f64| sliced_at(t - f64::from(r.y), f64::from(r.h), f64::from(mt), f64::from(mb), f64::from(hd.h));
+                let part = master_area(&hd, state.min(hd.states - 1), (along(px.0), along(px.1)), (down(py.0), down(py.1)), (px.1 - px.0) * (py.1 - py.0));
+                for (s, p) in sum.iter_mut().zip(part) {
+                    *s += p;
+                }
+            }
+            if counted <= 0.0 {
+                continue;
+            }
+            let [r, g, b, a] = sum.map(|v| (v / counted + 0.5).clamp(0.0, 255.0) as u32);
+            let (r, g, b) = (r.min(a), g.min(a), b.min(a));
+            // (bytes R, G, B, A in the master: over black, the colour as `Framebuffer` holds it)
+            out.push((u + x0, v + y0, 0xFF00_0000 | r << 16 | g << 8 | b, a as u8));
+        }
+    }
+    let out = std::rc::Rc::new(out);
+    BASIC.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(k, _)| *k != key);
+        c.push((key, out.clone()));
+        if c.len() > 3 {
+            c.remove(0);
+        }
+    });
+    out
+}
+
+/// The caption title's ClearType levels at 1x as the frame laid them (Aero's `caption_title` letter
+/// by letter at Windows 7's unrounded pen, Basic's as one line), by 1x pixel, in the order laid.
+fn title_levels(note: &FrameNote) -> std::collections::HashMap<(i32, i32), Vec<[u8; 3]>> {
+    let font = crate::text::segoe_caption();
+    let mut out: std::collections::HashMap<(i32, i32), Vec<[u8; 3]>> = std::collections::HashMap::new();
+    let (x, y) = note.at;
+    if !note.aero {
+        for ((dx, dy), k) in font.coverage(&note.title) {
+            out.entry((x + dx, y + dy)).or_default().push(k);
+        }
+        return out;
+    }
+    let mut pen = x as f32;
+    let mut buf = [0; 4];
+    for ch in note.title.chars() {
+        let at = pen.ceil() as i32;
+        for ((dx, dy), k) in font.coverage(ch.encode_utf8(&mut buf)) {
+            out.entry((at + dx, y + dy)).or_default().push(k);
+        }
+        pen += caption_advance(ch);
+    }
+    out
 }
 
 /// Windows 7 Basic's frame (uxtheme's Window parts, opaque) round the client in `fb`: the caption,
@@ -848,7 +1258,13 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, c
     // (Without an icon: 12 in, as measured on Shut Down Windows.)
     let x = if title_x == TITLE_X { TITLE_X + 1 } else { title_x + 4 };
     let y = TITLE_Y + 4 - i32::from(glass.vista);
-    font.draw(fb, x, y, title, if glass.active { TEXT } else { 0xFF43_4E54 });
+    let color = if glass.active { TEXT } else { 0xFF43_4E54 };
+    // (above size 1 the whole frame is drawn again at the final size: `sharp_frame`)
+    if crate::luna_masters::noting() {
+        let note = FrameNote { client_top: inside.y, title: title.to_string(), at: (x, y), color, aero: false, letters: crate::kit_letters::noting() };
+        FRAME_NOTE.with(|n| *n.borrow_mut() = Some(note));
+    }
+    font.draw(fb, x, y, title, color);
     let Some((r, held)) = close else {
         return;
     };
@@ -858,23 +1274,36 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, title_x: i32, c
     lay(fb, &BASIC_CLOSE_GLYPH, state, Rect::new(r.x + (r.w - BASIC_CLOSE_GLYPH.width) / 2, r.y + (r.h - gh) / 2, BASIC_CLOSE_GLYPH.width, gh));
 }
 
+/// The glow's strength inside and its blur across and down (1x pixels).
+const GLOW_STRENGTH: f32 = 0.42;
+const GLOW_ACROSS: f32 = 8.2;
+const GLOW_DOWN: f32 = 2.5;
+
+/// The glow's share of white (`glow`) at a point (`t`, `u`) of the window in 1x pixels (a pixel's
+/// centre at 1x: x + 0.5; above size 1 a final pixel's centre over the size), the title `text` at
+/// (`x`, `y`): one shape at every size, drawn at each size's own pixels.
+fn glow_share(text: &str, x: i32, y: i32) -> impl Fn(f32, f32) -> f32 {
+    let font = crate::text::segoe_caption();
+    let (x0, x1) = (x as f32 - 4.1, x as f32 + caption_width(text) + 0.6);
+    let (y0, y1) = (y as f32 - 1.3, (y + font.height) as f32 + 2.4);
+    // The share of a Gaussian-blurred edge from `a` to `b` at `t` (a pixel's centre).
+    let inside = |t: f32, a: f32, b: f32, s: f32| 0.5 * (erf((t - a) / (s * std::f32::consts::SQRT_2)) - erf((t - b) / (s * std::f32::consts::SQRT_2)));
+    move |t: f32, u: f32| GLOW_STRENGTH * inside(t, x0, x1, GLOW_ACROSS) * inside(u, y0, y1, GLOW_DOWN)
+}
+
 /// The white glow behind a caption's title (DrawThemeTextEx's): a soft white box round the title's
 /// line, not round each letter (fitted on the contributor's VM over its known glass, within 0.05: 0.42 inside, its
 /// edges blurred as by a Gaussian of 8.2 pixels across and 2.5 down, half way 4.1 left of where the
 /// title starts, 0.6 past its end, 1.3 above its cell and 2.4 below).
 fn glow(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
     let font = crate::text::segoe_caption();
-    const STRENGTH: f32 = 0.42;
-    const ACROSS: f32 = 8.2;
-    const DOWN: f32 = 2.5;
     let (x0, x1) = (x as f32 - 4.1, x as f32 + caption_width(text) + 0.6);
     let (y0, y1) = (y as f32 - 1.3, (y + font.height) as f32 + 2.4);
-    // The share of a Gaussian-blurred edge from `a` to `b` at `t` (a pixel's centre).
-    let inside = |t: f32, a: f32, b: f32, s: f32| 0.5 * (erf((t - a) / (s * std::f32::consts::SQRT_2)) - erf((t - b) / (s * std::f32::consts::SQRT_2)));
-    let reach = 3 * ACROSS as i32;
-    for py in (y0 as i32 - 3 * DOWN as i32).max(0)..((y1 as i32) + 3 * DOWN as i32).min(fb.height) {
+    let share = glow_share(text, x, y);
+    let reach = 3 * GLOW_ACROSS as i32;
+    for py in (y0 as i32 - 3 * GLOW_DOWN as i32).max(0)..((y1 as i32) + 3 * GLOW_DOWN as i32).min(fb.height) {
         for px in (x0 as i32 - reach).max(0)..((x1 as i32) + reach).min(fb.width) {
-            let alpha = STRENGTH * inside(px as f32 + 0.5, x0, x1, ACROSS) * inside(py as f32 + 0.5, y0, y1, DOWN);
+            let alpha = share(px as f32 + 0.5, py as f32 + 0.5);
             let under = fb.get(px, py);
             let mix = |s: u32| (((under >> s) & 255) as f32 * (1.0 - alpha) + 255.0 * alpha + 0.5) as u32;
             fb.set(px, py, 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0));
@@ -889,17 +1318,16 @@ fn glow(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
 /// at 0.443 at most, fading out over 5 pixels right and below, in over 5 from 5 in from the left
 /// and top.
 pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str], hover: usize) {
-    const FADE: [f32; 5] = [0.027, 0.124, 0.38, 0.74, 1.0];
-    const LEAD: [f32; 5] = [0.0, 0.115, 0.336, 0.664, 0.885];
     let (r, b) = (frame.right(), frame.bottom());
+    // (above size 1 drawn sharp, nothing noted before the list is laid again over it: `kit_letters`)
+    crate::kit_letters::cover(fb, frame, true);
     // The shadow, only where it falls on the canvas.
     for y in (frame.y + 4).max(0)..(b + 5).min(fb.height) {
         for x in (frame.x + 4).max(0)..(r + 5).min(fb.width) {
             if frame.contains(x, y) {
                 continue;
             }
-            let along = |v: i32, lo: i32, hi: i32| if v - lo < 5 { LEAD[(v - lo) as usize] } else { FADE[(hi + 4 - v).clamp(0, 4) as usize] };
-            let alpha = 0.443 * along(x, frame.x + 4, r) * along(y, frame.y + 4, b);
+            let alpha = list_shadow(frame, x, y);
             let under = fb.get(x, y);
             let dim = |s: u32| ((((under >> s) & 255) as f32 * (1.0 - alpha) + 0.5) as u32) << s;
             fb.set(x, y, 0xFF00_0000 | dim(16) | dim(8) | dim(0));
@@ -926,6 +1354,25 @@ pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str
     }
 }
 
+/// What an open list at `frame` darkens with its drop shadow (`open_list`; 1x): from 4 in from its
+/// left and top to 5 past its right and bottom.
+pub(crate) fn list_shadow_reach(frame: Rect) -> Rect {
+    Rect::new(frame.x + 4, frame.y + 4, frame.w + 1, frame.h + 1)
+}
+
+/// The share of black the drop shadow of an open list at `frame` lays over the 1x pixel (x, y)
+/// (`open_list`): none inside the list or outside its reach.
+pub(crate) fn list_shadow(frame: Rect, x: i32, y: i32) -> f32 {
+    const FADE: [f32; 5] = [0.027, 0.124, 0.38, 0.74, 1.0];
+    const LEAD: [f32; 5] = [0.0, 0.115, 0.336, 0.664, 0.885];
+    if frame.contains(x, y) || !list_shadow_reach(frame).contains(x, y) {
+        return 0.0;
+    }
+    let (r, b) = (frame.right(), frame.bottom());
+    let along = |v: i32, lo: i32, hi: i32| if v - lo < 5 { LEAD[(v - lo) as usize] } else { FADE[(hi + 4 - v).clamp(0, 4) as usize] };
+    0.443 * along(x, frame.x + 4, r) * along(y, frame.y + 4, b)
+}
+
 fn caption_advance(ch: char) -> f32 {
     let units = (ch as usize).checked_sub(32).and_then(|i| CAPTION_ADVANCES.get(i)).copied().unwrap_or(1104);
     f32::from(units) * 12.0 / 2048.0
@@ -937,6 +1384,14 @@ fn caption_width(title: &str) -> f32 {
 
 /// The caption's title, letter by letter at Windows 7's unrounded pen.
 fn caption_title(fb: &mut Framebuffer, font: &Font, title: &str, (x, y): (i32, i32)) {
+    // Above size 1 with the letters drawn again at the final size (`kit_letters`), the title is one
+    // line, Segoe UI's own advances at that size (2026-12-17: noted letter by letter, each letter stood
+    // at its 1x pen rounded up times the size, up to a 1x pixel off apiece: "Bevel95 Settings" at 1.5
+    // showed a wide gap between its words).
+    if crate::kit_letters::noting() {
+        font.draw(fb, x, y, title, TEXT);
+        return;
+    }
     let mut pen = x as f32;
     let mut buf = [0; 4];
     for ch in title.chars() {
@@ -955,6 +1410,40 @@ fn erf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversing_a_caption_fade_keeps_the_same_pixels_at_all_sizes() {
+        use crate::{aero_motion, luna_masters, scale::Scale};
+        for row in [&CLOSE, &CLOSE_INACTIVE] {
+            for q in [4, 6, 8] {
+                let mut motion = aero_motion::Motion::started();
+                let mut draw = |time, state| {
+                    let mut fb = Framebuffer::new(88, 40, 0xFF60_91B0);
+                    let (_, ops) = luna_masters::parts(true, || {
+                        aero_motion::with_motion(&mut motion, time, 1, false, || {
+                            close_x(&mut fb, row, Rect::new(20, 0, 49, 21), state);
+                        });
+                    });
+                    if time == 60 || time == 61 {
+                        assert_eq!(ops.len(), 3);
+                        assert_eq!(ops[0].blend, Some((-1, 0, 128)));
+                        assert_eq!(ops[1].blend, Some((0, 1, 128)));
+                        assert_eq!(ops[2].blend, ops[1].blend);
+                    }
+                    let scale = Scale::from_quarters(q);
+                    let mut big = scale.enlarge(&fb);
+                    luna_masters::lay_masters(&mut big, &fb, &ops, scale);
+                    big.pixels
+                };
+                let rest = draw(0, 0);
+                assert!(draw(10, 1) == rest);
+                let half = draw(60, 1);
+                assert!(half != rest);
+                assert!(draw(61, 0) == half, "reversal at {q} quarters");
+                assert!(draw(236, 0) == rest);
+            }
+        }
+    }
 
     /// A list past the canvas's edge casts its shadow only on the canvas (reading under it
     /// past the bottom panicked).
@@ -989,6 +1478,79 @@ mod tests {
         assert_eq!(fb.get(37, 0), 0xFFF0_F0F0);
         assert_eq!(fb.get(37, 1) & 0xFF_FFFF, pic.pixels[13 + 6] & 0xFF_FFFF);
         assert_eq!(fb.get(37, 11) & 0xFF_FFFF, pic.pixels[11 * 13 + 6] & 0xFF_FFFF);
+    }
+
+    /// At whole sizes (2 and 3) Basic's and Vista Basic's frame drawn whole on the window's 1x plan
+    /// (`sharp_frame`) is, pixel for pixel, each of its four parts' masters sampled on its own into its
+    /// slices (`seven4::nine_slice_px`, as the parts were laid one by one): where no pixel straddles two
+    /// parts the two ways agree; the client is left out.
+    #[test]
+    fn basic_frame_at_whole_sizes_is_each_part_s_master() {
+        use crate::scale::Scale;
+        for vista in [false, true] {
+            for active in [true, false] {
+                for q in [8, 12] {
+                    let s = Scale::from_quarters(q);
+                    let glass = Glass { glass: Framebuffer::new(1, 1, 0), at: (0, 0), screen: (1920, 1080), basic: true, active, vista };
+                    let (w, h) = (413, 212);
+                    let got: std::collections::HashMap<(i32, i32), (u32, u8)> =
+                        sharp_frame(&glass, w, h, s, (0, 0), (s.len(w), s.len(h)), None).into_iter().map(|(x, y, c, a)| ((x, y), (c, a))).collect();
+                    let top = glass.top();
+                    let client = s.rect(glass.client(w, h));
+                    let mut checked = 0;
+                    for (row, r) in [
+                        (BASIC_CAPTION, Rect::new(0, 0, w, top)),
+                        (BASIC_LEFT, Rect::new(0, top, BORDER, h - top - BORDER)),
+                        (BASIC_RIGHT, Rect::new(w - BORDER, top, BORDER, h - top - BORDER)),
+                        (BASIC_BOTTOM, Rect::new(0, h - BORDER, w, BORDER)),
+                    ] {
+                        let hd = HD[usize::from(row.hd)];
+                        let (ml, mr, mt, mb) = hd.margins;
+                        let xs = crate::seven4::snapped_edges(s, r.x, r.w, ml, mr);
+                        let ys = crate::seven4::snapped_edges(s, r.y, r.h, mt, mb);
+                        let state = i32::from(!active);
+                        let pm = crate::seven4::nine_slice_px(hd.pic.bytes(), hd.w, Rect::new(0, state * hd.h, hd.w, hd.h), (4 * ml, 4 * mr, 4 * mt, 4 * mb), xs, ys);
+                        for y in ys[0]..ys[3] {
+                            for x in xs[0]..xs[3] {
+                                if client.contains(x, y) {
+                                    continue;
+                                }
+                                let p = pm.get(x - xs[0], y - ys[0]);
+                                let (c, a) = got[&(x, y)];
+                                let off = [24, 16, 8, 0].iter().map(|sh| ((c >> sh) & 255).abs_diff(((0xFF00_0000 | p) >> sh) & 255)).max().unwrap();
+                                assert!(off <= 1 && u32::from(a).abs_diff(p >> 24) <= 1, "vista {vista} active {active} q {q} {} ({x}, {y}): {c:08X} {a}, the master's {p:08X}", row.name);
+                                checked += 1;
+                            }
+                        }
+                    }
+                    assert!(checked > 5000, "{checked}");
+                }
+            }
+        }
+    }
+
+    /// With the original letters (`seven_letters = original`) the caption's title is the 1x letters'
+    /// own levels laid over the frame drawn at the final size, each over the final pixels of its 1x
+    /// pixel; with smooth letters nothing of it (they are drawn after, at the final size).
+    #[test]
+    fn the_original_letters_stay_on_the_frame_drawn_at_the_size() {
+        use crate::scale::Scale;
+        let s = Scale::from_quarters(6);
+        for basic in [false, true] {
+            let glass = Glass { glass: Framebuffer::new(300, 200, 0xFF6F_8DB4), at: (0, 0), screen: (1920, 1080), basic, active: true, vista: false };
+            let at = if basic { (12, 11) } else { (8, 7) };
+            let note = |letters: bool| FrameNote { client_top: TOP, title: "Run".into(), at, color: TEXT, aero: !basic, letters };
+            let plain = sharp_frame(&glass, 300, 200, s, (0, 0), (s.len(300), s.len(200)), Some(&note(true)));
+            let lettered = sharp_frame(&glass, 300, 200, s, (0, 0), (s.len(300), s.len(200)), Some(&note(false)));
+            let changed: Vec<_> = plain.iter().zip(&lettered).filter(|(a, b)| a != b).map(|(a, b)| (a.0, a.1, a.2, b.2)).collect();
+            assert!(changed.len() > 30, "basic {basic}: {} pixels", changed.len());
+            // Darker (black letters), and only where the 1x title has ink.
+            let ink = title_levels(&note(false));
+            for (x, y, before, after) in changed {
+                assert!(ink.contains_key(&(s.old(x), s.old(y))), "basic {basic} ({x}, {y})");
+                assert!((after & 0xFF) <= (before & 0xFF), "basic {basic} ({x}, {y})");
+            }
+        }
     }
 
     /// Windows 7's Taskbar and Start Menu Properties, measured on the contributor's VM: a 414 x 461 window,

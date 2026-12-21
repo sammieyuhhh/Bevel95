@@ -31,6 +31,8 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Threading",
+    # SetWinEventHook: the 7 Explorer's glass follows other programs' windows (2026-12-20).
+    "Win32_UI_Accessibility",
     "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

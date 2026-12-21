@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::fb::Icon;
+use crate::language::{self, Language, tr};
 use crate::paint::{Menu, MenuEntry};
 use crate::text::escape_access_keys;
 use crate::theme::Era;
@@ -723,6 +724,44 @@ pub enum Entry<'a> {
 }
 
 impl Folder {
+    /// Translate the Start menu's copy after filtering. The original names still identify
+    /// programs in programs.txt, and shortcuts with the same names keep their own labels.
+    pub fn localize_start(&mut self, own_name: impl Fn(&str) -> Option<&'static str>) {
+        if language::current() == Language::En {
+            return;
+        }
+        fn translate(folder: &mut Folder, own_name: &impl Fn(&str) -> Option<&'static str>) {
+            let mut own = false;
+            for item in &mut folder.items {
+                if let Some(name) = own_name(&item.target)
+                    && item.name == name
+                {
+                    item.name = tr(name).into();
+                    own = true;
+                }
+            }
+            if own && folder.name.eq_ignore_ascii_case("Games") {
+                folder.name = tr("Games").into();
+            }
+        }
+        translate(self, &own_name);
+        for folder in &mut self.folders {
+            if folder.name == ACCESSORIES {
+                folder.name = tr("Accessories").into();
+                translate(folder, &own_name);
+                // Games is under Accessories in classic looks, at the top level in XP.
+                for games in &mut folder.folders {
+                    if games.name.eq_ignore_ascii_case("Games") {
+                        translate(games, &own_name);
+                    }
+                }
+            } else if folder.name.eq_ignore_ascii_case("Games") {
+                translate(folder, &own_name);
+            }
+        }
+        self.sort();
+    }
+
     /// The folder at `path` (names, from this one down), created if missing. Names match
     /// regardless of case, so "Accessories" from two roots becomes one folder.
     pub fn folder_mut(&mut self, path: &[&str]) -> &mut Folder {
@@ -803,7 +842,7 @@ impl Folder {
             .collect();
         entries.extend(self.items.iter().map(|i| MenuEntry::item(&escape_access_keys(&i.name), item_icon(i))));
         if entries.is_empty() {
-            let mut empty = MenuEntry::item("(Empty)", None);
+            let mut empty = MenuEntry::item(tr("(Empty)"), None);
             empty.disabled = true;
             entries.push(empty);
         }
@@ -815,6 +854,83 @@ impl Folder {
 mod tests {
     use super::*;
     use crate::paint::EntryKind;
+
+    #[test]
+    fn translating_programs_keeps_shortcuts_and_targets() {
+        use crate::theme::BarStyle;
+        for lang in Language::TRANSLATED {
+            language::with_language(lang, || {
+                let mut tree = Folder::default();
+                tree.add(&["Other", "Games"], Item { name: "Solitaire".into(), target: "user.lnk".into() });
+                add_own_programs_later(&mut tree, BarStyle::Xp, |p| Some(p.file.into()));
+                let ticked = Ticked::parse("Other\\Games\\Solitaire\nGames\\Solitaire\nAccessories\\Calculator\n");
+                tree.retain(&|_, place| ticked.contains(place));
+                tree.localize_start(|file| OWN_PROGRAMS.iter().find(|p| p.file == file).map(|p| p.name));
+                let folder = |label: &str| tree.folders.iter().find(|f| f.name == label).unwrap();
+                assert_eq!(folder("Other").folders[0].name, "Games");
+                assert_eq!(folder("Other").folders[0].items[0].name, "Solitaire");
+                for (group, name, target) in [
+                    (tr("Games"), tr("Solitaire"), "solitaire.exe"),
+                    (tr("Accessories"), tr("Calculator"), "calculator.exe"),
+                ] {
+                    assert_eq!(folder(group).items, [Item { name: name.into(), target: target.into() }]);
+                }
+                let empty = Folder::default().menu(None, |_| None);
+                assert!(empty.entries[0].disabled);
+                assert_eq!(empty.entries[0].label, tr("(Empty)"));
+            });
+        }
+    }
+
+    #[test]
+    fn translated_program_names_fit_the_later_start_menus() {
+        use crate::scale::Scale;
+        use crate::seven::menu::{self, List, SevenMenu};
+        use crate::text::{self, Fonts};
+        use crate::theme::BarStyle;
+        let tahoma = |bold| text::stored("Tahoma", 11, bold).unwrap();
+        let fonts = Fonts { regular: &tahoma(false), bold: &tahoma(true) };
+        for lang in Language::TRANSLATED {
+            text::extra::with_metrics(lang, || {
+                for style in [BarStyle::Xp, BarStyle::Vista, BarStyle::Seven] {
+                    let mut tree = Folder::default();
+                    add_own_programs_later(&mut tree, style, |p| Some(p.file.into()));
+                    tree.localize_start(|file| OWN_PROGRAMS.iter().find(|p| p.file == file).map(|p| p.name));
+                    if style == BarStyle::Xp {
+                        for group in std::iter::once(&tree).chain(&tree.folders) {
+                            let menu = group.menu(None, |_| None);
+                            let layout = crate::xp_cascade::layout(&fonts, &menu, 600);
+                            for (entry, r) in menu.entries.iter().zip(layout.rects) {
+                                // 36 before a name, 22 after it in XP's Programs fold-outs.
+                                let width = fonts.regular.measure_label(&entry.label);
+                                for q in [4, 6, 8] {
+                                    let s = Scale::from_quarters(q);
+                                    assert!(s.at(36 + width) <= s.at(r.w - 22), "{lang:?} {s} {}", entry.label);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let open = vec![vec![0]]; // Accessories with Windows Explorer.
+                    let rows = crate::seven_start::list_rows(&tree, &open, &mut |_| None, &None);
+                    assert_eq!(rows.len(), 2);
+                    let list = List { rows, top: 0, open };
+                    let menu = SevenMenu { list: Some(list), vista: style == BarStyle::Vista, ..SevenMenu::default() };
+                    let layout = menu::layout(&menu, 768);
+                    for ((i, row), icon) in layout.list_rows.iter().zip(&layout.list_icons) {
+                        let name = &menu.list.as_ref().unwrap().rows[*i].name;
+                        // Test even the narrower list with a scroll bar showing.
+                        let right = row.right() - layout.geo.scroll_w;
+                        for q in [4, 6, 8] {
+                            let s = Scale::from_quarters(q);
+                            let font = text::segoe(s.len(12), false);
+                            assert!(s.at(icon.right() + 5) + font.measure(name) <= s.at(right), "{lang:?} {style:?} {s} {name}");
+                        }
+                    }
+                }
+            });
+        }
+    }
 
     /// Under XP's style Calculator, Minesweeper and Solitaire are listed in XP's places and Quick
     /// Search finds them ("calc", "mine", "sol"); Notepad too since its XP version (2026-12-03), Paint

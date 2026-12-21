@@ -75,9 +75,27 @@ pub fn sample(strip: &[u8], state: usize, w: usize, h: usize, cx: f64) -> Vec<u8
 /// scale `s` on both axes, the frame's origin at `origin` (in output pixels): the sampler every orb
 /// shares (7's above, centred on the bar; Vista's from its top left, `vista4::bar`).
 pub fn sample_frame(src: &[u8], (fw, fh): (usize, usize), (w, h): (usize, usize), s: f64, origin: (f64, f64)) -> Vec<u8> {
+    sample_axes(src, (fw, fh), (w, h), (s, s), origin)
+}
+
+/// One complete glyph fitted to the pixel edges of its destination. At a
+/// fractional size the snapped width and height may differ by one pixel.
+pub(crate) fn fitted(src: &[u8], (fw, fh): (i32, i32), (w, h): (i32, i32)) -> super::Pm {
+    let factors = (f64::from(w) / f64::from(fw), f64::from(h) / f64::from(fh));
+    let rgba = sample_axes(src, (fw as usize, fh as usize), (w as usize, h as usize), factors, (0.0, 0.0));
+    packed(&rgba, w, h)
+}
+
+fn sample_axes(
+    src: &[u8],
+    (fw, fh): (usize, usize),
+    (w, h): (usize, usize),
+    (sx, sy): (f64, f64),
+    origin: (f64, f64),
+) -> Vec<u8> {
     assert_eq!(src.len(), fw * fh * 4, "one frame");
-    let cols = axis(fw, w, s, origin.0);
-    let rows = axis(fh, h, s, origin.1);
+    let cols = axis(fw, w, sx, origin.0);
+    let rows = axis(fh, h, sy, origin.1);
     let mut tmp = vec![[0.0; 4]; fh * w];
     for y in 0..fh {
         for (x, col) in cols.iter().enumerate() {
@@ -121,13 +139,17 @@ pub fn sample_frame(src: &[u8], (fw, fh): (usize, usize), (w, h): (usize, usize)
     out
 }
 
+fn packed(rgba: &[u8], w: i32, h: i32) -> super::Pm {
+    let px = rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| u32::from_be_bytes([a, r, g, b])).collect();
+    super::Pm { w, h, px }
+}
+
 /// The three states drawn `w` x `h` with the centre at `cx`, as framebuffer pictures.
 pub fn states(w: i32, h: i32, cx: f64) -> [super::Pm; 3] {
     let strip = STRIP.bytes();
     [0, 1, 2].map(|state| {
         let rgba = sample(strip, state, w.max(1) as usize, h.max(1) as usize, cx);
-        let px = rgba.chunks(4).map(|p| u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])).collect();
-        super::Pm { w: w.max(1), h: h.max(1), px }
+        packed(&rgba, w.max(1), h.max(1))
     })
 }
 

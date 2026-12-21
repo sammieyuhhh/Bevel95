@@ -158,12 +158,12 @@ pub fn render(face: &str, px: i32, bold: bool) -> Result<Font, String> {
         let cell = fon::fixedsys_1252()?;
         return Font::new(FIXEDSYS.to_string(), false, cell.height, cell.ascent, cell.glyphs);
     }
-    // The System font (Windows 3.1's letters, 2026-12-10) likewise: vgasys.fon as it is.
+    // The System font (Windows 3.1's letters), including its Russian and Polish variants.
     if face.eq_ignore_ascii_case(SYSTEM) {
         if px != i32::from(fon::SYSTEM_CELL) || bold {
             return Err(format!("System has only its {}-pixel letters", fon::SYSTEM_CELL));
         }
-        let cell = fon::system_1252()?;
+        let cell = fon::system()?;
         return Font::new(SYSTEM.to_string(), false, cell.height, cell.ascent, cell.glyphs);
     }
     load_own_files(face);
@@ -833,7 +833,11 @@ mod tests {
             assert_eq!((stored.height, stored.ascent, stored.overhang), (windows.height, windows.ascent, windows.overhang), "{face} {px} {bold}");
             assert_eq!(stored.glyphs().len(), windows.glyphs().len(), "{face} {px} {bold}");
             let mut held: Vec<char> = stored.glyphs().iter().map(|g| g.ch).collect();
-            let mut wanted = if face == FIXEDSYS || face == SYSTEM { fon::fixedsys_charset() } else { charset() };
+            let mut wanted = match face {
+                FIXEDSYS => fon::fixedsys_charset(),
+                SYSTEM => fon::system_charset(),
+                _ => charset(),
+            };
             held.sort_unstable();
             wanted.sort_unstable();
             wanted.dedup();

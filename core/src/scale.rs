@@ -156,6 +156,29 @@ impl Scale {
         Scale { way, ..self }
     }
 
+    /// The size a window `size` (1x pixels, its frame included) opens at so that it fits `room` (the
+    /// work area, in screen pixels): this size where it fits, else the largest below it that does,
+    /// in quarter steps where `quarters` (a look drawn sharp at every quarter size: 7 and Vista) or
+    /// else in whole steps; never below 1 (the outside review of 2026-12-16: at 2 on 1366 x 768
+    /// Windows 7's Taskbar and Start Menu Properties put its buttons below the screen). The person's
+    /// own size is kept for everything else (the bar, the other windows).
+    pub fn fitting(self, size: (i32, i32), room: (i32, i32), quarters: bool) -> Scale {
+        let fits = |s: Scale| s.len(size.0) <= room.0 && s.len(size.1) <= room.1;
+        if fits(self) {
+            return self;
+        }
+        let step = if quarters { 1 } else { 4 };
+        let mut q = if quarters { self.quarters - 1 } else { (self.quarters - 1) / 4 * 4 };
+        while q > MIN_QUARTERS {
+            let s = Scale::from_quarters(q).with_way(self.way);
+            if fits(s) {
+                return s;
+            }
+            q -= step;
+        }
+        Scale::ONE.with_way(self.way)
+    }
+
     /// The size in quarters (4 = 1×).
     pub const fn quarters(self) -> i32 {
         self.quarters

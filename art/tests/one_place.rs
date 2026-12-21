@@ -80,11 +80,23 @@ fn picture_source(text: &str) -> Option<String> {
         }
         if let Some(i) = line.find("include_bytes!(")
             && !line[i..].contains("art/assets/")
+            // Interface phrases are included as bytes so that a bad UTF-8 line can
+            // be reported and skipped. Only plain text right in languages/ qualifies.
+            && !line[i..].strip_prefix("include_bytes!(\"../../languages/")
+                .and_then(|s| s.strip_suffix(".txt\"),"))
+                .is_some_and(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'))
         {
             return Some(format!("line {}: a data file's bytes", n + 1));
         }
     }
     None
+}
+
+#[test]
+fn allowing_language_text_keeps_the_picture_check() {
+    assert!(picture_source(r#"Self::ZhCn => include_bytes!("../../languages/zh-CN.txt"),"#).is_none());
+    assert!(picture_source(r#"include_bytes!("../../languages/image.bmp"),"#).is_some());
+    assert!(picture_source(r#"include_bytes!("../../languages/../other.txt"),"#).is_some());
 }
 
 #[test]

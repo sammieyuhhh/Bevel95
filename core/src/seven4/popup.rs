@@ -104,6 +104,12 @@ fn label(fb: &mut Framebuffer, scale: Scale, how: Letters, dpi: Dpi, (x, y): (i3
     let (plain, key) = split_access_key(text);
     let cut = letters_within(fb, scale, how, font, dpi.segoe_px(), false, (x, y), &plain, color, false, clip, Limit::at(right));
     if let Some(k) = key.filter(|_| keys && !cut) {
+        if crate::language::current() != crate::language::Language::En {
+            if let Some(line) = super::menu::key_line(scale, how, dpi, (x, y), &plain, k) {
+                fb.fill(line, color);
+            }
+            return;
+        }
         let before: String = plain.chars().take(k).collect();
         let ch: String = plain.chars().skip(k).take(1).collect();
         let (x0, w) = (x + font.measure(&before), font.measure(&ch).max(1));
@@ -160,6 +166,16 @@ pub fn upscale_popup(menu: &Menu, l: &MenuLayout, dpi: Dpi, scale: Scale, how: L
             };
             put(&mut fb, pic, off, ZERO, Rect::new(g.border + (g.gutter - 11) / 2, r.y + (r.h - 10) / 2, 11, 10), scale, clip);
         }
+        // An entry's program picture (Quick Launch's "»" list under Vista): resampled to its box
+        // times the size, never in blocks; the platform lays one read at the final size over it.
+        if let (Some(icon), None, None) = (&e.icon, e.mark, e.glyph) {
+            let b = crate::seven::popup::icon_box(dpi, *r);
+            // Explorer supplies 4x sources. Their size describes the image,
+            // never a request to paint outside the entry's 16-pixel gutter.
+            let (w, h) = (icon.width.min(b.w), icon.height.min(b.h));
+            let at = Rect::new(b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h);
+            picture(&mut fb, icon, scale.rect(at), clip);
+        }
         let color = match (e.disabled, menu.vista) {
             (true, true) => sp::VISTA_DISABLED,
             (true, false) => sp::DISABLED,
@@ -174,7 +190,19 @@ pub fn upscale_popup(menu: &Menu, l: &MenuLayout, dpi: Dpi, scale: Scale, how: L
             None if e.kind == EntryKind::Submenu => w - 19 - 2,
             None => w - g.border - 2,
         };
-        label(&mut fb, scale, how, dpi, (g.text_x, y), text, color, menu.show_keys, clip, right);
+        if e.bold && menu.explorer_bold && !menu.vista {
+            let bold = crate::text::segoe_bold(dpi.segoe_px());
+            let y = sp::text_top(bold, r.y, r.h, sp::TEXT_DY);
+            let (plain, key) = split_access_key(text);
+            super::menu::letters_bold(&mut fb, scale, how, bold, dpi.segoe_px(), (g.text_x, y), &plain, color, clip);
+            if let Some(k) = key.filter(|_| menu.show_keys)
+                && let Some(line) = super::menu::bold_key_line(scale, how, dpi, (g.text_x, y), &plain, k)
+            {
+                fb.fill(line, color);
+            }
+        } else {
+            label(&mut fb, scale, how, dpi, (g.text_x, y), text, color, menu.show_keys, clip, right);
+        }
         if let Some(s) = shortcut {
             letters_within(&mut fb, scale, how, font, dpi.segoe_px(), false, (w - shortcut_right - font.measure(s), y), s, color, false, clip, Limit::at(w - g.border));
         }
@@ -276,7 +304,9 @@ fn tip_of(master: Master, text: &str, size: (i32, i32), dpi: Dpi, scale: Scale, 
     put_to(&mut fb, master, 0, (4, 4, 4, 4), Rect::new(0, 0, w, h), scale, clip, (w, h));
     let x = 6;
     // (the box hugs its text: Windows 7's own letters kept within the 1x line times the size)
-    letters_fit(&mut fb, scale, how, font, dpi.segoe_px(), false, (x, sp::text_top(font, 0, h, 0)), text, sp::TIP_TEXT, false, clip, true);
+    for (y, line) in sp::tip_rows(font, text, h) {
+        letters_fit(&mut fb, scale, how, font, dpi.segoe_px(), false, (x, y), line, sp::TIP_TEXT, false, clip, true);
+    }
     let shares = fb.pixels.iter().map(|p| (p >> 24) as u8).collect();
     (opaque(fb), shares)
 }

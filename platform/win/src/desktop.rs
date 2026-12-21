@@ -1853,6 +1853,10 @@ pub fn open_item(id: String) {
     // XP folder windows: under the XP style the 2000 look's folder program draws XP's window,
     // unless `xp_folders = windows`.
     let era = if xp { crate::start_menu::xp_own_folders().then_some(bevel_core::theme::Era::Win2000) } else { era };
+    // The style in use decides, never the desktop's look kept from an earlier style (an outside review
+    // of 2026-12-16: under 7 and Vista Quick Search's My Computer still opened Bevel95's folders after
+    // a classic or XP desktop): under 7 and Vista Windows' own.
+    let era = era.filter(|_| crate::start_menu::own_folders_now());
     let folder = if id == "::my-documents" && era != Some(bevel_core::theme::Era::Win95) {
         crate::start_menu::documents_folder().map(|p| p.to_string_lossy().into_owned())
     } else {
@@ -1917,22 +1921,20 @@ pub fn open_item(id: String) {
             _ => id.clone(),
         };
         log(&format!("desktop: opening {}", item_kind(&id)));
-        let file = crate::util::wide(&target);
-        // One of a portable copy's own programs is told where its data is (`log::flag_for`).
-        let flag = crate::log::flag_for(std::path::Path::new(&target)).map(crate::util::wide);
-        let params = flag.as_ref().map_or(null(), |f| f.as_ptr());
-        // A file or a shortcut on the desktop starts in its own folder, as Explorer starts it
-        // (the audit of 2026-12-02, finding 3); the desktop's own icons keep the profile.
-        let dir = bevel_winkit::shell::own_folder_of(&target).map(|d| crate::util::wide(&d.to_string_lossy()));
-        let dir = dir.as_ref().map_or(null(), |d| d.as_ptr());
-        // SAFETY: COM for this thread; null-terminated strings that live through the call; a null
-        // verb is the item's default command.
-        let result = unsafe {
-            windows_sys::Win32::System::Com::CoInitializeEx(null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
-            windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), null(), file.as_ptr(), params, dir, windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL)
+        // A file or a shortcut on the desktop starts in its own folder, as Explorer's desktop starts
+        // it (the audit of 2026-12-02, finding 3; measured again 2026-12-19); the desktop's own icons
+        // keep the profile. One of a portable copy's own programs is told where its data is
+        // (`log::flag_for`). A null verb is the item's default command.
+        let shown = std::path::Path::new(&target).parent();
+        let start = bevel_winkit::open::Open {
+            args: crate::log::flag_for(std::path::Path::new(&target)),
+            verb: None,
+            folder: shown.map_or(bevel_winkit::open::Folder::Keep, bevel_winkit::open::Folder::ShownIn),
+            wait: true,
+            ..bevel_winkit::open::Open::new(&target)
         };
-        if result as usize <= 32 {
-            log(&format!("desktop: could not open {} (ShellExecute error {})", item_kind(&id), result as usize));
+        if let Err(e) = bevel_winkit::open::open(&start) {
+            log(&format!("desktop: could not open {} (ShellExecuteEx error {e})", item_kind(&id)));
         }
     });
     if let Err(e) = spawned {

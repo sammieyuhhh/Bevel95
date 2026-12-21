@@ -1,5 +1,6 @@
 //! The settings file: a few `name = value` lines that a person can edit in Notepad.
 
+use crate::language::Language;
 use crate::programs::Shown;
 use crate::scale::{Scale, Way, scale_for_dpi};
 use crate::theme::{Depth, Era};
@@ -7,6 +8,8 @@ use crate::theme::{Depth, Era};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     pub era: Era,
+    /// The language chosen on the Theme page. Auto follows Windows at each start.
+    pub language: Language,
     /// True Color or 16 Colors (Bevel95 Settings, General page; the bar menu's Bevel95 >
     /// Colors). A file without the line: True Color, as everything was drawn before.
     pub colors: Depth,
@@ -84,8 +87,9 @@ pub struct Config {
     pub scale_7: Option<Scale>,
     /// The Vista style's size (`scale_vista`, 2026-12-09): its 1x picture enlarged by whole sizes.
     pub scale_vista: Option<Scale>,
-    /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08);
-    /// no, the default, Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
+    /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08); the
+    /// default since 2026-12-18 (the person's decision: people thought Bevel95 had no glass), so a
+    /// file without the line has glass; `no` is Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
     /// by name) and `seven_transparency = no` (its Enable transparency box cleared) are Aero's.
     /// Each written only when changed.
     pub seven_aero: bool,
@@ -322,6 +326,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             era: Era::Win95,
+            language: Language::Auto,
             colors: Depth::TrueColor,
             scale: Some(DEFAULT_SCALE),
             scaling: Way::Even,
@@ -352,7 +357,8 @@ impl Default for Config {
             scale_xp: None,
             scale_7: None,
             scale_vista: None,
-            seven_aero: false,
+            // Aero by default (2026-12-18); every reader of the setting takes it from here.
+            seven_aero: true,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
             seven_peek: true,
@@ -392,12 +398,16 @@ pub const DEFAULT_FILE: &str = "\
 # Look: win95, win98 or win2000
 era = win95
 
+# Menu language. Auto follows Windows' display language where available, otherwise English.
+# Choose auto, en, ru, pl, zh-CN, zh-TW, ja, es, pt-BR, pt-PT or sv.
+language = auto
+
 # The style of the taskbar and Start menu: bar_style = classic (the look above), xp (Windows XP's)
 # or 7 (Windows 7's; its other windows in the Windows 2000 look). Written when you choose XP or 7.
 # Each style keeps its own size: scale (the classic looks), scale_xp and scale_7.
 # Under XP: xp_drawn = upscaled (above size 1 drawn from Bevel95's larger pictures, the default)
 # or exact (the 1x pictures enlarged); xp_folders = own (Bevel95's XP folder windows, the default)
-# or windows (Windows' own Explorer; by hand only). Under 7: seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
+# or windows (Windows' own Explorer; by hand only). Under 7: seven_aero = yes draws Windows 7's Aero glass (the default; no: Windows 7 Basic), in
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
 # lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
 # seven_peek = no: resting on Show desktop no longer peeks at the desktop. Above size 1:
@@ -555,6 +565,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "win98" | "98" => config.era = Era::Win98,
                 "win2000" | "2000" => config.era = Era::Win2000,
                 _ => warn("era must be win95, win98 or win2000"),
+            },
+            "language" => match Language::parse(&value) {
+                Some(language) => config.language = language,
+                None => warn("language must be auto, en, ru, pl, zh-CN, zh-TW, ja, es, pt-BR, pt-PT or sv"),
             },
             "colors" => match Depth::from_setting(&value) {
                 Some(depth) => config.colors = depth,
@@ -782,6 +796,20 @@ pub fn without_setting(text: &str, key: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_language_setting_keeps_the_choice_including_auto() {
+        assert_eq!(parse("").0.language, Language::Auto);
+        for language in Language::ALL {
+            let text = with_setting(DEFAULT_FILE, "language", language.code());
+            assert_eq!(parse(&text), (Config { language, ..Config::default() }, vec![]));
+            assert_eq!(parse(&text.to_ascii_uppercase()).0.language, language);
+        }
+        let (settings, warnings) = parse("language = pl\nlanguage = unknown\nera = win98");
+        assert_eq!((settings.language, settings.era), (Language::Pl, Era::Win98));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("line 2: language"));
+    }
+
     /// An outside review of 2026-12-12, finding 40: a settings.txt with a setting on two lines (the
     /// last one counts) gets the change where it counts; comments and other settings stay.
     #[test]
@@ -900,6 +928,19 @@ mod tests {
         for q in QuickSearch::ALL {
             assert_eq!(parse(&with_setting(DEFAULT_FILE, "quick_search", q.setting())).0.quick_search, q);
         }
+    }
+
+    /// Glass by default (2026-12-18): a file without the line (a new one, an old one, an empty one) has
+    /// Aero; an explicit `seven_aero = no` stays Basic; the new file says nothing either way.
+    #[test]
+    fn aero_is_on_unless_the_file_says_no() {
+        assert!(Config::default().seven_aero);
+        assert!(parse("").0.seven_aero);
+        assert!(parse(DEFAULT_FILE).0.seven_aero);
+        assert!(parse("era = win2000\nbar_style = 7\n").0.seven_aero);
+        assert!(!parse("bar_style = 7\nseven_aero = no\n").0.seven_aero);
+        assert!(parse("bar_style = 7\nseven_aero = yes\n").0.seven_aero);
+        assert!(!DEFAULT_FILE.lines().any(|l| l.trim_start().starts_with("seven_aero")), "no line in a new file");
     }
 
     #[test]

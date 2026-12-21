@@ -139,7 +139,7 @@ pub fn tray_box(l: &BoxLayout, scale: Scale, how: Letters, icons: &[Option<Icon>
     let clip = Rect::new(0, 0, face.width, face.height);
     paint_band(&mut face, l.band, scale);
     let font = crate::text::segoe(l.letters_px, false);
-    letters(&mut face, scale, how, font, l.letters_px, false, l.customize_at, so::CUSTOMIZE, so::LINK, false, clip);
+    letters(&mut face, scale, how, font, l.letters_px, false, l.customize_at, l.link, so::LINK, false, clip);
     if behind.is_none() {
         frame_line(&mut face, Rect::new(0, 0, l.width, l.height), scale, so::FRAME);
     }

@@ -6,6 +6,7 @@
 
 
 use bevel_core::config;
+use bevel_core::language::{self, Language};
 use bevel_core::scale::Scale;
 use bevel_core::theme::{self, Depth, Era};
 use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -17,6 +18,62 @@ use windows_sys::Win32::UI::HiDpi::{
 use crate::font;
 use crate::kit::Look;
 use crate::log::data_dir;
+
+/// The display language is independent of the keyboard layout and regional date format.
+/// Let only the programs with translated menus link the words into their executables.
+pub fn select_language(requested: Language) {
+    static CHECKED: std::sync::Once = std::sync::Once::new();
+    CHECKED.call_once(|| language::report_errors(crate::log::log));
+    let display = if requested == Language::Auto { windows_language() } else { Language::En };
+    language::select(requested, display);
+}
+
+/// What `auto` means on this PC: Windows' display language where Bevel95 has its words, else
+/// English (never `Auto`). The welcome's Language list shows its label in it.
+pub fn windows_language() -> Language {
+    // SAFETY: this reads a LANGID for the current user and takes no arguments.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    // A supplemental display language can share the same placeholder LANGID
+    // (LOCALE_CUSTOM_UI_DEFAULT) with unrelated languages. Only then ask for a name.
+    if id == 0x1400 { supplemental_display_language() } else { Language::from_windows(id) }
+}
+
+fn supplemental_display_language() -> Language {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: with a null buffer this returns the required number of UTF-16 code units.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
+        crate::log::log_win32("GetUserPreferredUILanguages (length)");
+        return Language::En;
+    }
+    if length == 0 {
+        return Language::En;
+    }
+    let mut names = vec![0; length as usize];
+    // SAFETY: the buffer holds length code units. A changed list that no longer fits fails the call.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut length) } == 0 {
+        crate::log::log_win32("GetUserPreferredUILanguages (names)");
+        return Language::En;
+    }
+    first_display_language(&names)
+}
+
+fn first_display_language(names: &[u16]) -> Language {
+    let first = names.split(|&c| c == 0).next().unwrap_or_default();
+    let tag = String::from_utf16_lossy(first);
+    match tag.split('-').next() {
+        Some(code) if code.eq_ignore_ascii_case("es") => Language::Es,
+        Some(code) if code.eq_ignore_ascii_case("sv") => Language::Sv,
+        _ if tag.eq_ignore_ascii_case("pt-BR") => Language::PtBr,
+        Some(code) if code.eq_ignore_ascii_case("pt") => Language::PtPt,
+        _ => Language::En,
+    }
+}
+
+/// Program Manager reads the language at startup and when the bar sends a change of look.
+pub fn load_language() {
+    select_language(settings().language);
+}
 
 /// Makes this process draw in real screen pixels (the pictures are enlarged by whole numbers
 /// here, never smoothed by Windows). Once, before any window.
@@ -52,6 +109,7 @@ fn for_settings(settings: &config::Config, scale: Scale) -> Look {
     bevel_core::luna::set_upscaled(settings.xp_upscaled);
     bevel_core::aero_controls::set_upscaled(settings.seven_upscaled);
     bevel_core::aero_controls::set_vista_upscaled(settings.vista_upscaled);
+    bevel_core::aero_controls::set_smooth_letters(settings.seven_smooth_letters, settings.vista_smooth_letters);
     let look = for_look(settings.era, settings.colors, scale);
     if xp_frame(settings.bar_style) { Look { theme: &theme::WINXP_DIALOGS, ..look } } else { look }
 }
@@ -100,9 +158,18 @@ pub type FolderTabs = (bevel_core::folder::tabs::Place, bevel_core::folder::tabs
 /// and a window keeps its tabs as they are; an unreadable file is never taken for "off". (The
 /// look itself still falls back to the defaults on such a file, as it always did.)
 pub fn load_with_tabs() -> (Era, Look, Option<FolderTabs>) {
+    let (era, look, tabs, _) = folder_settings();
+    (era, look, tabs)
+}
+
+/// Explorer's frame and tabs must come from the same settings read as its scale.
+pub type FolderGlass = (bevel_core::seven::glass::Colorization, bool, bool);
+
+pub fn folder_settings() -> (Era, Look, Option<FolderTabs>, Option<FolderGlass>) {
     let (settings, tabs) = settings_and_tabs(settings_read());
     let scale = settings.scale_at(main_screen().1);
-    (settings.era, for_settings(&settings, scale), tabs)
+    let glass = (settings.bar_style == theme::BarStyle::Seven).then_some((settings.seven_color, settings.seven_aero, settings.seven_transparency));
+    (settings.era, for_settings(&settings, scale), tabs, glass)
 }
 
 /// The settings a reading gives, and the tabs when the reading says what they are.
@@ -168,6 +235,26 @@ mod tests {
     use super::*;
     use crate::state_file::Read;
     use bevel_core::folder::tabs::{CloseAt, Place};
+
+    #[test]
+    fn supplemental_locales_follow_only_the_first_display_language() {
+        for (tag, expected) in [
+            ("es-419", Language::Es),
+            ("es-MX", Language::Es),
+            ("sv-FI", Language::Sv),
+            ("pt-br", Language::PtBr),
+            ("pt-PT", Language::PtPt),
+            ("pt-AO", Language::PtPt),
+            ("pt-MZ", Language::PtPt),
+            ("pt", Language::PtPt),
+            ("esx", Language::En),
+            ("fr-FR", Language::En),
+        ] {
+            let list: Vec<u16> = format!("{tag}\0pt-BR\0\0").encode_utf16().collect();
+            assert_eq!(first_display_language(&list), expected);
+        }
+        assert_eq!(first_display_language(&[]), Language::En);
+    }
 
     /// N1 of the second review: a settings.txt that cannot be read (or is empty for a moment)
     /// never says "tabs off"; a missing one is the defaults; a readable one says what it holds,

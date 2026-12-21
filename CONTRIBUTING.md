@@ -37,10 +37,27 @@ and behaviour. Never mix one Windows'
 pictures or behaviour into another's look. Where a Windows had nothing for a thing, use what that
 Windows did have (its own controls, its own icons), not something borrowed from another.
 
+### Keep the artwork Windows chose for that view
+
+First identify the picture the reference system used in that exact place, view, state and
+size setting at 100%. Keep that design when the person changes Bevel95's scale. Windows
+often drew a different silhouette, angle, crop or object for each size of the same icon.
+A 16 px list row at 200% and a 32 px taskbar button at 100% can need different drawings
+even though both appear 32 pixels wide.
+
+- In a large-icon view, use the large design that Windows actually showed. Keep an original
+  with enough detail for the target size. Check that a higher-resolution resource depicts
+  the same design before using it.
+- If the source is too small, reconstruct its shapes and lighting or carefully restore it.
+  Keep the 100% original for Original Pixels. Check the result at display size, at the largest
+  scale and reduced beside the reference. Record the capture, the variant and any guesses.
+- Apply this to every theme and every picture, including controls, cursors and status symbols.
+  Pictures supplied by the person's files or programs are separate from the stock artwork.
+
 ## What pixel-exact means here, and how it is checked
 
-Every look is drawn at 1x into a picture and enlarged by a whole number, nearest neighbour; there
-is no smoothing anywhere. Text comes from letters stored in the program as pixels
+Original Pixels draws at 1x and uses nearest neighbour at whole sizes. Looks that offer
+Upscaled can lay their masters and letters at the final size. Classic text comes from letters stored as pixels
 (`art/assets/fonts/*.glyphs`): what GDI draws at 96 DPI without antialiasing (MS Sans Serif 8pt
 for 95 and 98, Tahoma 8pt for 2000). No program asks Windows for a font to draw its windows.
 

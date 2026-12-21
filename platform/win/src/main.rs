@@ -10,7 +10,7 @@
 //! - `--welcome`             the running bar shows its first-launch welcome as a trial (saved only at OK)
 //! - `--restore`             emergency: close a running bar and restore the Windows taskbar
 //! - `--prepare-install <folder> <answer file> [--silent]`  the installer: before it copies the files
-//! - `--finish-install first|update [--silent] [--bar-was-running]`  the installer: after
+//! - `--finish-install first|update [--silent] [--bar-was-running] [--language <code>]`  the installer: after
 //! - `--art-fits`            the installer: 0 when this bar's art file fits it (it starts nothing)
 //! - `--watcher-launch <pid> <w>` internal: start the watcher, restore-taskbar.exe --watch (watcher.rs)
 //! - `--after <pid>`         internal: start a bar once process <pid> has ended (restart)
@@ -43,6 +43,7 @@ mod file_ops;
 mod find_window;
 mod fullscreen;
 mod frame;
+mod frame_glass;
 mod glass;
 mod install;
 mod installed;

@@ -74,6 +74,14 @@ pub fn open_framed<H: Hosted>(hosted: H, seven: bool, place: impl FnOnce(i32, i3
     if seven { open_as(Kind::Tool, hosted, seven_dialog_look(bar_look()?), place) } else { open(hosted, place) }
 }
 
+/// `open_framed` for a window that belongs to a full-screen window of the bar's (`owner`: the gray or
+/// dotted screen behind a power window): owned by it, so that it always stays above it.
+pub fn open_framed_over<H: Hosted>(hosted: H, seven: bool, owner: HWND, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    let look = if seven { seven_dialog_look(bar_look()?) } else { bar_look()? };
+    let kind = if owner.is_null() { Kind::Tool } else { Kind::ToolOver { owner } };
+    open_as(kind, hosted, look, place)
+}
+
 /// `retheme` for a window wrapped in `SevenFramed`: Windows 7's dialog look while it has the frame.
 pub fn retheme_framed<H: Hosted>(seven: bool, place: impl FnOnce(i32, i32) -> (i32, i32)) {
     if let Some(look) = bar_look() {

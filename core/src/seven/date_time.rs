@@ -339,7 +339,10 @@ impl Form for SevenDateTime {
         0..aero_controls::TOP
     }
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {
-        if self.glass.basic { Vec::new() } else { crate::seven::flyout::cut_rows(crate::seven::Dpi::P100, SIZE.0, SIZE.1) }
+        aero_controls::corner_cuts(&self.glass, SIZE.0, SIZE.1)
+    }
+    fn frame_glass(&self) -> Option<&aero_controls::Glass> {
+        Some(&self.glass)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
         Some(match part {

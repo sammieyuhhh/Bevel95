@@ -17,6 +17,7 @@
 //! (PROVISIONAL, Bevel95's choice) marks it so the menu can be used with the keys.
 
 use crate::fb::{Framebuffer, Icon, Rect};
+use crate::language::tr;
 use crate::paint::{EntryKind, Menu, MenuEntry, MenuLayout};
 use crate::seven::Dpi;
 use crate::programs::{Folder, Item as ProgramItem};
@@ -64,8 +65,8 @@ fn vista_right(games: bool) -> Vec<Option<(Right, &'static str)>> {
     list
 }
 
-fn as_entries(list: &[Option<(Right, &str)>]) -> Vec<RightEntry> {
-    list.iter().map(|e| e.map_or(RightEntry::Separator, |(_, l)| RightEntry::Item(l.into()))).collect()
+fn as_entries(list: &[Option<(Right, &'static str)>]) -> Vec<RightEntry> {
+    list.iter().map(|e| e.map_or(RightEntry::Separator, |(_, l)| RightEntry::Item(tr(l).into()))).collect()
 }
 
 const RIGHT: [Option<(Right, &str)>; 10] = [
@@ -126,7 +127,7 @@ impl Shape {
 }
 
 fn right_list() -> Vec<RightEntry> {
-    RIGHT.iter().map(|e| e.map_or(RightEntry::Separator, |(_, l)| RightEntry::Item(l.into()))).collect()
+    as_entries(&RIGHT)
 }
 
 /// The menu's shape and how many programs it keeps in a room `max_h` rows high (the screen above
@@ -155,8 +156,8 @@ pub fn vista_menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, g
     let (shape, p) = vista_fit(programs.len(), max_h, games);
     let mut entries: Vec<MenuEntry> = programs[..p].iter().map(|(n, i)| MenuEntry::item(n, i.clone())).collect();
     entries.push(MenuEntry::separator());
-    entries.push(MenuEntry::submenu("All Programs", None));
-    entries.push(MenuEntry::item("Start Search", None));
+    entries.push(MenuEntry::submenu(tr("All Programs"), None));
+    entries.push(MenuEntry::item(tr("Start Search"), None));
     entries.push(MenuEntry::item(user, None));
     for e in sm::trimmed(&as_entries(&vista_right(games)), shape.right) {
         entries.push(match e {
@@ -164,9 +165,9 @@ pub fn vista_menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, g
             RightEntry::Separator => MenuEntry::separator(),
         });
     }
-    entries.push(MenuEntry::item("Shut Down", None));
-    entries.push(MenuEntry::item("Lock this computer", None));
-    entries.push(MenuEntry::submenu("Shut Down options", None));
+    entries.push(MenuEntry::item(tr("Shut Down"), None));
+    entries.push(MenuEntry::item(tr("Lock this computer"), None));
+    entries.push(MenuEntry::submenu(tr("Shut Down options"), None));
     Menu { entries, user: user.to_string(), seven: Some(shape), ..Menu::default() }
 }
 
@@ -205,7 +206,7 @@ fn vista_power_entries(hibernate: bool) -> Vec<Option<(VistaPower, &'static str)
 
 /// The arrow button's menu (a Vista popup menu), Hibernate in it where the PC can hibernate.
 pub fn vista_power_menu(hibernate: bool) -> Menu {
-    Menu::new(vista_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+    Menu::new(vista_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(tr(l), None))).collect())
 }
 
 /// What entry `index` of `vista_power_menu(hibernate)` does.
@@ -235,7 +236,7 @@ fn seven_power_entries(hibernate: bool) -> Vec<Option<(VistaPower, &'static str)
 
 /// The 7 Start menu's Shut down options (a 7 popup menu), Hibernate in it where the PC can hibernate.
 pub fn seven_power_menu(hibernate: bool) -> Menu {
-    Menu::new(seven_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+    Menu::new(seven_power_entries(hibernate).iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(tr(l), None))).collect())
 }
 
 /// What entry `index` of `seven_power_menu(hibernate)` does.
@@ -254,8 +255,8 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
     let (shape, p) = fit(dpi, programs.len(), max_h);
     let mut entries: Vec<MenuEntry> = programs[..p].iter().map(|(n, i)| MenuEntry::item(n, i.clone())).collect();
     entries.push(MenuEntry::separator());
-    entries.push(MenuEntry::submenu("All Programs", None));
-    entries.push(MenuEntry::item("Search programs and files", None));
+    entries.push(MenuEntry::submenu(tr("All Programs"), None));
+    entries.push(MenuEntry::item(tr("Search programs and files"), None));
     entries.push(MenuEntry::item(user, None));
     for e in sm::trimmed(&right_list(), shape.right) {
         entries.push(match e {
@@ -263,9 +264,9 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
             RightEntry::Separator => MenuEntry::separator(),
         });
     }
-    entries.push(MenuEntry::item("Shut down", None));
+    entries.push(MenuEntry::item(tr("Shut down"), None));
     // The arrow: Windows 7's Shut down options (`seven_power_menu`), a submenu as Vista's.
-    entries.push(MenuEntry::submenu("Shut down options", None));
+    entries.push(MenuEntry::submenu(tr("Shut down options"), None));
     Menu { entries, user: user.to_string(), seven: Some(shape), ..Menu::default() }
 }
 
@@ -306,7 +307,7 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
 }
 
 /// The `SevenMenu` the core paints for `menu`.
-fn seven_of(menu: &Menu) -> SevenMenu {
+pub(crate) fn seven_of(menu: &Menu) -> SevenMenu {
     let s = shape(menu);
     let p = programs_of(menu);
     let list = menu.seven_list.clone();
@@ -348,7 +349,7 @@ fn seven_of(menu: &Menu) -> SevenMenu {
         list,
         vista,
         arrow_entry,
-        search_hint: if vista { "Start Search".into() } else { SevenMenu::default().search_hint },
+        search_hint: if vista { tr("Start Search") } else { tr("Search programs and files") }.into(),
         search: menu.seven_search.as_deref().cloned(),
         caret: menu.seven_caret,
         ..SevenMenu::default()
@@ -391,7 +392,7 @@ pub fn open_list(menu: &mut Menu, list: List) {
     let rows: Vec<MenuEntry> = list.rows.iter().map(|r| MenuEntry::item(&r.name, None)).collect();
     let n = rows.len();
     menu.entries.splice(0..0, rows);
-    menu.entries[n + 1] = MenuEntry::item("Back", None);
+    menu.entries[n + 1] = MenuEntry::item(tr("Back"), None);
     menu.seven_list = Some(list);
     menu.hover = was_hot.then_some(n + 1);
 }
@@ -423,7 +424,7 @@ pub fn close_list(menu: &mut Menu) {
     let saved = std::mem::take(&mut menu.seven_saved);
     let k = saved.len();
     menu.entries.splice(0..p, saved);
-    menu.entries[k + 1] = MenuEntry::submenu("All Programs", None);
+    menu.entries[k + 1] = MenuEntry::submenu(tr("All Programs"), None);
     menu.hover = was_back.then_some(k + 1);
 }
 
@@ -442,6 +443,17 @@ pub fn list_icon_boxes(menu: &Menu) -> Vec<(usize, Rect)> {
     let seven = seven_of(menu);
     let l = sm::layout(&seven, seven.height);
     l.list_rows.iter().map(|(i, _)| *i).zip(l.list_icons).collect()
+}
+
+/// Use the largest quarter step that keeps the translated menu's far edge,
+/// including its power arrow, on this monitor. Its height already fits above
+/// the bar. Keep the original English size and the bar's settings.
+pub fn fitted_scale(requested: crate::scale::Scale, menu_width: i32, monitor_width: i32) -> crate::scale::Scale {
+    if crate::language::current() == crate::language::Language::En {
+        requested
+    } else {
+        requested.fitting((menu_width, 0), (monitor_width, 0), true)
+    }
 }
 
 /// Where each entry goes (one rectangle per entry, the part for pointing; a separator's empty), in
@@ -466,7 +478,9 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     };
     let searching = seven.search.is_some();
     rects.extend([none, if searching { none } else { l.all_programs }, l.search_box]);
-    let mut rows = l.entry_rows.iter().filter(|_| !searching);
+    // (Vista keeps the user's tile and the right column while it searches, drawn and pointed at: the
+    // outside review of 2026-12-16 found them drawn without places; 7's search covers the menu whole)
+    let mut rows = l.entry_rows.iter().filter(|_| !searching || seven.vista);
     rects.push(rows.next().copied().unwrap_or(none));
     for e in &seven.right {
         rects.push(match e {
@@ -696,6 +710,42 @@ mod tests {
 
     fn names(n: usize) -> Vec<(String, Option<Icon>)> {
         (0..n).map(|i| (format!("Program {i}"), None)).collect()
+    }
+
+    #[test]
+    fn translated_power_arrow_stays_clickable_on_narrow_screens() {
+        use crate::language::Language;
+        use crate::paint::MenuStyle;
+        use crate::scale::Scale;
+        let requested = Scale::whole(2);
+        assert_eq!(fitted_scale(requested, sm::W, 768), requested);
+        for lang in Language::TRANSLATED {
+            crate::text::extra::with_metrics(lang, || {
+                for (w, h) in [(800, 600), (768, 1366), (1366, 768), (1920, 1080)] {
+                    let screen = Rect::new(-w, 0, w, h);
+                    let button = Rect::new(-w, h - 80, 108, 80);
+                    let room = requested.old_fit(button.y);
+                    for m in [menu("User", &[], room, Dpi::P100), vista_menu("User", &[], room, false)] {
+                        let l = layout(&m);
+                        let s = fitted_scale(requested, l.width, w);
+                        if w == 1366 {
+                            assert_eq!(s, requested, "{lang:?}");
+                        }
+                        let (width, height) = (s.len(l.width), s.len(l.height));
+                        let (x, y) = crate::layout::place_start_menu(button, width, height, screen);
+                        assert_eq!((x, y + height), (button.x, button.y));
+                        assert!(width <= w && y >= screen.y);
+                        assert!(s == requested || Scale::from_quarters(s.quarters() + 1).len(l.width) > w);
+                        let i = m.entries.len() - 1;
+                        let arrow = s.rect(l.rects[i]);
+                        let (cx, cy) = (arrow.x + arrow.w / 2, arrow.y + arrow.h / 2);
+                        assert!(screen.contains(x + cx, y + cy));
+                        assert_eq!(l.hit(&m, MenuStyle::SevenStart, s.old(cx), s.old(cy)), Some(i));
+                        assert_eq!(item_at(&m, i), Some(Item::PowerMenu));
+                    }
+                }
+            });
+        }
     }
 
     /// 7's Shut down options: Hibernate last, after Sleep, only where the PC can hibernate (the
